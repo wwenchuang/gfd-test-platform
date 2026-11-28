@@ -74,6 +74,15 @@ def build_presentation(snapshot):
         if tested_version not in test_versions:
             test_versions.append(tested_version)
         environment = f'{phone}，{platform} {version}；应用版本 {apps}'
+        selection=snapshot.get('selection') or {}
+        desired=selection.get('runtime_environment') or (selection.get('expected_build') or {}).get('environment')
+        labels={'qa':'测试','h5_pre':'网页预发布','production':'正式'}
+        if desired in labels:
+            label=labels[desired]
+            lines=str((attempt.get('result') or {}).get('stdout') or '').splitlines()
+            allowed=('已核验当前环境为'+label,'切换后已关闭并重启 App，回读环境为'+label)
+            proof=next((line for line in lines if line in allowed),'未取得真机核验回执')
+            environment+='；所选环境 '+('预发布环境（H5）' if desired=='h5_pre' else label+'环境')+'；'+proof
         key = target_key(attempt)
         target_order.setdefault(key, len(target_order) + 1)
         targets_by_platform.setdefault(platform, set()).add(key)
@@ -93,6 +102,9 @@ def build_presentation(snapshot):
         if row['result'] != '通过':
             reason = str(attempt.get('block_message') or '').strip()
             # Raw diagnostics remain in the private snapshot/evidence, not in the release brief.
+            detail=str((attempt.get('result') or {}).get('stderr') or '').strip()
+            if detail.startswith('环境预检阻塞：'):
+                reason=safe_text(detail[:160])
             if not re.search(r'[\u4e00-\u9fff]', reason):
                 reason = '未开始执行，本场景尚未验证。' if not attempt.get('started_ns') else '请在平台查看本次执行证据，确认原因后复测。'
             concerns.append(f"{row['case_name']}（{row['target_label']}）：{row['result']}。{reason}")

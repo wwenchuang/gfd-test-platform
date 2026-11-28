@@ -266,7 +266,7 @@
     if(s.busy||s.uncertain)return;
     s.snapshotDialog?.close();
     const hadSelection=s.selected.size>0||!!s.target;
-    s.app=app;s.module='';s.feature='';s.cursor='';s.previous=[];s.selected.clear();s.devices=[];s.target='';s.notifyEnabled=false;s.notificationChannel=null;
+    s.runtimeEnvironment='';s.app=app;s.module='';s.feature='';s.cursor='';s.previous=[];s.selected.clear();s.devices=[];s.target='';s.notifyEnabled=false;s.notificationChannel=null;
     s.node.querySelector('[name="ui-app"]').value=app;
     s.pending.get('devices')?.abort();s.pending.delete('devices');for(const card of s.deviceNodes.values())releaseDevicePicture(s,card);s.deviceNodes.clear();
     const cases=s.node.querySelector('[data-ui-cases]');cases.replaceChildren();cases.textContent='正在加载当前应用的用例…';
@@ -417,6 +417,12 @@
   }
   function releasePurposeState(s){
     const release=s.node.querySelector('[data-ui-release]');if(!release)return;
+    const env=s.node.querySelector('[data-runtime-env]');
+    if(env){
+      env.parentElement.hidden=s.app!=='com.kfb.model';
+      env.disabled=s.busy||s.uncertain;
+      env.value=(s.uncertain?s.startIntent?.body?.runtime_environment:s.runtimeEnvironment)||'';
+    }
     const frozen=s.uncertain?s.startIntent?.body:null,enabled=frozen?frozen.release_report?.enabled===true:s.releaseEnabled;
     const notify=s.node.querySelector('[data-ui-notify]'),canNotify=s.options.canNotify()===true,channel=s.notificationChannel;
     if(!frozen&&(!enabled||!canNotify||!channel?.ready))s.notifyEnabled=false;
@@ -426,7 +432,7 @@
     s.node.querySelector('[data-ui-notify-target]').textContent=!canNotify?'当前账号没有发送通知权限，仍可生成发版报告。':channel?.ready?'报告生成后发送至：'+(channel.target_label||'应用已配置飞书群'):'当前应用未配置可用飞书群，可正常生成发版报告。';
     s.node.querySelector('[data-ui-release-hint]').textContent=enabled?'本次测试结束后自动生成发版报告，使用本次实际测试版本、执行人和结果。':'普通测试仅保留结果、步骤和截图。';
   }
-  function payload(s){return {app_id:s.app,cases:[...s.selected.values()].map(({case_id,revision})=>({case_id,revision})),targets:[s.devices.find(d=>keyOf(d.target)===s.target).target],release_report:{enabled:s.releaseEnabled===true},notifications:{enabled:s.releaseEnabled===true&&s.options.canNotify()===true&&s.notificationChannel?.ready===true&&s.notifyEnabled===true}};}
+  function payload(s){return {app_id:s.app,...(s.app==="com.kfb.model"&&s.runtimeEnvironment?{runtime_environment:s.runtimeEnvironment}:{}),cases:[...s.selected.values()].map(({case_id,revision})=>({case_id,revision})),targets:[s.devices.find(d=>keyOf(d.target)===s.target).target],release_report:{enabled:s.releaseEnabled===true},notifications:{enabled:s.releaseEnabled===true&&s.options.canNotify()===true&&s.notificationChannel?.ready===true&&s.notifyEnabled===true}};}
   async function start(s,retry=false){
     if(!valid(s)||s.options.mode==='library'||s.busy||!s.options.canAdmit()||!s.options.canExecute())return;
     if(!retry&&s.node.querySelector('[data-ui-start]').disabled)return;
@@ -579,6 +585,11 @@
       }else{
       s.node.querySelector('[data-ui-start]').onclick=()=>start(s);
       s.node.querySelector('[data-ui-pictures-refresh]').onclick=()=>refreshPictures(s);
+      const envLabel=document.createElement('label');
+      envLabel.innerHTML='运行环境 <select data-runtime-env><option value="">沿用当前环境</option><option value="qa">测试环境</option><option value="h5_pre">预发布环境（H5）</option><option value="production">正式环境</option></select>';
+      s.node.querySelector('[data-ui-release]').closest('label').before(envLabel);
+      envLabel.hidden=s.app!=='com.kfb.model';
+      envLabel.querySelector('select').onchange=e=>{s.runtimeEnvironment=e.target.value;invalidateStart(s);};
       s.node.querySelector('[data-ui-release]').onchange=event=>{s.releaseEnabled=event.target.checked;if(!s.releaseEnabled)s.notifyEnabled=false;invalidateStart(s);};
       s.node.querySelector('[data-ui-notify]').onchange=event=>{s.notifyEnabled=event.target.checked;invalidateStart(s);};
       }

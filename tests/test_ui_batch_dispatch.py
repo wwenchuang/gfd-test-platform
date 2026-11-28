@@ -17,6 +17,7 @@ def dispatch_env(environment, tmp_path, monkeypatch):
     runners = copy.deepcopy(runner_service.list_runners())
     runners['mac']['capabilities']['ui_attempt_events'] = 1
     runners['mac']['capabilities']['ui_private_reports'] = 1
+    runners['mac']['capabilities']['mobile_environment_check'] = 1
     runners['mac']['capabilities']['ui_process_stop_proof'] = 1
     runners['mac']['devices'][0]['installed_apps'] = [{'package': 'com.kfb.3d', 'installed': True, 'version_name': '1', 'version_code': '2'}]
     runners['mac']['devices'].append({**runners['mac']['devices'][0], 'device_id': 'phone2'})

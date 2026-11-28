@@ -14,7 +14,7 @@ from .ui_execution_store import BatchConflict, UiExecutionStore, default_db_path
 
 _REVISION = re.compile(r"^[0-9a-f]{64}$")
 _REFERENCE = re.compile(r"^[A-Za-z0-9_.:-]{1,128}$")
-_REQUEST_KEYS = {"app_id", "cases", "targets", "suite_id", "suite_revision", "test_data_refs", "notifications", "release_report", "expected_build"}
+_REQUEST_KEYS = {"app_id", "cases", "targets", "suite_id", "suite_revision", "test_data_refs", "notifications", "release_report", "expected_build", "runtime_environment"}
 
 
 class BatchValidationError(ValueError):
@@ -89,6 +89,13 @@ def _normalize_request(request):
         if not isinstance(build, dict) or set(build) != keys or build["environment"] not in ("qa", "installed"):
             raise BatchValidationError("expected_build_invalid")
         extra["expected_build"] = {k: _identifier(build[k], "expected_build_invalid") for k in keys}
+    runtime = request.get('runtime_environment')
+    if runtime is not None:
+        if app_id != 'com.kfb.model' or runtime not in ('qa','production','h5_pre'):
+            raise BatchValidationError('app_environment_invalid')
+        if build and build['environment']=='qa' and runtime!='qa':
+            raise BatchValidationError('app_environment_conflict')
+        extra['runtime_environment'] = runtime
     return {**extra, "app_id": app_id, "cases": normalized_cases, "targets": normalized_targets,
             "suite_id": suite_id, "suite_revision": suite_revision,
             "test_data_refs": references, "notifications": {"enabled": notifications["enabled"]},

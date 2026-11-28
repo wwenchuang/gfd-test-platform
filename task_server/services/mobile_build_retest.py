@@ -17,8 +17,8 @@ DEVICES = {
 }
 
 
-def key(mid):
-    return 'installed-smoke-v1.' + mid
+def key(mid,environment=None):
+    return 'installed-smoke-v1.' + mid + ('.'+environment if environment else '')
 
 
 def annotate(profile, builds):
@@ -30,6 +30,11 @@ def annotate(profile, builds):
         previous = store.find_idempotent(profile['user_id'],key(build['message_id']))
         if previous:
             build['verification_batch'] = previous['ui_batch_id']
+        build['environment_batches']={}
+        for env in ('qa','h5_pre','production'):
+            previous=store.find_idempotent(profile['user_id'],key(build['message_id'],env))
+            if previous:
+                build['environment_batches'][env]=previous['ui_batch_id']
         build['can_verify'] = 'ui.execute' in profile['permissions']
 
 
@@ -49,7 +54,9 @@ def make_plan(platform, mid, version, code):
     return revision, plan
 
 
-def submit(mid):
+def submit(mid,environment=None):
+    if environment is not None and environment not in ('qa','h5_pre','production'):
+        raise ValueError('未知的运行环境')
     actor = current_actor()
     profile = require_ui_actor(actor,app_id=APP)
     if not isinstance(mid,str) or not re.fullmatch(r'om_[A-Za-z0-9]{1,96}',mid):
@@ -63,7 +70,10 @@ def submit(mid):
     frozen = freeze_script_plan(profile['user_id'],APP,revision,lambda db:plan)
     token = scripts.active_assets.set(frozen['assets'])
     try:
-        batch = execution.create_ui_batch(actor,{**frozen['smoke'],'expected_build':frozen['build']},key(mid))
+        request = {**frozen['smoke'],'expected_build':frozen['build']}
+        if environment:
+            request['runtime_environment']=environment
+        batch = execution.create_ui_batch(actor,request,key(mid,environment))
     finally:
         scripts.active_assets.reset(token)
     return {'ui_batch_id':batch['ui_batch_id']}

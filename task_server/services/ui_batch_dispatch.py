@@ -42,6 +42,13 @@ def _unsupported_selection(selection):
     return ''
 
 
+def _required_environment(batch):
+    selection=batch['selection']
+    if selection.get('app_id')=='com.kfb.model' and (selection.get('expected_build') or {}).get('environment')=='qa':
+        return 'qa'
+    return selection.get('runtime_environment')
+
+
 def _target_check(batch, attempt, occupancy=None, fresh=False):
     code = _unsupported_selection(batch['selection'])
     if code:
@@ -65,6 +72,8 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
     if not resolved['ok']:
         return resolved['block_code']
     runner = runner_service.list_runners().get(attempt['runner_id'], {})
+    if _required_environment(batch) and (runner.get('capabilities') or {}).get('mobile_environment_check') != 1:
+        return 'environment_check_runner_required'
     if ((runner.get('capabilities') or {}).get('ui_attempt_events') != 1 or
             (runner.get('capabilities') or {}).get('ui_private_reports') != 1 or
             (runner.get('capabilities') or {}).get('ui_process_stop_proof') != 1):
@@ -220,7 +229,8 @@ def _prepare_ui_claim(job, occupancy):
         return None
     if attempt['status'] == 'blocked' and not store.reserve_attempt(attempt['attempt_id']):
         return None
-    return {'ui_batch_id':batch['ui_batch_id'],'ui_execution_contract':'ui-v1','ui_attempt_events':1,
+    env=_required_environment(batch)
+    return {**({'runtime_environment':env} if env else {}),'ui_batch_id':batch['ui_batch_id'],'ui_execution_contract':'ui-v1','ui_attempt_events':1,
             'ui_required_actions':attempt['compiled_case']['required_actions'],
             'ui_step_map':attempt['compiled_case']['step_map'],
             'yaml_content':attempt['compiled_case']['yaml_content'], 'app_id':batch['app_id'],

@@ -9,7 +9,7 @@ window.UiBuilds = (() => {
     parent.append(node);
     return node;
   }
-  function buildCard(parent,b,request){
+  function buildCard(parent,b,request,chosen){
     const e=b.evidence;
     const card=add(parent,'article',null,'build-item');
     const head=add(card,'div',null,'build-row');
@@ -35,7 +35,8 @@ window.UiBuilds = (() => {
       const link=add(card,'a','查看平台复验批次');
       link.href='?ui_batch='+encodeURIComponent(id);
     }
-    if(b.verification_batch)reportLink(b.verification_batch);
+    const prior=chosen?b.environment_batches?.[chosen]:b.verification_batch;
+    if(prior)reportLink(prior);
     else if(b.can_verify){
       const btn=add(card,'button','复验当前安装版','btn-sm');
       btn.type='button';
@@ -44,7 +45,7 @@ window.UiBuilds = (() => {
         btn.disabled=true;
         note.textContent='正在提交到工作台…';
         try{
-          const r=await request('/platform/requirement-design/intake/mobile-builds/verify',{method:'POST',body:{message_id:b.message_id}});
+          const r=await request('/platform/requirement-design/intake/mobile-builds/verify',{method:'POST',body:{message_id:b.message_id,...(chosen?{environment:chosen}:{})}});
           if(!r?.ok||!r.batch?.ui_batch_id)throw Error('未收到执行批次');
           btn.remove();note.textContent='已提交，可查看实时进度和报告。';reportLink(r.batch.ui_batch_id);
         }catch(err){note.textContent='提交失败。'+(err?.message||'请刷新后重试');btn.disabled=false;}
@@ -55,7 +56,7 @@ window.UiBuilds = (() => {
     let stopped=false,seq=0;
     const user=identity();
     page.classList.add('ui-simple','ui-builds');
-    page.innerHTML='<header class="ui-simple-heading"><div><p>工作台 / UI 自动化</p><h1>发包验收</h1></div><button type="button" class="btn-sm">刷新记录</button></header><section aria-label="打包群同步" class="build-channels"></section><p role="status" aria-live="polite"></p><section class="build-list" aria-label="手机版构建记录"></section>';
+    page.innerHTML='<header class="ui-simple-heading"><div><p>工作台 / UI 自动化</p><h1>发包验收</h1></div><button type="button" class="btn-sm">刷新记录</button></header><label>复验环境 <select data-build-environment><option value="">沿用当前环境</option><option value="qa">测试环境</option><option value="h5_pre">预发布环境（H5）</option><option value="production">正式环境</option></select></label><section aria-label="打包群同步" class="build-channels"></section><p role="status" aria-live="polite"></p><section class="build-list" aria-label="手机版构建记录"></section>';
     const channels=page.querySelector('.build-channels'),list=page.querySelector('.build-list'),message=page.querySelector('[role=status]');
     const current=n=>!stopped&&page.isConnected&&identity()===user&&seq===n;
     async function refresh(){
@@ -72,9 +73,10 @@ window.UiBuilds = (() => {
           add(s,'span',c.synchronized_at?(age>300?'同步已延迟 · ':'最近同步 ')+clock.format(c.synchronized_at*1000):'等待首次同步');
         }
         message.textContent=builds.length?'':'还没有收到手机版打包通知。';
-        for(const b of builds)buildCard(list,b,request);
+        for(const b of builds)buildCard(list,b,request,page.querySelector('[data-build-environment]').value);
       }catch(err){if(current(n))message.textContent='刷新失败，请重试。'+(err?.message||'');}
     }
+    page.querySelector('[data-build-environment]').onchange=()=>{list.replaceChildren();refresh();};
     page.querySelector('button').addEventListener('click',refresh);
     const timer=setInterval(()=>{if(!document.hidden)refresh();},60000);
     refresh();

@@ -151,3 +151,9 @@ PROFILE 为管理员在 Runner 本机保存的 JSON，包含 environment（qa �
 `midscene-mobile-builds.timer` 每分钟调用工作台现有应用身份读取两个已配置的群。Android 读取交互卡片的下载按钮，iOS 读取手机版文本通知。接收记录和检查点位于服务账号私有的 `/var/lib/midscene-mobile-builds/notices.sqlite3`。查询日志可用 `journalctl -u midscene-mobile-builds.service`。重复读到同一消息会保留原状态。未知机器人或 HD 包会跳过，已识别通知缺少必需字段会记录到 mobile_build_rejections。安装密码不会写入数据库。
 
 发布时将服务模块置于工作台的 task_server/services 目录，将同名两个 systemd 单元安装到 /etc/systemd/system，执行 `systemctl daemon-reload` 和 `systemctl enable --now midscene-mobile-builds.timer`。应用内切换环境的 2.0.6 构建登记为 awaiting_qa_environment，等待真机环境核验与后续调度接通。
+
+### 手机版 App 与 H5 环境核验
+
+在工作台「UI 自动化 → 发包验收」选择复验环境，或在「开始测试」为智小白 3D 手机版指定运行环境。选「预发布环境（H5）」时，Android 核对 App 内「网页预发布」，iOS 核对「预发版环境」并保留原 App 测试开关。已在目标环境时直接核对；发生切换时先关闭并重新启动 App，再进入设置回读。预检失败时，报告保留阻塞原因，业务用例暂停。
+
+部署 Mac Runner 时，将 `mobile_app_environment.py`、`mobile_environment_anchors.swift` 和 `mobile_environment_settings.png` 放到对应的 `mac-midscene-runner.py` 旁。Android Runner 使用 Pillow 和本机 Vision；在该目录执行 `swiftc -O mobile_environment_anchors.swift -o mobile_environment_anchors`。在设备空闲时按原启动方式重启 Runner，核对心跳的 `mobile_environment_check` 为 1。iOS 还需要 WebDriverAgent 可建立会话。正式、测试和 H5 预发布分别记录复验批次。

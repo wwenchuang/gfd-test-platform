@@ -40,9 +40,9 @@ def register_routes(route_get, route_post):
         from .services.mobile_build_retest import submit
         def verify():
             body = handler._body()
-            if qs or not isinstance(body,dict) or set(body) != {'message_id'}:
+            if qs or not isinstance(body,dict) or set(body) not in ({'message_id'},{'message_id','environment'}):
                 raise ValueError('请选择打包通知')
-            return submit(body['message_id'])
+            return submit(body['message_id'],body.get('environment'))
         _serve(handler,verify,key='batch')
 
     @route_get(PATH)

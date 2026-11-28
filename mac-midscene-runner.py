@@ -73,6 +73,8 @@ RUNNER_CAPABILITIES.update(ui_execution_contract="ui-v1", ui_platforms=[RUNNER_P
 
 
 
+_ENV_CHECK_DEVICES = set()
+RUNNER_CAPABILITIES["mobile_environment_check"] = 1
 RUNNER_CAPABILITIES["ui_attempt_events"] = 1
 RUNNER_CAPABILITIES["ui_private_reports"] = 1
 RUNNER_CAPABILITIES["ui_process_stop_proof"] = 1
@@ -1393,6 +1395,8 @@ def capture_recording_evidence(request, devices, stopped):
     if stopped.is_set() or not isinstance(request, dict): return False
     request_id, session_id = request.get('request_id'), request.get('session_id')
     device_id, step_id = request.get('device_id'), request.get('step_id') or ''
+    if device_id in _ENV_CHECK_DEVICES:
+        return False
     if (not all(isinstance(x, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', x)
                 for x in (request_id, session_id, device_id)) or
             not isinstance(step_id, str) or (step_id and step_id != request_id)):
@@ -1544,6 +1548,8 @@ def upload_snapshot_requests(response, devices):
         seen.add(device_id)
         payload = {"runner_id": RUNNER_ID, "device_id": device_id, "request_id": request["request_id"]}
         try:
+            if device_id in _ENV_CHECK_DEVICES:
+                raise RuntimeError('正在核验应用环境，请稍后刷新截图')
             if device_id not in available:
                 raise RuntimeError("所选设备已离线或不属于此 Runner")
             if RUNNER_PLATFORM == "ios":
@@ -3306,13 +3312,43 @@ def reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=None):
         request("DELETE", session_path)
 
 
+def verify_job_environment(job, device):
+    from mobile_app_environment import verify, EnvironmentBlocked
+    messages=[]
+    _ENV_CHECK_DEVICES.add(job['device_id'])
+    try:
+        verify(device,job['runtime_environment'],messages.append)
+    except Exception as exc:
+        reason=str(exc) if isinstance(exc,EnvironmentBlocked) else '未能读取应用设置'
+        return {'status':'failed','duration':0,'attempts':[], 'device_id':job.get('device_id'),
+                'stdout':'\n'.join(messages),'stderr':'环境预检阻塞：'+reason+'。业务冒烟未执行。'}
+    finally:
+        try:
+            device.stop()
+        finally:
+            _ENV_CHECK_DEVICES.discard(job['device_id'])
+        if messages:
+            write_text(WORKSPACE/job['job_id']/'app-environment.json',json.dumps(messages,ensure_ascii=False))
+    job['_verified_environment']=messages
+    return None
+
+
 def run_job(job):
     if job.get("job_type") == "ui_monkey":
         from runner_monkey_job import durable_execute
         return durable_execute(job, RUNNER_ID, RUNNER_PLATFORM, Path(__file__).with_name("mobile_monkey_runner.py"),
                        lambda data: http_json("POST", f"/api/runner/jobs/{job['job_id']}/progress", data, timeout=4), WORKSPACE)
     initialize_ui_delivery(job)
+    if job.get('runtime_environment') and (job.get('ui_execution_contract')!='ui-v1' or
+            job.get('app_id')!='com.kfb.model' or job.get('target_package')!=('com.kfb.3d' if RUNNER_PLATFORM=='ios' else 'com.kfb.model')):
+        raise ValueError('环境核验要求明确的手机版工作台任务')
     if RUNNER_PLATFORM != "ios":
+        if job.get('runtime_environment'):
+            from mobile_app_environment import Android
+            adb,_=resolve_adb_with_devices(require_devices=True)
+            error=verify_job_environment(job,Android(adb,job['device_id'],job['target_package']))
+            if error:
+                return error
         return run_standard_job(job)
     device_id = str(job.get("device_id") or "")
     try:
@@ -3338,6 +3374,15 @@ def run_job(job):
             write_text(job_dir / "reuse-manifest.json", json.dumps({
                 "source_sha256": hashlib.sha256(source.encode()).hexdigest(), "device_id": device_id,
                 "platform": "ios", "bundle_id": bundle_id, "source_file": job.get("file")}, ensure_ascii=False))
+            if job.get('runtime_environment'):
+                from mobile_app_environment import IOS
+                phone=IOS(port,bundle_id)
+                try:
+                    error=verify_job_environment(job,phone)
+                    if error:
+                        return error
+                finally:
+                    phone.close()
             reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=bundle_id if job.get("ui_execution_contract") == "ui-v1" else None)
             def close_app():
                 if not execution_stop_confirmed(job["job_id"]):
@@ -3512,6 +3557,8 @@ def run_standard_job(job):
         "summary_path": str(summary_path) if summary_path else ""
     }, ensure_ascii=False, indent=2))
 
+    if job.get('_verified_environment'):
+        payload['stdout']='\n'.join(job['_verified_environment'])+'\n'+payload.get('stdout','')
     print(f"Job artifacts: {job_dir}")
     if report_path:
         print(f"Report: {report_path}")
