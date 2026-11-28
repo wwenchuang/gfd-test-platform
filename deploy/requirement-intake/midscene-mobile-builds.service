@@ -1,0 +1,16 @@
+[Unit]
+Description=Read Android and iOS mobile build notifications for the test workbench
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=midscene
+Group=midscene
+Environment=HOME=/var/lib/midscene-feishu-docs
+WorkingDirectory=/opt/midscene-task-platform
+ExecStart=/opt/midscene-task-platform/.venv/bin/python -m task_server.services.mobile_build_groups
+StateDirectory=midscene-mobile-builds
+StateDirectoryMode=0700
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true

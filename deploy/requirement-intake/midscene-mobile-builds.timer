@@ -1,0 +1,10 @@
+[Unit]
+Description=Check both mobile build groups for new packages
+
+[Timer]
+OnBootSec=30s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

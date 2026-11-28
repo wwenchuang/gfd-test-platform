@@ -145,3 +145,9 @@ build 对象在 build-context 返回的四个字段外，需要 platform、envir
 PROFILE 为管理员在 Runner 本机保存的 JSON，包含 environment（qa 或 production）、title（通知标题）、chat_id、sender_id、version、package、device、smoke_yaml（当前环境已验证的脚本）、runner_script 和 reports_dir。可用 runner_env_file 加载 Runner 配置，node_modules 指定 Playwright 的模块目录。飞书凭据由服务环境 FEISHU_BUILD_APP_ID 和 FEISHU_BUILD_APP_SECRET 提供。脚本只查询该群及指定发送者；QA 包通知须明确标记 QA 或测试环境。群通知和详情页的构建、版本须一致，网页直接下载无需蒲公英 API Key。正式版手动联调可传 --page、--build 和 --code。
 
 服务器凭证任务使用本目录的 midscene-zxb-environment-renew.service 和 .timer。在已部署 scripts/renew_zxb_environment.py 及对应 EnvironmentService 条件更新后，通过 systemctl enable --now midscene-zxb-environment-renew.timer 启用。service 使用原有服务器授权配置。令牌无效时终止该环境更新，可从日志核对环境和业务码。
+
+### 手机版打包群
+
+`midscene-mobile-builds.timer` 每分钟调用工作台现有应用身份读取两个已配置的群。Android 读取交互卡片的下载按钮，iOS 读取手机版文本通知。接收记录和检查点位于服务账号私有的 `/var/lib/midscene-mobile-builds/notices.sqlite3`。查询日志可用 `journalctl -u midscene-mobile-builds.service`。重复读到同一消息会保留原状态。未知机器人或 HD 包会跳过，已识别通知缺少必需字段会记录到 mobile_build_rejections。安装密码不会写入数据库。
+
+发布时将服务模块置于工作台的 task_server/services 目录，将同名两个 systemd 单元安装到 /etc/systemd/system，执行 `systemctl daemon-reload` 和 `systemctl enable --now midscene-mobile-builds.timer`。应用内切换环境的 2.0.6 构建登记为 awaiting_qa_environment，等待真机环境核验与后续调度接通。
