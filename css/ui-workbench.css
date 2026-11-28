@@ -410,3 +410,23 @@
 .ui-practice-page [aria-label="最近的回归报告"] a,.ui-practice-page [aria-label="最近的回归报告"] button{display:inline-block;padding:.55rem .75rem;border:1px solid #3c5656;border-radius:7px;background:#17292d;color:#b4eddf;font:inherit;text-decoration:none;cursor:pointer}
 .workbench-recent-runs,.ui-practice-page [aria-label="最近的回归报告"] .ui-design-actions{display:flex;flex-wrap:wrap;gap:.5rem}
 .ui-practice-page [aria-label="最近的回归报告"] summary{padding:.55rem 0;color:#adbec4;cursor:pointer}
+
+.workbench-project header{display:flex;align-items:center;justify-content:space-between;gap:1rem}
+.workbench-project .workbench-receipt{padding:1rem 0}
+.workbench-receipt h3{margin:0;font-size:1rem;line-height:1.45}
+.workbench-project .workbench-stage{margin:.25rem 0;color:#b5cbd2}
+.workbench-project .needs-attention{color:#ffb998}
+.workbench-receipt details>section{margin:.5rem 0;padding:.65rem .85rem;border-inline-start:2px solid #45616c}
+.ui-practice-page .workbench-recent-runs{display:grid;gap:.35rem}
+.ui-practice-page [aria-label="最近的回归报告"] .workbench-recent-runs>a{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:.85rem}
+.workbench-recent-runs small,.workbench-tool-group summary small{display:block;color:#afc3cc;font-weight:400}
+.workbench-result-state{border-radius:5px;padding:.2rem .45rem;background:#344752;color:#e2e9ec}
+.workbench-result-state[data-state="failed"]{color:#ffd1b7;background:#562f27}
+.workbench-result-state[data-state="passed"]{color:#a9ead0;background:#21453c}
+.ui-practice-page .workbench-tool-group{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,270px),1fr));gap:.5rem;max-width:1100px;margin:1.2rem auto}
+.workbench-tool-group>h2,.workbench-tool-group>details[open]{grid-column:1/-1}
+.workbench-tool-group>h2{font-size:1.15rem;margin:0 0 .3rem}
+.ui-practice-page .workbench-tool-group>details{width:auto;min-width:0;max-width:none;margin:0}
+.workbench-tool-group>details>summary{cursor:pointer}
+.workbench-tool-group summary small{margin-top:.25rem;font-size:.85rem}
+@media(max-width:620px){.ui-practice-page [aria-label="最近的回归报告"] .workbench-recent-runs>a{grid-template-columns:auto minmax(0,1fr)}.workbench-recent-runs>a>span:last-child{grid-column:2}}

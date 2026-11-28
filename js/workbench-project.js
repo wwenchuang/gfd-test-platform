@@ -1,7 +1,7 @@
 // Start a mapped smoke run from a requirement, or inspect the evidence without starting a run.
 window.WorkbenchProject = (() => {
   const intakePath = '/platform/requirement-design/intake';
-  const statuses = {awaiting_qa_target:'QA 包已到 · 等待配置该端的 QA 执行设备',no_admitted_scripts:'QA 包已到 · 本端尚无通过校验的需求脚本',build_unavailable:'构建回执待核对 · 暂缓执行',source_unavailable:'需求或设计材料读取异常 · 暂缓测试',smoke_running:'冒烟执行中 · 后续回归等待结果',smoke_blocked:'冒烟未达继续条件 · 后续回归已暂停',design_completed:'测试设计已生成', design_failed:'测试设计生成失败',
+  const statuses = {awaiting_qa_target:'QA 包已到 · 等待配置该端的 QA 执行设备',no_admitted_scripts:'QA 包已到 · 本端尚无通过校验的需求脚本',build_unavailable:'构建回执待核对 · 暂缓执行',source_unavailable:'暂缓测试，请检查需求文档或设计稿能否打开',smoke_running:'冒烟执行中 · 后续回归等待结果',smoke_blocked:'冒烟未达继续条件 · 后续回归已暂停',design_completed:'已写好用例，执行结果请看回归报告', design_failed:'测试设计生成失败',
     design_running:'正在设计测试用例',design_busy:'测试设计等待模型资源',
     qa_package_scope_required:'已转测 · 等待配置可核实的专用 QA 包', awaiting_qa_build:'已转测 · 等待 QA 构建', design_changed_since_build:'已转测 · 构建对应的设计已变更',
     awaiting_design:'已转测 · 等待当前版本测试设计',awaiting_reviewed_baselines:'已转测 · 待绑定已发布基线',awaiting_mapping:'需求已登记 · 可以从验收条件生成脚本', blocked:'执行受阻', partial:'部分平台已提交', submitted:'已提交回归'};
@@ -20,7 +20,10 @@ window.WorkbenchProject = (() => {
       else if (batches.every(batch => batch.status === 'passed')) summary = '本次回归通过';
       else if (batches.some(batch => batch.status === 'running')) summary = '回归执行中';
     }
-    line(output, receipt.title + ' · ' + summary);
+    line(output, receipt.title || '未命名需求','h3');
+    const status = line(output,summary);
+    status.className = 'workbench-stage';
+    if (batches.some(batch => batch.status === 'failed') || ['source_unavailable','smoke_blocked','design_failed'].includes(receipt.status)) status.classList.add('needs-attention');
     const build=receipt.build_context;
     if(build) line(output,[build.phase==='smoke'?'冒烟':'功能回归','QA',build.platform==='ios'?'iOS':'Android',
       build.version_name+' ('+build.version_code+')','构建 '+build.build_id].join(' · '));
@@ -28,7 +31,10 @@ window.WorkbenchProject = (() => {
       line(output,'本版需求生成 '+build.generated_count+' 条可执行脚本，另有 '+build.deferred.length+' 条未纳入本端执行。');
       for(const item of build.deferred) line(output,item.title+' · '+item.reason);
     }
-    line(output, (receipt.origin === 'integration' ? '飞书项目' : '工作台登记') + ' · ' + receipt.requirement_id + (/^[a-f0-9]{64}$/.test(build?.requirement_revision||receipt.revision)?'':' · '+(build?.requirement_revision||receipt.revision)));
+    const metadata=line(output,'','details');
+    line(metadata,'查看需求编号和记录来源','summary');
+    line(metadata,[receipt.origin === 'integration' ? '飞书项目' : '工作台登记','需求编号 '+receipt.requirement_id,
+      receipt.revision && !/^[a-f0-9]{64}$/.test(receipt.revision) ? '记录版本 '+receipt.revision : ''].filter(Boolean).join(' · '));
     const designer = () => current() && hasPermission('platform.configure') && hasPermission('ui.view')
       && (currentAccessProfile?.is_superuser === true || currentAccessProfile?.scope?.ui_apps === '*');
     if (receipt.design_cases?.length) {
@@ -156,7 +162,9 @@ window.WorkbenchProject = (() => {
     const allowed = () => current() && hasPermission('ui.view');
     if (!allowed()) return;
     const list = document.createElement('div');
-    const refresh = line(panel,'刷新需求进度','button');
+    const header=line(panel,'','header');
+    line(header,'需求测试进度','h2');
+    const refresh = line(header,'刷新需求进度','button');
     refresh.type = 'button';
     list.setAttribute('aria-live','polite');
     panel.append(list);
@@ -169,11 +177,23 @@ window.WorkbenchProject = (() => {
         const data = await apiRequest(intakePath + '/recent?limit=10');
         if (!allowed() || request !== sequence) return;
         list.replaceChildren();
+        const groups = new Map();
         for (const receipt of data.items || []) {
-          const row = document.createElement('div');
+          const key = receipt.requirement_id ? JSON.stringify([receipt.app_id,receipt.requirement_id]) : receipt;
+          if (!groups.has(key)) groups.set(key,[]);
+          groups.get(key).push(receipt);
+        }
+        for (const [latest,...earlier] of groups.values()) {
+          const row = document.createElement('article');
           row.className = 'workbench-receipt';
-          showReceipt(row, receipt, current);
           list.append(row);
+          showReceipt(row,latest,current);
+          if (earlier.length) {
+            const history=line(row,'','details');
+            const failed=earlier.filter(item=>(item.batches || []).some(batch=>batch.status==='failed')).length;
+            line(history,'同一需求的其他记录（'+earlier.length+' 条）'+(failed?' · '+failed+' 条有执行失败':''),'summary');
+            for (const receipt of earlier) showReceipt(line(history,'','section'),receipt,current);
+          }
         }
         if (!list.childElementCount) line(list,'暂无可查看的需求回归记录。接入飞书项目前，也可以在这里登记需求。');
       } catch (_) { if (allowed() && request === sequence) list.textContent = '需求进度暂时无法读取，可点击刷新重试。'; }
@@ -450,7 +470,14 @@ window.WorkbenchProject = (() => {
           const names = (row.case_names || []).slice(0,1).join('') || row.app_name || 'UI 回归';
           const device = (row.devices || []).map(d=>d.name).filter(Boolean).join('、');
           const when = new Date(row.created_ns/1000000).toLocaleString('zh-CN',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Shanghai'});
-          const link = line(list,[names+(row.case_count>1?' 等 '+row.case_count+' 条':''),device,state,when].filter(Boolean).join(' · '),'a');
+          const link = line(list,'','a');
+          const badge=line(link,state,'strong');
+          badge.className='workbench-result-state';
+          badge.dataset.state=row.status;
+          const description=line(link,'','span');
+          line(description,names+(row.case_count>1?' 等 '+row.case_count+' 条':''),'strong');
+          line(description,[device,when+'（北京）'].filter(Boolean).join(' · '),'small');
+          line(link,row.status==='failed'?'查看失败报告 ›':'查看报告 ›','span');
           link.href = '?ui_batch=' + row.ui_batch_id;
         }
         if (!terminal.length) line(list,'最近 20 次执行中暂无已结束的回归。');
@@ -466,7 +493,7 @@ window.WorkbenchProject = (() => {
     const panel = document.createElement('section');
     panel.className = 'workbench-project';
     page.append(panel);
-    line(panel,'需求回归与巡检','h2');
+
     if (hasPermission('ui.view')) {
       const card = document.createElement('article');
       line(card,'需求回归','h2');
@@ -475,16 +502,14 @@ window.WorkbenchProject = (() => {
       action.type = 'button';
       action.onclick = () => {
         if (!current() || !hasPermission('ui.view')) return;
-        const details = panel.querySelector('details');
-        if (hasPermission('ui.execute') && details) details.open = true;
         panel.tabIndex = -1;
         panel.focus({preventScroll:true});
         panel.scrollIntoView({block:'start'});
       };
       page.querySelector('.ui-practice-tasks')?.prepend(card);
     }
-    attachVisual(panel,current);
     const refresh = attachRecent(panel,current);
+    attachVisual(panel,current);
     attachIntake(panel,current,refresh);
     attachLogs(panel,current);
     if (!panel.querySelector('details,button')) panel.remove();

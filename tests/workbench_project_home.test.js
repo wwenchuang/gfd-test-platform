@@ -109,3 +109,17 @@ test('reports outside the configured scope have no investigation action',async t
   assert.match(page.textContent,/AI 对照意见/);
   assert.equal(getButton(page,'一键核对接口'),undefined);
 });
+test('group scenarios by application and requirement, keep earlier failed evidence accessible',async t=>{
+  const batch='uib_'+'b'.repeat(32);
+  const newest={app_id:'mobile',requirement_id:'7082224050',title:'拼图选图',revision:'v2',status:'design_completed'};
+  const earlier={...newest,title:'拼图入口',revision:'v1',status:'submitted',batches:[{platform:'android',ui_batch_id:batch,status:'failed'}]};
+  const {page}=mount(t,['ui.view'],async()=>({items:[newest,earlier,{...newest,app_id:'pad'}]}));
+  await tick();
+  const rows=page.querySelectorAll('article.workbench-receipt');
+  assert.equal(rows.length,2);
+  const history=Array.from(rows[0].querySelectorAll('details')).find(d=>d.querySelector('summary').textContent.startsWith('同一需求'));
+  assert.equal(history.open,false);
+  assert.match(history.querySelector('summary').textContent,/1 条有执行失败/);
+  history.open=true;
+  assert.equal(history.querySelector('a').getAttribute('href'),'?ui_batch='+batch);
+});

@@ -181,7 +181,47 @@ function showAiPractice(){
   const area=document.getElementById('editor-area');area.classList.remove('editor-open');area.replaceChildren();
   const page=document.createElement('div');page.className='ui-simple-page ui-practice-page';page.dataset.practiceWorkbench='';
   page.innerHTML='<div class="ui-simple-heading"><div><div class="workflow-kicker">测试工作台</div><h1>从这里开始测试</h1><p>从需求选择回归范围，查看真机和接口结果，跟进失败原因与缺陷。</p></div></div>';
-  area.append(page);toggleLibrary(false);attachTaskWorkbench(page);return true;
+  area.append(page);toggleLibrary(false);attachTaskWorkbench(page);organizePracticePanels(page);return true;
+}
+function organizePracticePanels(page){
+  const topics=[
+    ['测试工具', [
+      ['需求生成测试设计','从需求材料生成测试用例'],
+      ['查看任务的 AI 生成状态','查询接口用例是否生成成功'],
+      ['测试知识检索','查找已有的测试经验'],
+      ['工具执行','选择测试套件并查看执行结果']]],
+    ['历史专项报告', [
+      ['手机回归实测','查看真机执行结果和截图'],
+      ['套件专区需求回归','查看套件专区的验收记录'],
+      ['接口性能实测','查看接口耗时和压测结果'],
+      ['接口回放证据','核对已记录的请求与响应'],
+      ['视觉巡检对照','查看历史画面对比']]],
+    ['工作台自检', [
+      ['用例库页面检查','检查用例筛选和选择是否正常'],
+      ['Web 回归稳定性','查看网页流程重复运行的结果'],
+      ['环境与模型检查','检查测试服务与模型是否可用']]]
+  ];
+  const panels=new Map(Array.from(page.children).filter(node=>node.tagName==='DETAILS')
+    .map(node=>[node.querySelector('summary')?.textContent.trim(),node]));
+  for(const [heading,items] of topics){
+    const section=document.createElement('section');
+    section.className='workbench-tool-group';
+    const title=document.createElement('h2');
+    title.textContent=heading;
+    section.append(title);
+    for(const [name,description] of items){
+      const panel=panels.get(name);
+      if(!panel)continue;
+      const summary=panel.querySelector('summary');
+      const label=document.createElement('span');
+      label.textContent=name;
+      const hint=document.createElement('small');
+      hint.textContent=description;
+      summary.replaceChildren(label,hint);
+      section.append(panel);
+    }
+    if(section.childElementCount>1)page.append(section);
+  }
 }
 function attachTaskWorkbench(page){
   const identity=uiSimpleIdentity(),epoch=uiSimpleEpoch;
