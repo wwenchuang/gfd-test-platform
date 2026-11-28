@@ -9,7 +9,7 @@ window.UiBuilds = (() => {
     parent.append(node);
     return node;
   }
-  function buildCard(parent,b){
+  function buildCard(parent,b,request){
     const e=b.evidence;
     const card=add(parent,'article',null,'build-item');
     const head=add(card,'div',null,'build-row');
@@ -30,6 +30,25 @@ window.UiBuilds = (() => {
     }
     if(e && /^\/reports\/[A-Za-z0-9_.-]+\.html$/.test(e.report)){
       const link=add(card,'a','查看冒烟步骤与截图');link.href=e.report;link.target='_blank';link.rel='noopener';
+    }
+    function reportLink(id){
+      const link=add(card,'a','查看平台复验批次');
+      link.href='?ui_batch='+encodeURIComponent(id);
+    }
+    if(b.verification_batch)reportLink(b.verification_batch);
+    else if(b.can_verify){
+      const btn=add(card,'button','复验当前安装版','btn-sm');
+      btn.type='button';
+      const note=add(card,'p','将在原设备核对应用版本，并验证拼图专区双入口。');
+      btn.onclick=async()=>{
+        btn.disabled=true;
+        note.textContent='正在提交到工作台…';
+        try{
+          const r=await request('/platform/requirement-design/intake/mobile-builds/verify',{method:'POST',body:{message_id:b.message_id}});
+          if(!r?.ok||!r.batch?.ui_batch_id)throw Error('未收到执行批次');
+          btn.remove();note.textContent='已提交，可查看实时进度和报告。';reportLink(r.batch.ui_batch_id);
+        }catch(err){note.textContent='提交失败。'+(err?.message||'请刷新后重试');btn.disabled=false;}
+      };
     }
   }
   function mount(page,{request,identity}){
@@ -53,7 +72,7 @@ window.UiBuilds = (() => {
           add(s,'span',c.synchronized_at?(age>300?'同步已延迟 · ':'最近同步 ')+clock.format(c.synchronized_at*1000):'等待首次同步');
         }
         message.textContent=builds.length?'':'还没有收到手机版打包通知。';
-        for(const b of builds)buildCard(list,b);
+        for(const b of builds)buildCard(list,b,request);
       }catch(err){if(current(n))message.textContent='刷新失败，请重试。'+(err?.message||'');}
     }
     page.querySelector('button').addEventListener('click',refresh);

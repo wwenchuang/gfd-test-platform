@@ -35,6 +35,16 @@ def register_routes(route_get, route_post):
         except sqlite3.Error:
             handler._json({'ok':False,'error':'打包群同步记录暂时不可用'},503)
 
+    @route_post(PATH + '/mobile-builds/verify')
+    def verify_mobile_build(handler, qs):
+        from .services.mobile_build_retest import submit
+        def verify():
+            body = handler._body()
+            if qs or not isinstance(body,dict) or set(body) != {'message_id'}:
+                raise ValueError('请选择打包通知')
+            return submit(body['message_id'])
+        _serve(handler,verify,key='batch')
+
     @route_get(PATH)
     def get_receipt(handler, qs):
         if set(qs) != {'source', 'event_id'}:

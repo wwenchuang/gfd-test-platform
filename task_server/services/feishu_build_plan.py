@@ -81,14 +81,7 @@ def current_builds(cfg,event):
 
 
 def _frozen_plan(cfg,event,sid,platform,revision,design,build,*,use_bindings=True):
-    scope=(cfg['user_id'],cfg['app_id'],revision)
-    with requirement_design._db() as db:
-        db.execute('BEGIN IMMEDIATE')
-        db.execute("""CREATE TABLE IF NOT EXISTS feishu_qa_plans (
-            owner TEXT, app TEXT, revision TEXT, plan TEXT NOT NULL, PRIMARY KEY(owner,app,revision))""")
-        row=db.execute('SELECT plan FROM feishu_qa_plans WHERE owner=? AND app=? AND revision=?',scope).fetchone()
-        if row:
-            return json.loads(row['plan'])
+    def create(db):
         _,source=requirement_design._source(db,cfg['user_id'],sid)
         coverage={'title':source['title'], 'clauses':[c['text'] for c in source['clauses']],
                   'frames':[{'file_key':r['file_key'],'node_id':r['node_id'],'sha256':p['sha256']}
@@ -102,6 +95,22 @@ def _frozen_plan(cfg,event,sid,platform,revision,design,build,*,use_bindings=Tru
             if 'status' in plan:
                 return plan
             plan['build'] = build
+        return plan
+    return freeze_script_plan(cfg['user_id'],cfg['app_id'],revision,create)
+
+
+def freeze_script_plan(owner,app_id,revision,create):
+    scope=(owner,app_id,revision)
+    with requirement_design._db() as db:
+        db.execute('BEGIN IMMEDIATE')
+        db.execute("""CREATE TABLE IF NOT EXISTS feishu_qa_plans (
+            owner TEXT, app TEXT, revision TEXT, plan TEXT NOT NULL, PRIMARY KEY(owner,app,revision))""")
+        row=db.execute('SELECT plan FROM feishu_qa_plans WHERE owner=? AND app=? AND revision=?',scope).fetchone()
+        if row:
+            return json.loads(row['plan'])
+        plan=create(db)
+        if 'status' in plan:
+            return plan
         db.execute('INSERT INTO feishu_qa_plans VALUES (?,?,?,?)',(*scope,intake._json(plan)))
         return plan
 

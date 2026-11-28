@@ -93,9 +93,12 @@ def workflow_snapshot(db):
 
 def read_workflows():
     from .ui_execution_contract import require_ui_actor
-    require_ui_actor(permission='ui.view',app_id='com.kfb.model')
+    from .mobile_build_retest import annotate
+    profile = require_ui_actor(permission='ui.view',app_id='com.kfb.model')
     with closing(sqlite3.connect(DATABASE.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
-        return workflow_snapshot(db)
+        workflow = workflow_snapshot(db)
+    annotate(profile,workflow['builds'])
+    return workflow
 
 
 def store(db, build):

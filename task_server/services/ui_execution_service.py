@@ -86,7 +86,7 @@ def _normalize_request(request):
     extra = {}
     if "expected_build" in request:
         keys = {"package", "version_name", "version_code", "environment", "build_id"}
-        if not isinstance(build, dict) or set(build) != keys or build["environment"] != "qa":
+        if not isinstance(build, dict) or set(build) != keys or build["environment"] not in ("qa", "installed"):
             raise BatchValidationError("expected_build_invalid")
         extra["expected_build"] = {k: _identifier(build[k], "expected_build_invalid") for k in keys}
     return {**extra, "app_id": app_id, "cases": normalized_cases, "targets": normalized_targets,

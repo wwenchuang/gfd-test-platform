@@ -21,6 +21,19 @@ def message(platform, version, number='62', *, hd=False):
 
 
 class BuildGroups(unittest.TestCase):
+    def test_installed_retest_is_same_readonly_flow_for_each_native_target(self):
+        from task_server.services.mobile_build_retest import make_plan
+        from task_server.services.ui_execution_service import _normalize_request
+        for platform, package, code in [('android','com.kfb.model','59'),('ios','com.kfb.3d','79')]:
+            rev, plan = make_plan(platform,'om_release','2.0.5',code)
+            request = _normalize_request({**plan['smoke'],'expected_build':plan['build']})
+            self.assertEqual(request['expected_build']['environment'],'installed')
+            self.assertEqual(request['expected_build']['package'],package)
+            self.assertEqual(request['targets'][0]['platform'],platform)
+            self.assertFalse(plan['remaining'])
+            self.assertEqual(next(iter(plan['assets'].values()))['generated_plan'],rev)
+            self.assertIn('华容道',next(iter(plan['assets'].values()))['yaml_content'])
+
     def test_mobile_only_and_no_password_in_receipt(self):
         for p in groups.CHATS:
             m = message(p, '2.0.6')
