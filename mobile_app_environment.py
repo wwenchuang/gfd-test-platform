@@ -87,12 +87,25 @@ def read_environment(root, platform):
             raise EnvironmentBlocked('无法唯一定位接口与网页环境选项')
         controls[code]=candidates[0]
     selected=[k for k,n in controls.items() if n.get('selected')=='true' or n.get('checked')=='true']
-    if len(selected)==1:
-        return selected[0],controls
-    # Some builds expose hosts as text but do not expose their colored radio state.
-    hosts={urlparse(url).hostname for n in root.iter() for s in names(n) for url in re.findall(r'https://[a-zA-Z0-9.-]+',s)}
-    if {'qa-print.wisebeginner3d.com','qa-threejsview.wisebeginner3d.com'} <= hosts:
-        return 'qa',controls
+    # The Android TextViews can report selected=false for the highlighted option.
+    host_modes = {
+        'pre-threejsview.wisebeginner3d.com': 'h5_pre',
+        'qa-threejsview.wisebeginner3d.com': 'qa',
+        'threejsview.wisebeginner3d.com': 'production',
+    }
+    hosts = {urlparse(url).hostname for n in root.iter() for text in names(n)
+             for url in re.findall(r'https://[a-zA-Z0-9.-]+', text)}
+    modes = {mode for host, mode in host_modes.items() if host in hosts}
+    if len(modes) > 1 or len(selected) > 1:
+        raise EnvironmentBlocked('环境面板返回了多个网页环境')
+    if modes:
+        mode = modes.pop()
+        if selected and selected[0] != mode:
+            raise EnvironmentBlocked('网页地址与环境选项不一致')
+        if mode != 'qa' or 'qa-print.wisebeginner3d.com' in hosts:
+            return mode, controls
+    if len(selected) == 1:
+        return selected[0], controls
     raise EnvironmentBlocked('当前版本没有提供可核验的接口与网页环境状态')
 
 
@@ -223,7 +236,7 @@ class IOS:
         self.touch(x,y)
     def repeat_tap(self,x,y):
         steps=[dict(type='pointerMove',duration=0,x=x,y=y)]
-        for _ in range(5):
+        for _ in range(10):
             steps.extend([dict(type='pointerDown',button=0),dict(type='pause',duration=55),
                           dict(type='pointerUp',button=0),dict(type='pause',duration=70)])
         self.call('POST','/actions',{'actions':[dict(type='pointer',id='env',parameters={'pointerType':'touch'},actions=steps)]})
@@ -310,7 +323,7 @@ def verify(device,target,progress):
     device.launch()
     before,controls=read_environment(open_panel(device),device.platform)
     progress('环境预检：当前'+LABEL[before]+'，目标'+LABEL[target])
-    if before == target:
+    if before == target and target != 'h5_pre':
         progress('已核验当前环境为'+LABEL[target])
         return
 
@@ -327,7 +340,7 @@ def verify(device,target,progress):
                 _, controls = read_environment(open_panel(device), 'ios')
                 if (controls[key].get('value') == '1') != enabled:
                     raise EnvironmentBlocked('无法确认环境开关已切换')
-    else:
+    elif before != target:
         device.tap(*center(controls[target]))
         time.sleep(.4)
 

@@ -46,3 +46,18 @@ class MobileEnvironment(unittest.TestCase):
                                  ('网页预发布',50,True),('测试',300,True)]:
             ET.SubElement(root,'node',text=label,bounds=f'[12,{y}][80,{y+30}]',selected=str(selected).lower())
         self.assertEqual(env.read_environment(root,'android')[0],'h5_pre')
+
+    def test_web_prerelease_readback_when_android_does_not_mark_a_radio_selected(self):
+        root = ET.Element('panel')
+        for label in ('接口与网页环境', '正式', '测试', '网页预发布'):
+            ET.SubElement(root, 'node', text=label, bounds='[0,10][100,30]')
+        for host in ('print.wisebeginner3d.com', 'pre-threejsview.wisebeginner3d.com'):
+            ET.SubElement(root, 'node', text='https://' + host + '/')
+        self.assertEqual(env.read_environment(root, 'android')[0], 'h5_pre')
+        phone = Mock(platform='android')
+        progress = []
+        with patch.object(env, 'open_panel', side_effect=[root, root]), patch.object(env.time, 'sleep'):
+            env.verify(phone, 'h5_pre', progress.append)
+        phone.restart.assert_called_once()
+        phone.tap.assert_not_called()
+        self.assertIn('重启', progress[-1])
