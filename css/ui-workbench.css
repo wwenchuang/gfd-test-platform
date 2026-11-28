@@ -430,3 +430,14 @@
 .workbench-tool-group>details>summary{cursor:pointer}
 .workbench-tool-group summary small{margin-top:.25rem;font-size:.85rem}
 @media(max-width:620px){.ui-practice-page [aria-label="最近的回归报告"] .workbench-recent-runs>a{grid-template-columns:auto minmax(0,1fr)}.workbench-recent-runs>a>span:last-child{grid-column:2}}
+
+.ui-builds .build-channels,.ui-builds .build-row,.ui-builds .build-stages{display:flex;flex-wrap:wrap;gap:.8rem 2rem}
+.ui-builds .build-channels>div{display:grid;gap:.2rem}
+.ui-builds .build-channels span,.ui-builds .build-item p,.ui-builds dt{color:var(--muted,#a9bcc5)}
+.ui-builds .build-list{display:grid;gap:1rem}
+.ui-builds .build-item{border:1px solid var(--border,#354750);border-radius:12px;background:var(--panel,#19252d);padding:1rem 1.2rem}
+.ui-builds .build-row{align-items:center;justify-content:space-between}
+.ui-builds h3,.ui-builds dd{margin:0}
+.ui-builds dd{margin-top:.25rem}
+.ui-builds .build-status{font-size:.9rem}
+.ui-builds .passed,.ui-builds a{color:var(--accent,#78e3ca)}

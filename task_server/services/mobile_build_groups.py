@@ -65,8 +65,37 @@ def schema(db):
             code TEXT NOT NULL, build TEXT NOT NULL, url TEXT NOT NULL, created INTEGER NOT NULL,
             status TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS mobile_build_rejections (platform TEXT, message_id TEXT, reason TEXT, PRIMARY KEY(platform,message_id));
+        CREATE TABLE IF NOT EXISTS mobile_build_evidence (
+            message_id TEXT PRIMARY KEY REFERENCES mobile_build_notices(message_id), device TEXT NOT NULL,
+            trigger TEXT NOT NULL, installation TEXT NOT NULL, smoke TEXT NOT NULL,
+            duration_ms INTEGER, report TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS mobile_build_cursor (platform TEXT PRIMARY KEY, at INTEGER NOT NULL);
     """)
+
+
+def workflow_snapshot(db):
+    cursors = dict(db.execute('SELECT platform,at FROM mobile_build_cursor'))
+    rows = db.execute("""SELECT n.message_id,n.platform,n.version,n.code,n.build,n.created,n.status,
+                                e.device,e.trigger,e.installation,e.smoke,e.duration_ms,e.report
+                         FROM mobile_build_notices n LEFT JOIN mobile_build_evidence e USING(message_id)
+                         ORDER BY n.created DESC,n.message_id DESC LIMIT 100""")
+    builds = []
+    for mid,platform,version,code,build,created,status,device,trigger,installation,smoke,ms,report in rows:
+        evidence = None
+        if device:
+            evidence = dict(device=device, trigger=trigger, installation=installation,
+                            smoke=smoke,duration_ms=ms,report=report)
+        builds.append(dict(message_id=mid,platform=platform,version=version,code=code,build=build,
+                           created=created,status=status,evidence=evidence))
+    return dict(target_version=TARGET_VERSION,builds=builds,
+                channels=[dict(platform=p, synchronized_at=cursors.get(p)) for p in CHATS])
+
+
+def read_workflows():
+    from .ui_execution_contract import require_ui_actor
+    require_ui_actor(permission='ui.view',app_id='com.kfb.model')
+    with closing(sqlite3.connect(DATABASE.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+        return workflow_snapshot(db)
 
 
 def store(db, build):

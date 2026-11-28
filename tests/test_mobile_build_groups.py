@@ -76,3 +76,19 @@ class BuildGroups(unittest.TestCase):
             added=groups.poll(db,'android',1795830100,fetch=lambda _: {'items':[bad,good]})
         self.assertEqual(added,1)
         self.assertEqual(db.execute('SELECT message_id FROM mobile_build_rejections').fetchone()[0],'om_123')
+
+    def test_workbench_links_evidence_only_to_its_notification(self):
+        db = sqlite3.connect(':memory:')
+        groups.schema(db)
+        old = groups.parse('ios', message('ios', '2.0.5'))
+        groups.store(db, old)
+        groups.store(db, {**old, 'message_id':'om_new','version':'2.0.6','build':'235','created':old['created']+1000})
+        db.execute('INSERT INTO mobile_build_evidence VALUES (?,?,?,?,?,?,?)',
+                   ('om_abc','iPhone 13','manual','covered','passed',21666,'/reports/ios-234.html'))
+        data = groups.workflow_snapshot(db)
+        new, previous = data['builds']
+        self.assertEqual(new['status'],'awaiting_qa_environment')
+        self.assertIsNone(new['evidence'])
+        self.assertEqual(previous['evidence']['report'],'/reports/ios-234.html')
+        self.assertEqual(len(data['channels']),2)
+        self.assertNotIn('sender',str(data))

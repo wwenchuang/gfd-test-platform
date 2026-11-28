@@ -6,6 +6,7 @@ let uiCaseCreationEpoch=0;
 let uiCaseDraftHandle=null;
 let uiSchedulePage=null;
 let uiMonkeyPage=null;
+let uiBuildPage=null;
 let uiSimpleStartSelection=null;
 let uiStartCreationIntent=null;
 const uiSimplePictures=new Map();
@@ -16,7 +17,7 @@ const uiSimpleDownloads=new Set();
 let uiCatalogCleanup=null;
 let uiRequirementCleanup=null;
 let uiPracticeResultCleanup=null;
-function isUiSimpleWorkflow(key){return ['ui_start','ui_library','ui_reports','ui_schedules','ui_monkey'].includes(key);}
+function isUiSimpleWorkflow(key){return ['ui_start','ui_library','ui_reports','ui_schedules','ui_monkey','ui_builds'].includes(key);}
 function isUiSimpleAvailable(key){return key==='ui_reports'?uiSimpleEvidenceAvailable:uiSimpleEnabled;}
 function uiSimpleIdentity(){return String(currentAccessProfile?.user_id||'');}
 function confirmUiCaseDraftLeave(){
@@ -26,6 +27,7 @@ function confirmUiCaseDraftLeave(){
 }
 function leaveUiSimpleWorkflow({discardReportIntent=false}={}){
   uiSchedulePage?.dispose();uiSchedulePage=null;
+  uiBuildPage?.dispose();uiBuildPage=null;
   uiMonkeyPage?.dispose();uiMonkeyPage=null;
   uiCatalogCleanup?.();uiCatalogCleanup=null;
   uiRequirementCleanup?.();uiRequirementCleanup=null;
@@ -115,6 +117,9 @@ function clearUiSimpleReportIntent(expected){
   window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
 }
 function preferUiSimpleReport(){
+  if(new URLSearchParams(location.search).get('view')==='mobile-builds'&&canAccessWorkflow('ui_builds')){
+    activeWorkflow='ui_builds';return true;
+  }
   if(/^[a-f0-9]{64}$/.test(new URLSearchParams(location.search).get('visual_compare')||'')&&canUseTaskWorkbench()){
     activeWorkflow='ai_practice';return true;
   }
@@ -131,6 +136,10 @@ function showUiSimpleWorkflow(){
   document.getElementById('app')?.classList.add('ui-simple-active');
   const area=document.getElementById('editor-area');area.classList.remove('editor-open');area.replaceChildren();
   const page=document.createElement('div');page.className='ui-simple-page';area.append(page);toggleLibrary(false);
+  if(activeWorkflow==='ui_builds'&&canAccessWorkflow('ui_builds')){
+    uiBuildPage=window.UiBuilds.mount(page,{request:apiRequest,identity:uiSimpleIdentity});
+    return true;
+  }
   if(activeWorkflow==='ui_monkey'){
     uiMonkeyPage=window.UiMonkey.mount(page,{request:apiRequest,identity:uiSimpleIdentity,canExecute:()=>hasPermission('ui.execute'),
       canEdit:()=>hasPermission('ui.edit')&&hasPermission('ui.execute')});

@@ -24,6 +24,17 @@ def _serve(handler, operation, key='intake'):
 
 
 def register_routes(route_get, route_post):
+    @route_get(PATH + '/mobile-builds')
+    def mobile_builds(handler, qs):
+        import sqlite3
+        from .services.mobile_build_groups import read_workflows
+        if qs:
+            return handler._json({'ok':False,'error':'查询参数无效'},400)
+        try:
+            _serve(handler,read_workflows,key='workflow')
+        except sqlite3.Error:
+            handler._json({'ok':False,'error':'打包群同步记录暂时不可用'},503)
+
     @route_get(PATH)
     def get_receipt(handler, qs):
         if set(qs) != {'source', 'event_id'}:
