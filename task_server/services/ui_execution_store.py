@@ -4,6 +4,7 @@ This store records intent only. Job creation and device leases belong to the
 dispatcher; a dispatch_key can be used as its deterministic job_id on retry.
 """
 
+import hashlib
 import json
 import os
 import sqlite3
@@ -31,6 +32,43 @@ def _json(value):
 
 def _decoded(value):
     return json.loads(value) if value else {}
+
+
+def verified_report_snapshot(row, batch_id):
+    """An archive is immutable and addressed by the digest of its frozen JSON."""
+    if not row or not isinstance(row['snapshot_json'], str):
+        return None
+    raw = row['snapshot_json']
+    if hashlib.sha256(raw.encode()).hexdigest() != row['report_revision']:
+        return None
+    try:
+        snapshot = json.loads(raw)
+    except (ValueError, RecursionError):
+        return None
+    if isinstance(snapshot, dict) and snapshot.get('ui_batch_id') == batch_id:
+        return snapshot
+    return None
+
+
+def _ready_revision(db, batch):
+    # The two optional report tables are created lazily on the first request.
+    if db.execute("""SELECT count(*) FROM sqlite_master WHERE type='table'
+                     AND name IN ('ui_report_heads','ui_report_snapshots')""").fetchone()[0] != 2:
+        return None
+    row = db.execute("""SELECT s.report_revision, s.snapshot_json FROM ui_report_heads h
+        JOIN ui_report_snapshots s USING (ui_batch_id, report_revision)
+        WHERE h.ui_batch_id=? AND s.status='ready'""", (batch['ui_batch_id'],)).fetchone()
+    snapshot = verified_report_snapshot(row, batch['ui_batch_id'])
+    if not snapshot or any(snapshot.get(k) != batch[k] for k in (
+            'owner_user_id', 'app_id', 'selection', 'status', 'finished_ns')):
+        return None
+    keys = ('attempt_id', 'case_id', 'attempt_no', 'platform', 'status', 'job_id', 'finished_ns')
+    attempts = snapshot.get('attempts')
+    if (not isinstance(attempts, list) or len(attempts) != len(batch['case_attempts'])
+            or any(not isinstance(old, dict) or any(old.get(k) != current.get(k) for k in keys)
+                   for old, current in zip(attempts, batch['case_attempts']))):
+        return None
+    return row['report_revision']
 
 
 _SCHEMA_LOCK = threading.Lock()
@@ -311,6 +349,8 @@ class UiExecutionStore(UiExecutionLifecycle):
     def get_batch(self, batch_id):
         db = self._connect()
         try:
+            # Read the selected revision and its execution from the same SQLite view.
+            db.execute("BEGIN")
             row = db.execute("SELECT * FROM batches WHERE ui_batch_id=?", (batch_id,)).fetchone()
             if not row:
                 return None
@@ -339,6 +379,10 @@ class UiExecutionStore(UiExecutionLifecycle):
             result["counts"] = dict(Counter(a["status"] for a in result["case_attempts"]))
             result["started_ns"] = min((a["started_ns"] for a in result["case_attempts"] if a["started_ns"]), default=None)
             result["finished_ns"] = max((a["finished_ns"] for a in result["case_attempts"] if a["finished_ns"]), default=None) if result["execution_settled"] else None
+            if result["report_status"] == "ready":
+                result["report_revision"] = _ready_revision(db, result)
+                if not result["report_revision"]:
+                    result.update(report_status="failed", report_error="report_snapshot_unverified")
             return result
         finally:
             db.close()
@@ -472,7 +516,7 @@ class UiExecutionStore(UiExecutionLifecycle):
         finally:
             db.close()
 
-    def append_case_attempt(self, batch_id, case_id, case_revision, target, compiled_case):
+    def append_case_attempt(self, batch_id, case_id, case_revision, target, compiled_case, *, expected_dispatch_key=None):
         """Append a later attempt for an already frozen case/target pair."""
         db = self._connect()
         try:
@@ -484,6 +528,9 @@ class UiExecutionStore(UiExecutionLifecycle):
                              (batch_id, case_id, case_revision, target["runner_id"], target["device_id"], target["platform"])).fetchone()
             if not row or _decoded(row["compiled_case_json"]) != compiled_case:
                 raise BatchConflict("frozen_attempt_mismatch")
+            if expected_dispatch_key is not None and row["dispatch_key"] != expected_dispatch_key:
+                db.execute("COMMIT")
+                return self._attempt(row)
             attempt_no = row["attempt_no"] + 1
             dispatch_key = row["dispatch_key"].rsplit("_", 1)[0] + f"_{attempt_no}"
             db.execute("""INSERT INTO case_attempts(attempt_id, ui_batch_id, snapshot_id, case_id, case_revision,

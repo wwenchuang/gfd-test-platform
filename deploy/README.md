@@ -512,28 +512,20 @@ is still the safest way to keep the server copy consistent.
 
 ## Cleanup Old Packages
 
-Deployment packages and temporary extraction directories can pile up on the
-server. Keep only the newest three packages:
-
-```bash
-cd /tmp
-KEEP=3 bash /opt/midscene-task-platform/deploy/cleanup-server-packages.sh /tmp
-```
-
-Preview without deleting:
+For QA host maintenance, see [QA storage and scheduled retention](qa-storage/README.md).
+The separate release hook keeps the latest three numeric installation packages
+in its upload directory. Preview the matching files first.
 
 ```bash
 DRY_RUN=1 KEEP=3 bash /opt/midscene-task-platform/deploy/cleanup-server-packages.sh /tmp
+KEEP=3 bash /opt/midscene-task-platform/deploy/cleanup-server-packages.sh /tmp
 ```
 
-The cleanup script only removes:
-
-- `midscene-task-platform-*.tar.gz`
-- temporary `midscene-task-platform/` extraction directories outside `/opt`
-- macOS resource files such as `._*` and `.DS_Store`
-
-It does not remove `/opt/midscene-tasks`, `/opt/midscene-reports`, reports,
-cases, learning data, or the running app directory.
+The hook only considers top-level regular files owned by the caller with the
+numeric names produced by `package-server.sh`, such as
+`midscene-task-platform-20261112-040000.tar.gz`. It skips linked files,
+custom version names, hidden files, extracted directories and nested files.
+Do not schedule this count-based release hook as the QA retention service.
 
 ### Print cancellation recovery (2026-10-19)
 

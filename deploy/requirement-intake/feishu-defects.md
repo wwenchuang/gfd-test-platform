@@ -39,3 +39,9 @@
 测试空间联调以一个有确定断言的失败为样本。验收时逐项核对飞书工作项 ID、需求关联、实测图和设计图可打开、附件中断后可续传、重复投递只出现一单、切换环境后请求确实发往目标且复测评论只出现一次。每项记录实际回执和工作台报告。测试空间验收完成后再配置正式提单目标。
 
 官方依据见[创建工作项](https://project.feishu.cn/b/helpcenter/1p8d7djs/6c8et3fg)、[附件上传参数](https://github.com/larksuite/project-oapi-sdk-golang/blob/f35d9ad3ad7b362722a54b16ea2697bf733ae8ee/v2/service/attachment/builder.go)和[工作项评论](https://github.com/larksuite/project-oapi-sdk-golang/blob/f35d9ad3ad7b362722a54b16ea2697bf733ae8ee/v2/service/comment/api.go)。
+
+## 从需求执行报告登记新缺陷
+
+在对应 QA 批次的本次报告中打开「飞书项目缺陷」。报告只列出已结束、失败步骤能与冻结业务断言精确对应、并有同一次尝试证据的候选。测试人员填写实际现象，核对后确认登记。飞书工作项写入当前应用和需求的关联、开发负责人、预期、实际、构建和报告链接。连接器沿用 `required_mode=1` 和已有模板规则。需要工作台公开地址 `TASK_PUBLIC_BASE_URL`，以及 `requirement_link_field` 和 `developer_assignment`。可配置从飞书读回的工作区 URL 短名 `project_slug`，让报告里的缺陷编号可以打开原单。
+
+同一尝试的审批和飞书回执独立保存。创建回执不明确时，后台按原跟踪编号查询，页面显示等待确认。未配置逐条自动规则的应用也可使用人工确认入口。原业务断言随正式缺陷绑定；具备已登记的原构建序号和较新 QA 构建时，使用现有发包复测或指定包复测。自动关闭仍依赖已核验的飞书流转映射、原断言通过及复测报告。[指定包复测与关单](README.md)

@@ -1,0 +1,11 @@
+[Unit]
+Description=Review new completed UI reports without starting device tests
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=10min
+RandomizedDelaySec=45s
+Unit=midscene-visual-regression.service
+
+[Install]
+WantedBy=timers.target

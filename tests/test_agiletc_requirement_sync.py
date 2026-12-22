@@ -1,0 +1,172 @@
+from task_server.services.agiletc_requirement_sync import merge_design, sync_existing
+
+
+def sample():
+    return {'base': '0', 'template': 'default', 'root': {
+        'data': {'id': 'root', 'text': '多色线盒'}, 'children': [
+            {'data': {'id': 'reviewed', 'text': '已评审用例'}, 'children': []}
+        ]}}
+
+
+def cases(expected='显示结果'):
+    return [{'id': 'TC01', 'title': '检查线盒', 'precondition': '有设备',
+             'steps': ['打开页面'], 'expected': expected}]
+
+
+def test_merge_updates_only_managed_branch_and_is_idempotent():
+    before = sample()
+    merged = merge_design(before, '7164507881', cases())
+    assert merged['root']['children'][0] == before['root']['children'][0]
+    assert len(before['root']['children']) == 1
+    assert merge_design(merged, '7164507881', cases()) == merged
+    changed = merge_design(merged, '7164507881', cases('显示新结果'))
+    assert len(changed['root']['children']) == 2
+    assert changed['root']['children'][1] != merged['root']['children'][1]
+
+
+def test_sync_requires_exact_readback_and_reuses_receipt():
+    remote = sample()
+    writes = []
+
+    def save(before, tree):
+        nonlocal remote
+        assert before == remote
+        remote = dict(tree, base='1')
+        writes.append(tree)
+
+    assert sync_existing('7164507881', cases(), lambda: remote, save) == 'verified'
+    assert sync_existing('7164507881', cases(), lambda: remote, save) == 'verified'
+    assert len(writes) == 1
+    assert sync_existing('7164507881', cases('不同结果'), lambda: remote,
+                         lambda before, tree: None) == 'agiletc_readback_mismatch'
+
+
+def test_waits_for_last_editor_without_replaying_accepted_edit(monkeypatch):
+    from task_server.services import agiletc_requirement_sync as connector
+
+    requirement_url = 'https://example.test/story/7169677725'
+    story = '7169677725'
+    before = sample()
+    updated = merge_design(before, story, cases())
+    observed = iter([connector._outline(before['root']), connector._outline(updated['root'])])
+    writes, delays = [], []
+    monkeypatch.setattr(connector, '_case_detail', lambda *a, **kw: {
+        'id': 3736, 'productLineId': 1, 'requirementId': requirement_url, 'biz': [{'bizId': 42}],
+    })
+    monkeypatch.setattr(connector.Editor, 'read', lambda self: before)
+    monkeypatch.setattr(connector.Editor, 'save', lambda self, old, new: writes.append((old, new)))
+    monkeypatch.setattr(connector, 'persisted_outline', lambda case_id: next(observed))
+    monkeypatch.setattr(connector.time, 'sleep', delays.append)
+
+    url = connector.sync_bound_case({'case_id': 3736, 'biz_id': 42, 'username': 'qa'}, requirement_url,
+                                    story, cases())
+    assert url.endswith('/caseManager/1/3736/undefined/0')
+    assert writes == [(before, updated)]
+    assert delays == [1]
+
+
+def test_named_requirement_replaces_previous_agent_cases_and_patches_root():
+    from task_server.services.agiletc_requirement_sync import editor_patch
+
+    before = merge_design(sample(), '7169677725', cases('上次试跑'))
+    updated = merge_design(before, '7169677725', cases('最新断言'), title='得勋章送耗材方案')
+    assert updated['root']['data']['text'] == '得勋章送耗材方案'
+    assert updated['root']['children'][0] == before['root']['children'][0]
+    assert len(updated['root']['children']) == 2
+    assert '上次试跑' not in str(updated)
+    assert [(p['op'],p['path']) for p in editor_patch(before,updated)] == [
+        ('replace','/root/data/text'),('replace','/root/children/1')]
+    just_rename = merge_design(before, '7169677725', cases('上次试跑'),title='得勋章送耗材方案')
+    assert editor_patch(before,just_rename) == [
+        {'op':'replace','path':'/root/data/text','value':'得勋章送耗材方案'}]
+
+
+def test_first_use_recovers_a_saved_case_after_a_lost_create_receipt(monkeypatch, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from task_server.services import requirement_version_case_design as workflow
+
+    link = 'https://project.feishu.cn/y99fwz/story/detail/123'
+    target = dict(product_line_id=1, biz_id='home', username='qa', version_label='V2.0.8')
+    remote = []
+    creates = []
+
+    def search(**kwargs):
+        assert kwargs['requirement_link'] == link
+        return {'remote_total': len(remote), 'items': remote}
+
+    def create(rule, requirement_url, title):
+        assert (rule, requirement_url, title) == (target, link, '新需求')
+        creates.append(title)
+        raise RuntimeError('response_lost')
+
+    monkeypatch.setattr(workflow.requirement_design, '_db', lambda: closing(sqlite3.connect(tmp_path / 'commands.db')))
+    monkeypatch.setattr(workflow.case_platform, 'search_case_platform_cases', search)
+    monkeypatch.setattr(workflow.agiletc, 'create_case_set', create)
+
+    assert workflow.resolve_case_set(target, link, '新需求') is None
+    assert workflow.resolve_case_set(target, link, '新需求') is None
+    assert creates == ['新需求']
+    remote.append({'id': '51', 'product_line_id': '1', 'requirement_link': link})
+    assert workflow.resolve_case_set(target, link, '新需求') == 51
+    assert creates == ['新需求']
+
+
+def test_first_use_does_not_create_when_search_results_are_ambiguous(monkeypatch):
+    import pytest
+
+    from task_server.services import requirement_version_case_design as workflow
+
+    link = 'https://project.feishu.cn/y99fwz/story/detail/123'
+    target = dict(product_line_id=1, biz_id='home', username='qa', version_label='V2.0.8')
+    monkeypatch.setattr(workflow.case_platform, 'search_case_platform_cases', lambda **_: {
+        'remote_total': 2, 'items': [{'id': '51', 'product_line_id': '1', 'requirement_link': link}],
+    })
+    with pytest.raises(ValueError, match='agiletc_binding_ambiguous'):
+        workflow.resolve_case_set(target, link, '新需求')
+
+
+def test_first_use_calls_the_existing_http_create_contract(monkeypatch):
+    import json
+
+    from task_server.services import agiletc_requirement_sync as sync
+
+    target = dict(product_line_id=1, biz_id='home', username='qa', version_label='V2.0.8')
+    link = 'https://project.feishu.cn/y99fwz/story/detail/123'
+
+    class Server:
+        def create_case_set(self, payload):
+            assert payload['requirementId'] == link
+            assert payload['creator'] == 'qa' and payload['productLineId'] == 1 and payload['bizId'] == 'home'
+            assert payload['description'] == '版本号：V2.0.8'
+            assert json.loads(payload['caseContent'])['root']['data']['text'] == '新需求'
+            return {'code': 200, 'data': 51}
+
+    monkeypatch.setattr(sync, 'get_case_platform_client', lambda base, timeout: Server())
+    assert sync.create_case_set(target, link, '新需求') == 51
+
+
+def test_review_checks_cases_in_the_same_layout_as_sync(monkeypatch):
+    from task_server.services import agiletc_requirement_sync as connector
+
+    story = '7204899655'
+    rule = {'case_id': 3765}
+    requirements = cases()
+    direct_merge = connector.merge_design
+
+    def merge_without_wrapper(document, story, cases):
+        merged = direct_merge(document, story, cases)
+        merged['root']['children'] = merged['root']['children'][0]['children']
+        return merged
+
+    monkeypatch.setattr(connector, 'merge_design', merge_without_wrapper)
+    monkeypatch.setattr(connector, '_verified_bound_case', lambda *args: {'name': '种草激励方案'})
+    draft = merge_without_wrapper({'base': 0, 'root': connector._node('review', '种草激励方案')}, story, requirements)
+    _, expected = connector._outline(draft['root'])
+    monkeypatch.setattr(connector, 'persisted_outline', lambda _: ('种草激励方案', [('人工维护节点', []), *expected]))
+    assert connector.verify_review_cases(rule, 'requirement', story, requirements)
+
+    altered = merge_without_wrapper({'base': 0, 'root': connector._node('review', '种草激励方案')}, story, cases('不同预期'))
+    monkeypatch.setattr(connector, 'persisted_outline', lambda _: connector._outline(altered['root']))
+    assert not connector.verify_review_cases(rule, 'requirement', story, requirements)

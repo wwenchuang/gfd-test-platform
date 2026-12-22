@@ -8,6 +8,7 @@ function acceptAuthSession(data) {
   // Older visual fixtures omit profile. An explicit empty profile fails closed.
   currentAccessProfile = Object.hasOwn(data, 'profile') ? (data.profile || {}) : null;
   window.RegressionPatrol?.reset();
+  window.WorkflowNavigation?.clear();
   if (typeof resetOperationHistory === 'function') resetOperationHistory();
   if (typeof resetUiSimpleWorkflow === 'function') resetUiSimpleWorkflow();
   if (typeof refreshTaskWorkbenchAfterSession === 'function') void refreshTaskWorkbenchAfterSession();
@@ -126,6 +127,7 @@ function applyAccessNavigation() {
   const notice = document.getElementById('ui-access-notice');
   if (notice) { notice.textContent = uiAiAccessReason(); notice.hidden = !hasPermission('ui.edit') || canUseSharedUiAi(); }
   applyRestrictedActionControls();
+  window.WorkflowNavigation?.sync();
 }
 
 function clearAuthSession() {
@@ -133,6 +135,7 @@ function clearAuthSession() {
   sessionStorage.removeItem('sessionToken');
   currentAccessProfile = null;
   window.RegressionPatrol?.reset();
+  window.WorkflowNavigation?.clear();
   if (typeof resetOperationHistory === 'function') resetOperationHistory();
   if (typeof resetUiSimpleWorkflow === 'function') resetUiSimpleWorkflow();
   if (typeof closeIdentityDialog === 'function') closeIdentityDialog();

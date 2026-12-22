@@ -145,234 +145,6 @@ function handleAgentApplicationChange() {
   refreshAgentRunnerDeviceByApp();
 }
 
-function normalizeAgentProviderList(data) {
-  const source = data?.providers;
-  if (Array.isArray(source)) {
-    return source.filter(Boolean).map(provider => ({
-      id: String(provider.id || provider.providerId || '').trim(),
-      name: String(provider.name || provider.id || provider.providerId || '').trim(),
-      model: String(provider.model || '').trim(),
-      configured: provider.configured !== false,
-      type: provider.type || 'openai_compatible',
-      temperatureLocked: Boolean(provider.temperatureLocked),
-      fixedTemperature: provider.fixedTemperature,
-      catalogSource: String(provider.catalogSource || '').trim()
-    })).filter(provider => provider.id);
-  }
-  if (source && typeof source === 'object') {
-    return Object.entries(source).map(([id, provider]) => ({
-      id: String(id || '').trim(),
-      name: String(provider?.name || id || '').trim(),
-      model: String(provider?.model || '').trim(),
-      configured: provider?.configured !== false,
-      type: provider?.type || 'openai_compatible',
-      temperatureLocked: Boolean(provider?.temperatureLocked),
-      fixedTemperature: provider?.fixedTemperature,
-      catalogSource: String(provider?.catalogSource || '').trim()
-    })).filter(provider => provider.id);
-  }
-  return [];
-}
-
-function agentProviderDisplayText(provider) {
-  if (!provider) return '';
-  const model = provider.model ? ` · ${provider.model}` : '';
-  const configured = provider.configured === false ? ' · 未配置 Key' : '';
-  const locked = provider.temperatureLocked ? ' · 固定参数' : '';
-  const source = provider.catalogSource === 'live'
-    ? ' · 实时目录'
-    : provider.catalogSource === 'configured_fallback'
-      ? ' · 目录降级'
-      : '';
-  return `${provider.name || provider.id}${model}${source}${configured}${locked}`;
-}
-
-function addAgentModelOption(parent, option) {
-  const opt = document.createElement('option');
-  opt.value = option.value || '';
-  opt.textContent = option.label || option.value || '';
-  opt.dataset.kind = option.kind || '';
-  opt.dataset.providerId = option.providerId || '';
-  opt.dataset.model = option.model || '';
-  if (option.disabled) opt.disabled = true;
-  parent.appendChild(opt);
-  return opt;
-}
-
-function selectedAgentModelInfo() {
-  const select = document.getElementById('agent-model');
-  const option = select?.selectedOptions?.[0];
-  if (!select || !option) {
-    return {kind: '', providerId: '', model: '', value: ''};
-  }
-  return {
-    kind: option.dataset.kind || '',
-    providerId: option.dataset.providerId || '',
-    model: option.dataset.model || (option.dataset.kind === 'task-model' ? option.value : ''),
-    value: select.value || ''
-  };
-}
-
-function normalizeAgentRouterProviderId(routerData) {
-  const router = routerData?.router || routerData || {};
-  const value = router.agent_plan;
-  if (!value) return '';
-  if (typeof value === 'string') return value;
-  if (typeof value === 'object') return value.providerId || value.provider || '';
-  return '';
-}
-
-function appendAgentTaskModelOptions(modelSel, models, gatewayProviders = []) {
-  const query = String(agentModelSearchQuery || '').trim().toLowerCase();
-  const filtered = (Array.isArray(models) ? models : [])
-    .filter(model => !(gatewayProviders.length && model.group === 'AI Gateway'))
-    .filter(model => !query || [model.id, model.name, model.group, model.providerId]
-      .some(value => String(value || '').toLowerCase().includes(query)));
-  const groups = {};
-  for (const model of filtered) {
-    const key = model.group || 'Task 服务端';
-    if (!groups[key]) groups[key] = [];
-    groups[key].push(model);
-  }
-  for (const [groupName, items] of Object.entries(groups)) {
-    const optgroup = document.createElement('optgroup');
-    optgroup.label = groupName;
-    const seenInGroup = new Set();
-    for (const item of items) {
-      const id = String(item.id || '').trim();
-      if (!id || seenInGroup.has(id)) continue;
-      seenInGroup.add(id);
-      addAgentModelOption(optgroup, {
-        value: id,
-        label: item.name || id,
-        kind: 'task-model',
-        model: id,
-        providerId: item.providerId || ''
-      });
-    }
-    if (optgroup.children.length) modelSel.appendChild(optgroup);
-  }
-}
-
-function filterAgentTaskModelCatalog(value = '') {
-  agentModelSearchQuery = String(value || '');
-  const selected = document.getElementById('agent-model')?.value || '';
-  return loadAgentModelOptions(selected);
-}
-
-async function loadFullAgentModelCatalog(preferredValue='') {
-  const modelSel = document.getElementById('agent-model');
-  if (!modelSel) return;
-  const button = document.getElementById('agent-load-model-catalog');
-  if (button) {
-    button.disabled = true;
-    button.textContent = '加载中...';
-  }
-  try {
-    const [providersData, routerData, modelData] = await Promise.all([
-      aiGatewayGet('/ai/providers').catch(() => ({ providers: [] })),
-      aiGatewayGet('/ai/model-router').catch(() => ({ router: {} })),
-      agentTaskModelCatalogLoaded ? Promise.resolve({ models: agentTaskModelCatalog }) : apiRequest('/models')
-    ]);
-    const providers = normalizeAgentProviderList(providersData);
-    const router = routerData?.router || {};
-    aiProviders = providers;
-    aiModelRouter = router;
-    AppState.modelProviders = providers;
-    AppState.modelRouter = router;
-    AppState.loaded.modelConfig = true;
-    agentTaskModelCatalog = Array.isArray(modelData?.models) ? modelData.models : [];
-    agentTaskModelCatalogLoaded = true;
-
-    await loadAgentModelOptions(preferredValue || modelSel.value);
-    const currentSelect = document.getElementById('agent-model');
-    const wanted = preferredValue || modelSel.value;
-    if (wanted && currentSelect && Array.from(currentSelect.options).some(option => option.value === wanted && !option.disabled)) {
-      currentSelect.value = wanted;
-    }
-    if (button) {
-      button.hidden = false;
-      button.disabled = true;
-      button.textContent = `已加载 ${providers.length + agentTaskModelCatalog.length} 个模型`;
-    }
-    const search = document.getElementById('agent-model-search');
-    if (search) search.hidden = false;
-    showToast(`已加载 ${providers.length + agentTaskModelCatalog.length} 个可选模型`, 'success');
-  } catch (e) {
-    if (button) {
-      button.disabled = false;
-      button.textContent = '加载更多模型';
-    }
-    showToast(`模型目录加载失败：${e.message || e}`, 'error');
-  }
-}
-
-async function loadAgentModelOptions(preferredValue='') {
-  const modelSel = document.getElementById('agent-model');
-  if (!modelSel) return;
-  const previous = preferredValue || modelSel.value || '';
-  modelSel.innerHTML = '';
-  const autoOpt = addAgentModelOption(modelSel, {
-    value: '',
-    label: '自动（按模型策略）',
-    kind: 'auto'
-  });
-
-  const cachedProviders = (typeof AppState !== 'undefined' && Array.isArray(AppState.modelProviders)) ? AppState.modelProviders : [];
-  const cachedRouterProviderId = normalizeAgentRouterProviderId((typeof AppState !== 'undefined' && AppState.modelRouter) ? AppState.modelRouter : {});
-  if (cachedProviders.length) {
-    const cachedProvider = cachedProviders.find(provider => provider.id === cachedRouterProviderId) || cachedProviders[0];
-    if (cachedProvider) {
-      autoOpt.textContent = `自动（按模型策略：${cachedProvider.name || cachedProvider.id}）`;
-      autoOpt.dataset.providerId = cachedProvider.id;
-      autoOpt.dataset.model = cachedProvider.model || '';
-    }
-  }
-
-  const gatewayProviders = cachedProviders;
-  const routerProviderId = cachedRouterProviderId;
-  if (agentTaskModelCatalogLoaded && gatewayProviders.length) {
-    const selectedProvider = gatewayProviders.find(provider => provider.id === routerProviderId) || gatewayProviders[0];
-    if (selectedProvider) {
-      autoOpt.textContent = `自动（按模型策略：${selectedProvider.name || selectedProvider.id}）`;
-      autoOpt.dataset.providerId = selectedProvider.id;
-      autoOpt.dataset.model = selectedProvider.model || '';
-    }
-    const query = String(agentModelSearchQuery || '').trim().toLowerCase();
-    const filteredProviders = gatewayProviders.filter(provider => !query || [provider.id, provider.name, provider.model]
-      .some(value => String(value || '').toLowerCase().includes(query)));
-    const group = document.createElement('optgroup');
-    group.label = 'AI 网关模型';
-    for (const provider of filteredProviders) {
-      addAgentModelOption(group, {
-        value: `provider:${provider.id}`,
-        label: agentProviderDisplayText(provider),
-        kind: 'ai-gateway-provider',
-        providerId: provider.id,
-        model: provider.model,
-        disabled: provider.configured === false
-      });
-    }
-    if (group.children.length) modelSel.appendChild(group);
-  }
-
-  if (agentTaskModelCatalogLoaded) {
-    appendAgentTaskModelOptions(modelSel, agentTaskModelCatalog, gatewayProviders);
-  } else if (previous) {
-    addAgentModelOption(modelSel, {
-      value: previous,
-      label: previous.startsWith('provider:') ? `已选择模型：${previous.replace(/^provider:/, '')}` : `已选择模型：${previous}`,
-      kind: previous.startsWith('provider:') ? 'ai-gateway-provider' : 'task-model',
-      providerId: previous.startsWith('provider:') ? previous.replace(/^provider:/, '') : '',
-      model: previous.startsWith('provider:') ? '' : previous
-    });
-  }
-
-  if (previous && Array.from(modelSel.options).some(option => option.value === previous && !option.disabled)) {
-    modelSel.value = previous;
-  }
-}
-
 function dashboardStats() {
   const rows = moduleFileRows();
   const yamlCount = rows.length;
@@ -521,15 +293,7 @@ function workflowDashboardHtml() {
             </div>
           </div>
           <div class="dashboard-command-card">
-            <strong>当前策略：稳定省钱版</strong>
-            <div class="path-rail" aria-label="生成用例 / 生成 YAML / 失败分析 / YAML 修复 / Agent 判断 / 飞书缺陷">
-              <span class="path-node">用例：Qwen Plus</span>
-              <span class="path-node">YAML：Qwen Plus</span>
-              <span class="path-node">失败分析：Qwen Plus</span>
-              <span class="path-node">修复：Qwen Plus</span>
-              <span class="path-node">缺陷：Qwen Plus</span>
-            </div>
-            <div style="margin-top:12px;"><button class="btn-sm" onclick="showModelConfigCenter()">查看模型策略</button></div>
+            <strong>千问</strong>
           </div>
         </div>
       </div>
@@ -700,9 +464,12 @@ async function showAgentWorkbench() {
   area.innerHTML = `
     <div class="agent-shell" data-agent-workbench-mode="${run ? 'run' : 'new'}">
       <div class="agent-hero">
-        <div class="workflow-kicker">自动化 Agent · 自动规划 / 自动执行 / 安全确认 / 可追踪产物</div>
-        <h2>Agent 工作台</h2>
-        <p>输入目标并选择应用、业务和设备。Agent 先规划，再校验 YAML 并交给 Runner 执行；需要准备或人工确认时会暂停，失败原因和产物保留在运行记录。</p>
+        <nav class="workbench-view-nav agent-workbench-nav" aria-label="工作台栏目">
+          <button type="button" onclick="activateWorkflow('ai_practice')">返回测试工作台</button>
+          ${canAccessWorkflow('agent_history') ? `<button type="button" onclick="activateWorkflow('agent_history')">运行记录</button>` : ''}
+          ${canAccessWorkflow('agent_confirm') ? `<button type="button" onclick="activateWorkflow('agent_confirm')">待我确认</button>` : ''}
+        </nav>
+        <h2>${run ? 'Agent 运行详情' : 'Agent 调试'}</h2>
       </div>
 
       <!-- 主卡片：单一启动入口 -->
@@ -783,15 +550,8 @@ async function showAgentWorkbench() {
                 </select>
               </div>
               <div class="agent-field agent-wide-field">
-                <label for="agent-model">AI 模型</label>
-                <div class="agent-model-picker-row">
-                  <select id="agent-model">
-                    <option value="">自动（服务端默认）</option>
-                  </select>
-                  <button class="btn-sm" id="agent-load-model-catalog" type="button" onclick="loadFullAgentModelCatalog()" ${agentTaskModelCatalogLoaded ? 'disabled' : ''}>${agentTaskModelCatalogLoaded ? `已加载 ${agentTaskModelCatalog.length} 个模型` : '加载更多模型'}</button>
-                </div>
-                <input id="agent-model-search" type="search" value="${escapeHtml(agentModelSearchQuery)}" placeholder="搜索模型名称、厂商或标识" oninput="filterAgentTaskModelCatalog(this.value)" ${agentTaskModelCatalogLoaded ? '' : 'hidden'}>
-                <div class="form-hint">默认使用平台模型策略；仅需指定具体模型时再加载完整目录。</div>
+                <span>AI 模型</span>
+                <strong>千问</strong>
               </div>
               <div class="agent-field agent-wide-field" id="agent-runner-field">
                 <div class="agent-device-heading"><span id="agent-device-label">执行手机</span><button type="button" class="btn-sm" id="agent-refresh-devices" onclick="refreshAgentRunnerDevices()">刷新设备</button></div>
@@ -985,7 +745,6 @@ async function showAgentWorkbench() {
       console.warn('Agent 运行记录后台刷新失败', e);
     });
   }
-  await loadAgentModelOptions(savedFormState['agent-model']?.value);
 }
 
 // Load the enabled platform application catalog for Agent creation.
@@ -4492,8 +4251,6 @@ function agentPayloadFromForm(options={}) {
   rememberAgentBusiness(business);
   const scope = document.getElementById('agent-scope')?.value || 'auto';
   const module = scope === 'module' ? (document.getElementById('agent-module')?.value || '') : '';
-  const modelInfo = selectedAgentModelInfo();
-  const model = modelInfo.kind === 'task-model' ? modelInfo.model : '';
   const sourceMaterials = collectAgentSourceMaterials();
   if (!goal && sourceMaterials.requirementText) {
     goal = sourceMaterials.requirementText.slice(0, 120);
@@ -4536,10 +4293,7 @@ function agentPayloadFromForm(options={}) {
     runnerId: runnerSelection.runner_id,
     deviceId: runnerSelection.device_id,
     deviceStrategy: runnerSelection.device_strategy,
-    model,
-    modelProviderId: modelInfo.providerId || '',
-    aiProviderId: modelInfo.providerId || '',
-    aiModel: modelInfo.model || '',
+    modelProviderId: 'qwen_plus',
     sourceType: source.sourceType,
     sourceRefs: source.sourceRefs,
     failedJobId: source.sourceRefs.failedJobId || document.getElementById('agent-failed-job')?.value?.trim() || '',

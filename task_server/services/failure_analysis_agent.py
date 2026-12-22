@@ -231,7 +231,10 @@ def investigate(source, *, model_call=None, progress=None, cancelled=None, timeo
                    'estimated_tokens': 0, 'accounted_tokens': 0, 'missing_usage_calls': 0, 'complete': True,
                    'estimate_method': 'weighted_characters'},
                'elapsed_ms': 0, 'model': transport.model_name()}
-    messages = [{'role': 'system', 'content': SYSTEM_PROMPT}, {'role': 'user', 'content': '请调查服务端绑定的本次失败运行，使用可用只读工具获取证据。'}]
+    from .ai_skill_service import load_ai_skill_prompt
+    skill = load_ai_skill_prompt('workbench_failure_evidence') if getattr(source, 'source', None) == 'ui' else ''
+    messages = [{'role': 'system', 'content': SYSTEM_PROMPT + ('\n' + skill if skill else '')},
+                {'role': 'user', 'content': '请调查服务端绑定的本次失败运行，使用可用只读工具获取证据。'}]
     tools = [tool for tool in TOOLS if tool['function']['name'] != 'get_workbench_log_window'
              or hasattr(source, 'get_workbench_log_window')]
     format_retry = False

@@ -4,7 +4,7 @@ import io
 import re
 
 
-def render_report_docx(markdown, release=False):
+def render_report_docx(markdown, release=False, *, compact=False):
     # Existing platform dependency; lazy import keeps other downloads independent.
     from docx import Document
     from docx.oxml import OxmlElement
@@ -34,6 +34,18 @@ def render_report_docx(markdown, release=False):
     document.styles['Title'].font.color.rgb = RGBColor(0, 0, 0)
     document.styles['Heading 1'].font.size = Pt(15)
     document.styles['Heading 2'].font.size = Pt(12)
+    if compact:
+        normal.paragraph_format.space_after = Pt(4)
+        normal.paragraph_format.line_spacing = 1.08
+        title = document.styles['Title'].paragraph_format
+        title.space_after = Pt(8)
+        heading = document.styles['Heading 1'].paragraph_format
+        heading.space_before, heading.space_after = Pt(8), Pt(3)
+        document.styles['Heading 2'].paragraph_format.space_before = Pt(4)
+        document.styles['Title'].font.color.rgb = RGBColor.from_string('183451')
+        document.styles['Heading 1'].font.color.rgb = RGBColor.from_string('214965')
+        document.styles['Heading 2'].font.color.rgb = RGBColor.from_string('17604E')
+        document.styles['Heading 2'].font.bold = True
     if release:
         from docx.enum.text import WD_ALIGN_PARAGRAPH
         for name in ('Title', 'Heading 1', 'Heading 2'):
@@ -59,7 +71,7 @@ def render_report_docx(markdown, release=False):
         table = document.add_table(rows=0, cols=count)
         table.style = 'Table Grid'
         table.autofit = False
-        if release:
+        if release or compact:
             borders = OxmlElement('w:tblBorders')
             for side in ('top', 'left', 'bottom', 'right', 'insideH', 'insideV'):
                 border = OxmlElement('w:' + side)
@@ -71,10 +83,16 @@ def render_report_docx(markdown, release=False):
         widths = [Inches(7 * weight / sum(weights)) for weight in weights]
         if release and count == 3:
             widths = [Inches(1.45), Inches(4.65), Inches(0.9)]
+        elif compact and count == 4:
+            widths = [Inches(value) for value in (1.68, 3.47, 1.17, 0.68)]
+        elif compact and count == 5:
+            widths = [Inches(value) for value in (1.12, 3.59, 0.88, 0.65, 0.76)]
         for column, width in zip(table.columns, widths):
             column.width = width
         for index, values in enumerate(rows):
             row = table.add_row()
+            if compact:
+                row._tr.get_or_add_trPr().append(OxmlElement('w:cantSplit'))
             for i, cell in enumerate(row.cells):
                 cell.width = widths[i]
                 cell.text = safe_text(values[i] if i < len(values) else '')
@@ -82,11 +100,21 @@ def render_report_docx(markdown, release=False):
                     from docx.enum.table import WD_CELL_VERTICAL_ALIGNMENT
                     cell.vertical_alignment = WD_CELL_VERTICAL_ALIGNMENT.CENTER
                 for paragraph in cell.paragraphs:
-                    paragraph.paragraph_format.space_after = Pt(4)
-                    paragraph.paragraph_format.space_before = Pt(4)
+                    row_spacing = Pt(2 if compact else 4)
+                    paragraph.paragraph_format.space_after = row_spacing
+                    paragraph.paragraph_format.space_before = row_spacing
+                    if compact and index == 0:
+                        paragraph.paragraph_format.keep_with_next = True
                     for run in paragraph.runs:
                         run.font.size = Pt(10)
                         run.bold = index == 0
+                        if compact and count == 5 and i == 4 and run.text in ('处理中', '待验证'):
+                            run.bold = True
+                            run.font.color.rgb = RGBColor.from_string('87541D')
+                if compact and index > 0 and index % 2 == 0:
+                    shade = OxmlElement('w:shd')
+                    shade.set(qn('w:fill'), 'F5F8FB')
+                    cell._tc.get_or_add_tcPr().append(shade)
             if index == 0:
                 row._tr.get_or_add_trPr().append(OxmlElement('w:tblHeader'))
                 for cell in row.cells:

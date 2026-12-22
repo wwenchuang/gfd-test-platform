@@ -59,7 +59,7 @@ test('release core selection crosses pages and stays editable through start and 
   assert.equal(await library.locator('[data-case-id="核心甲"]').isChecked(), true);
   await library.locator('[data-case-id="核心甲"]').uncheck();
   await library.locator('[data-case-id="普通用例"]').check();
-  await library.getByRole('button', {name:/去开始测试/}).click();
+  await library.getByRole('button', {name:/去选手机/}).click();
   const startPage = page.locator('.ui-simple[data-ui-mode="start"]');
   await startPage.getByRole('button', {name:'取消选择 核心乙'}).waitFor();
   assert.equal(await startPage.locator('[data-case-id="普通用例"]').isChecked(), true);

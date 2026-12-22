@@ -1,0 +1,11 @@
+[Unit]
+Description=Check QA storage daily after the 03:30 report retention job
+
+[Timer]
+OnCalendar=*-*-* 04:20:00 Asia/Shanghai
+Persistent=true
+AccuracySec=1min
+Unit=midscene-storage.service
+
+[Install]
+WantedBy=timers.target

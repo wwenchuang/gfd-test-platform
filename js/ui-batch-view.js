@@ -161,7 +161,7 @@
       const device=a.target_resolution?.device_snapshot || {};
       const platform=a.platform==='ios'?'iOS':a.platform==='android'?'Android':'平台待确认';
       text(row,'[data-attempt-device]',`${device.label || device.model || a.device_id || '所选手机'} · ${platform} · 第 ${a.attempt_no || 1} 次`);
-      text(row,'[data-attempt-state]',label(a.status));
+      text(row,'[data-attempt-state]',a.block_code==='fixture_preflight'?'预检阻塞':label(a.status));
       row.querySelector('[data-attempt-icon]').replaceChildren(badge(a.status));
       const recoveryButton=row.querySelector('[data-attempt-recover]');
       recoveryButton.hidden=!a.manual_stop_recovery_eligible||!recoveryCurrent(node,state);
@@ -170,6 +170,12 @@
       if(a.manual_stop_recovery)recoveryNote.textContent=`人工确认停止 · ${a.manual_stop_recovery.actor_display_name||a.manual_stop_recovery.actor_username||'操作人'} · ${new Date(a.manual_stop_recovery.confirmed_ns/1e6).toLocaleString()} · ${a.manual_stop_recovery.reason}。测试结果仍按中断或取消保留。`;
       const known=a.step_progress_known===true && Array.isArray(a.steps);
       text(row,'[data-attempt-hint]',a.block_message || a.message || (known?(a.step_progress_truncated?'当前仅展示部分步骤，完整结果请查看报告。':'步骤状态来自本次手机执行。'):'尚无步骤证据，仅用例级进度。'));
+      const fixture=a.result?.fixture_preflight;
+      if(fixture?.current_name){
+        const models=Object.values(fixture.samples||{}).map(m=>m.name+'（'+(m.components??'未知')+' 个组件）');
+        const detail=[fixture.current_name,fixture.station_status,...models,fixture.first_visit].filter(Boolean).join(' · ');
+        row.querySelector('[data-attempt-hint]').textContent+='  真机前置检查 · '+detail;
+      }
       const printRecoveries=(a.execution_progress?.tasks||[]).map(t=>t.print_recovery).filter(Boolean);
       if(printRecoveries.length){const r=printRecoveries.at(-1);const message=r.status==='passed'?(r.recovered?'重试后取消成功':'首次取消成功'):r.status==='bound'?'已绑定本次打印任务':r.status==='failed'?'未确认任务结束，请人工核对':'正在取消本次打印';const hint=row.querySelector('[data-attempt-hint]');hint.textContent+=' '+message+` · 尝试 ${r.attempts} 次 · 耗时 ${Math.round(r.elapsed_ms/1000)} 秒`;}
       let recoveryHistory=row.querySelector('[data-print-recovery-history]');

@@ -35,14 +35,35 @@ def register_routes(route_get, route_post):
         except sqlite3.Error:
             handler._json({'ok':False,'error':'打包群同步记录暂时不可用'},503)
 
+    @route_get(PATH + '/mobile-builds/special')
+    def mobile_special_status(handler, qs):
+        from .services import mobile_qa_special
+        if set(qs) != {'message_id'}:
+            return handler._json({'ok':False, 'error':'请选择一条打包通知'}, 400)
+        _serve(handler, lambda: mobile_qa_special.read(qs['message_id']), key='special')
+
+    @route_post(PATH + '/mobile-builds/special')
+    def mobile_special_run(handler, qs):
+        from .services import mobile_qa_special
+        if qs:
+            return handler._json({'ok':False, 'error':'查询参数无效'}, 400)
+        _serve(handler, lambda: mobile_qa_special.submit(handler._body()), key='special')
+
+    @route_get(PATH + '/mobile-builds/device-preflight')
+    def mobile_device_preflight(handler, qs):
+        from .services.mobile_build_retest import device_preflight
+        if qs:
+            return handler._json({'ok':False, 'error':'查询参数无效'},400)
+        _serve(handler,device_preflight,key='preflight')
+
     @route_post(PATH + '/mobile-builds/verify')
     def verify_mobile_build(handler, qs):
         from .services.mobile_build_retest import submit
         def verify():
             body = handler._body()
-            if qs or not isinstance(body,dict) or set(body) not in ({'message_id'},{'message_id','environment'}):
+            if qs or not isinstance(body,dict) or set(body) not in ({'message_id'},{'message_id','environment'},{'message_id','environment','operation_id'}):
                 raise ValueError('请选择打包通知')
-            return submit(body['message_id'],body.get('environment'))
+            return submit(body['message_id'],body.get('environment'),body.get('operation_id'))
         _serve(handler,verify,key='batch')
 
     @route_get(PATH)

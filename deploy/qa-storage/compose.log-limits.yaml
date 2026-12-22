@@ -1,0 +1,20 @@
+# Merge only in a maintenance window, after preserving and validating the live
+# web root. The current reports container includes files in its writable layer.
+# Leave tasks and reports on their existing, more specific mounts.
+x-platform-logging: &platform-logging
+  driver: json-file
+  options:
+    max-size: "100m"
+    max-file: "5"
+
+services:
+  midscene-reports:
+    volumes:
+      - type: bind
+        source: ${VERIFIED_QA_WEB_ROOT:?Set only after verifying the QA static copy and rollback}
+        target: /usr/share/nginx/html
+        bind:
+          create_host_path: false
+    logging: *platform-logging
+  sonic-server-controller:
+    logging: *platform-logging

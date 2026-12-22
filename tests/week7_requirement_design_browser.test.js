@@ -67,6 +67,7 @@ test('workbench previews authorized PNGs, polls to completion and downloads matc
     return route.fulfill({json:{ok:true,source:material,sources:[material],runs}});
   });
   await page.goto('http://127.0.0.1/');
+  await page.getByRole('navigation',{name:'工作台栏目'}).getByRole('button',{name:'需求与发版'}).click();
   await page.getByText('需求生成测试设计',{exact:true}).click();
   await page.getByText('查看 PRD 条款和原型',{exact:true}).click();
   await page.getByRole('button',{name:'查看原型'}).click();

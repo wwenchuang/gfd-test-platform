@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { exactCase } from '../utils/executionCaseSelection'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { X } from 'lucide-vue-next'
 
@@ -11,7 +12,7 @@ import FailureAnalysisPanel from './FailureAnalysisPanel.vue'
 
 const props = defineProps<{ execution: ExecutionView; initialCaseId?: string; loadingCaseKeys?: string[]; caseEvidenceErrors?: Record<string, string> }>()
 const emit = defineEmits<{ close: []; edit: [result: ExecutionCaseResult, execution: ExecutionView]; rerunCase: [result: ExecutionCaseResult, execution: ExecutionView]; loadEvidence: [result: ExecutionCaseResult] }>()
-const active = ref<ExecutionCaseResult | null>(props.execution.case_results.find(item => item.execution_case_id === props.initialCaseId) || props.execution.case_results[0] || null)
+const active = ref<ExecutionCaseResult | null>(exactCase(props.execution.case_results, props.initialCaseId))
 const metrics = computed(() => executionMetrics(props.execution))
 const drawer = ref<HTMLElement | null>(null)
 const listPane = ref<HTMLElement | null>(null)
@@ -25,12 +26,11 @@ onMounted(async () => {
   await revealActiveRow()
 })
 onBeforeUnmount(() => returnTarget?.focus())
-watch(() => props.execution.case_results, results => {
-  const selectedId = active.value?.execution_case_id
-  active.value = results.find(item => item.execution_case_id === selectedId) || results[0] || null
+watch([() => props.execution.id, () => props.initialCaseId], () => {
+  active.value = exactCase(props.execution.case_results, props.initialCaseId)
 })
-watch(() => props.initialCaseId, id => {
-  if (id) active.value = props.execution.case_results.find(item => item.execution_case_id === id) || active.value
+watch(() => props.execution.case_results, results => {
+  active.value = exactCase(results, active.value?.execution_case_id ?? props.initialCaseId)
 })
 watch(() => {
   const result = active.value
@@ -108,8 +108,11 @@ function handleKeydown(event: KeyboardEvent): void {
         <CaseResultList :results="execution.case_results" :active-id="active?.execution_case_id" @select="active = $event" />
       </div>
       <div ref="evidencePane" class="execution-detail-evidence" role="region" aria-label="当前用例证据" tabindex="0">
-        <FailureAnalysisPanel :run-id="execution.id" />
-        <CaseEvidence v-if="active" :result="active" :loading="loadingCaseKeys?.includes(evidenceKey(active))" :error="caseEvidenceErrors?.[evidenceKey(active)]" @retry="emit('loadEvidence', $event)" @edit="emit('edit', $event, execution)" @rerun="emit('rerunCase', $event, execution)" />
+        <CaseEvidence v-if="active" :result="active" :loading="loadingCaseKeys?.includes(evidenceKey(active))" :error="caseEvidenceErrors?.[evidenceKey(active)]" @retry="emit('loadEvidence', $event)" @edit="emit('edit', $event, execution)" @rerun="emit('rerunCase', $event, execution)">
+          <template #investigation><FailureAnalysisPanel :run-id="execution.id" /></template>
+        </CaseEvidence>
+        <p v-else-if="initialCaseId !== undefined" class="state-message" role="status">当前执行中未找到指定用例，请核对编号。</p>
+        <FailureAnalysisPanel v-else :run-id="execution.id" />
       </div>
     </div>
   </aside>

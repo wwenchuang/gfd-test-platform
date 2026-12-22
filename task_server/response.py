@@ -35,6 +35,9 @@ def request_body_limit(path):
         return 3 * 1024 * 1024
     if path == "/api/platform/requirement-design/intake":
         return 128 * 1024
+    if path.startswith(("/api/visual-regression/", "/api/platform/web-acceptance/",
+                        "/api/platform/requirement-design/knowledge/deliveries/")):
+        return 8192
     if path == "/api/platform/requirement-design/knowledge/search":
         return 8192
     if path in {"/api/platform/requirement-design/source", "/api/platform/requirement-design/collection"}:
@@ -113,7 +116,7 @@ class ResponseMixin:
         self.send_header("Content-Type", "application/json; charset=utf-8")
         # Authentication failures may precede access-control initialization.
         path = getattr(self, "_access_path", "") or urllib.parse.urlsplit(getattr(self, "path", "")).path
-        if (path.startswith(("/api/ui-executions", "/api/ui-monkey/", "/api/platform/requirement-design", "/api/platform/mcp/", "/api/failure-analysis/")) or path in (
+        if (path.startswith(("/api/visual-regression", "/api/platform/web-acceptance", "/api/ui-executions", "/api/ui-monkey/", "/api/platform/requirement-design", "/api/platform/mcp/", "/api/failure-analysis/")) or path in (
                     "/api/platform/log-monitor/status", "/api/platform/practice-cleanup-evidence", "/api/platform/week2-real",
                     "/api/platform/practice-legacy-evidence")):
             self.send_header("Cache-Control", "private, no-store")

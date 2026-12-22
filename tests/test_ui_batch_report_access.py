@@ -295,3 +295,18 @@ def test_private_replay_http_rebuilds_owned_report_and_denies_other_actor(dispat
     with actor_context(ACTORS['b']):
         h=Handler();router._get_ui_batch_replay(h,{},match)
         assert h.response[1] in (403,404) and 'document' not in h.response[0]
+
+
+def test_loading_artifact_preserves_native_disclosures_images_and_nested_trace(dispatch_env):
+    import base64
+    from task_server.services import ui_batch_report_service as reports
+    png = 'data:image/png;base64,' + base64.b64encode(b'test-pixel').decode()
+    raw = f'<details><summary>首页</summary><figure><img src="{png}" alt="首页首帧"><figcaption>首帧</figcaption></figure><details><summary>trace.json</summary><pre>{{"ms":512}}</pre></details></details>'
+    batch,job,event = completed()
+    artifact = reports.save_ui_artifact(job['job_id'],event,raw.encode(),'html')
+    with actor_context(ACTORS['a']):
+        content, mime, _ = reports.read_ui_artifact(None,batch['ui_batch_id'],artifact['artifact_id'])
+    document = content.decode()
+    assert mime.startswith('text/html') and '<details><summary>首页</summary><figure>' in document
+    assert '<figcaption>首帧</figcaption></figure><details><summary>trace.json</summary>' in document
+    assert png in document and 'alt="首页首帧"' in document and '<pre>{"ms":512}</pre>'.replace('"','&quot;') in document

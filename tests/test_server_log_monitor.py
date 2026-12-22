@@ -127,3 +127,70 @@ class MonitorTests(unittest.TestCase):
 
 def result(rows):
     return Mock(returncode=0, stdout="".join(json.dumps(row) + "\n" for row in rows), stderr="")
+
+
+MOBILE = "midscene-mobile-acceptance.service"
+
+
+def test_mobile_log_recognizes_worker_exceptions_without_counting_waits_or_leaking_text():
+    records = [{"MESSAGE": text, "PRIORITY": "6"} for text in (
+        "SMOKE_NODE 17 writeback_blocked PRIVATE",
+        "android acceptance_blocked PRIVATE",
+        "DEFECT_RETEST reconciliation_blocked PRIVATE",
+        "RELEASE rule_blocked PRIVATE",
+        "RELEASE android 17 blocked awaiting_installation",
+        "android smoke_blocked awaiting_device",
+        "ios awaiting_installation",
+        "RELEASE_HISTORY updated 1",
+    )]
+    def observe(unit):
+        return monitor.observe(unit, 300, 600, Mock(side_effect=[result([{}]), result(records)]))
+    mobile = observe(MOBILE)
+    assert mobile == {"coverage": "complete", "matches": {"error": 4}, "reason": None}
+    assert "PRIVATE" not in monitor._message(MOBILE, 300, 600, mobile, ["发现服务错误"])
+    assert observe(UNIT)["matches"] == {}
+
+
+def test_auto_selects_only_configured_timer_and_retains_history_when_disabled(tmp_path, monkeypatch, capsys):
+    from task_server.services import server_log_monitor_status as view
+    config = tmp_path / "mobile-acceptance.json"
+    state = tmp_path / "state"
+    monkeypatch.setenv("STATE_DIRECTORY", str(state))
+    monkeypatch.setattr(view, "STATE_PATH", state / "state.json")
+    monkeypatch.setattr(monitor, "MOBILE_CONFIG", config)
+    timer = Mock(return_value=Mock(returncode=0))
+    monkeypatch.setattr(monitor.subprocess, "run", timer)
+    real_scan = monitor.scan
+    sent = []
+    def observe(unit, *_):
+        return {"coverage": "complete", "matches": {"error": 1} if unit == MOBILE else {}}
+    def scan(*args, **kwargs):
+        return real_scan(*args, **kwargs, observe_unit=observe, deliver=lambda msg: sent.append(msg) or "sent")
+    monkeypatch.setattr(monitor, "scan", scan)
+    now = int(monitor.time.time()) // 300 * 300
+    def run(end, *args):
+        monkeypatch.setattr(sys, "argv", ["monitor.py", "--run", *args])
+        monkeypatch.setattr(monitor.time, "time", lambda:end)
+        assert monitor.main() == 0
+        return json.loads(capsys.readouterr().out)["sources"]
+    assert len(run(now - 900)) == 4
+    assert not timer.called and not sent
+    config.write_text("never read this file")
+    timer.return_value.returncode = 3
+    assert len(run(now - 600)) == 4
+    assert "midscene-mobile-acceptance.timer" in timer.call_args.args[0]
+    timer.return_value.returncode = 0
+    assert MOBILE in run(now - 300)
+    assert len(sent) == 1 and MOBILE in sent[0]
+    assert view.read_status()["status"] == "current" and len(view.read_status()["sources"]) == 5
+    run(now - 300, "--unit", UNIT)
+    assert len(view.read_status()["sources"]) == 5
+    timer.side_effect = subprocess.TimeoutExpired("systemctl", 5)
+    assert len(run(now)) == 4 and len(view.read_status()["sources"]) == 5
+    timer.side_effect = None
+    timer.return_value.returncode = 3
+    assert len(run(now)) == 4 and len(sent) == 1
+    assert view.read_status()["status"] == "current" and len(view.read_status()["sources"]) == 4
+    rows, total, expected = view.overlapping_windows(now - 899, now)
+    assert expected == total == 13
+    assert rows[0]["unit"] == MOBILE and rows[0]["matches"] == {"error": 1}

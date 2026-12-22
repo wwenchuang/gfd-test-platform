@@ -884,18 +884,17 @@ window.UiPracticeResults = (() => {
     if(hasPermission('ui.view') && (apps==='*' || (Array.isArray(apps) && apps.includes('com.kfb.model')))) {
       reportPanels['kit-regression']=panelFor('kit-regression','套件专区需求回归');
       if(canAccessWorkflow('mobile_tracking')){
-        const cards=page.querySelector('.ui-practice-tasks'),card=document.createElement('article');
-        add(card,'h2','埋点测试');add(card,'p','查看手机事件、接口回执和实测表。');
-        const open=add(card,'button','打开埋点测试');open.type='button';open.onclick=()=>window.MobileTrackingPage.open();
-        cards.append(card);trackingCleanup=()=>card.remove();
+        const cards=page.querySelector('.ui-practice-quick-links') || page.querySelector('.ui-practice-tasks');
+        const open=add(cards,'button','打开埋点测试');open.type='button';open.onclick=()=>window.MobileTrackingPage.open();
+        trackingCleanup=()=>open.remove();
       }
       recent=document.createElement('section');
       recent.className='ui-practice-evidence';
-      recent.setAttribute('aria-label','最近的回归报告');
-      page.querySelector('.ui-practice-tasks').after(recent);
-      add(recent,'h2','最近的回归报告');
+      recent.setAttribute('aria-label','最近真机测试结果');
+      page.querySelector('.ui-practice-tasks').before(recent);
+      add(recent,'h2','最近真机测试结果');
       window.WorkbenchProject?.attachLatest(recent,()=>permitted()&&hasPermission('ui.view'));
-      const archive=add(recent,'details');add(archive,'summary','查看专题报告');
+      const archive=add(recent,'details');add(archive,'summary','查看历史专题报告');
       const links=add(archive,'div');links.className='ui-design-actions';
       async function loadRecent() {
         links.replaceChildren();
@@ -911,6 +910,7 @@ window.UiPracticeResults = (() => {
             const button=add(links,'button',entry.title+' · '+date);button.type='button';
             button.onclick=()=>{
               if(!permitted()) return;
+              page.dispatchEvent(new CustomEvent('workbench:section',{detail:'reports'}));
               panel.open=true;
               panel.querySelector('summary').focus({preventScroll:true});
               panel.scrollIntoView({block:'start'});

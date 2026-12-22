@@ -6707,6 +6707,12 @@ def _get_ui_schedules(handler, qs):
     _schedule_response(handler, lambda: {"schedules": list_schedules()})
 
 
+@route_get_regex(r"^/api/ui-schedules/(android|ios)/history$")
+def _get_ui_schedule_history(handler, qs, match):
+    from .services.ui_schedule_service import schedule_run
+    _schedule_response(handler, lambda: {"run": schedule_run(match.group(1), qs.get("date"))})
+
+
 @route_get_regex(r"^/api/ui-schedules/(android|ios)/options$")
 def _get_ui_schedule_options(handler, qs, match):
     from .services.ui_schedule_service import schedule_options
@@ -6960,6 +6966,20 @@ def _get_ui_batch_report(handler, qs, match):
 def _post_ui_batch_report(handler, qs, match):
     from .services.ui_batch_report_service import request_ui_batch_report
     _ui_report_response(handler, lambda: {"report": request_ui_batch_report(None, match.group(1), handler._body())}, match.group(1), status=202)
+
+
+@route_get_regex(r"^/api/ui-executions/([^/]+)/project-defects$")
+def _get_ui_project_defects(handler, qs, match):
+    from .services.feishu_project_defects import report_defects
+    batch_id = match.group(1)
+    _ui_report_response(handler, lambda: report_defects(None, batch_id), batch_id)
+
+
+@route_post_regex(r"^/api/ui-executions/([^/]+)/project-defects$")
+def _post_ui_project_defects(handler, qs, match):
+    from .services.feishu_project_defects import confirm_report_defect
+    batch_id = match.group(1)
+    _ui_report_response(handler, lambda: {'receipt': confirm_report_defect(None, batch_id, handler._body())}, batch_id)
 
 
 @route_get_regex(r"^/api/ui-executions/([^/]+)/evidence$")

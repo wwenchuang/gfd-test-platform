@@ -1,7 +1,7 @@
 const {test} = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const {JSDOM} = require('../api-testing-ui/node_modules/jsdom');
+const {JSDOM} = require('node:module').createRequire(require('node:path').resolve(__dirname,'../api-testing-ui/package.json'))('jsdom');
 const tick = () => new Promise(resolve => setTimeout(resolve,0));
 function mount(t,permissions,request,search='') {
   const dom = new JSDOM('<main data-practice-workbench><details data-requirement-design></details></main>', {runScripts:'outside-only',url:'http://workbench.test/'+search});

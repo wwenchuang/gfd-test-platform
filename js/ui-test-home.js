@@ -1,6 +1,6 @@
 // Simple UI workflow state is scoped to the signed-in identity and mounted page.
 (() => {
-  const modes={start:'开始测试',library:'用例库',reports:'我的测试'};
+  const modes={start:'真机测试',library:'UI 用例库',reports:'我的真机报告'};
   const labels={app_not_installed:'此设备未安装所选应用',ready:'连接就绪 · 开始前检查占用',offline:'手机或执行器已离线',upgrade_required:'执行器需要更新，请联系管理员',mapping_missing:'尚未配置 iOS 应用，请联系管理员补充应用配置',not_ready:'未就绪，请检查手机连接与解锁'};
   const e=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const caseIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M7 3h7l4 4v14H7zM14 3v5h4M10 12h5M10 16h5"/></svg>';
@@ -104,15 +104,47 @@
   function invalidateStart(s){if(!s.uncertain)s.startIntent=null;buttonState(s);}
   function clearReport(s,abandonIntent=false){
     const previous={batchId:s.reportId,revision:s.reportRevision};
-    s.reportView?.dispose();s.reportView=null;s.reportId='';s.reportRevision='';
+    if(s.reportAttemptId!==undefined)previous.attemptId=s.reportAttemptId;
+    s.reportView?.dispose();s.reportView=null;s.reportId='';s.reportRevision='';s.reportAttemptId=undefined;
     const host=s.node.querySelector('[data-ui-report-preview]');if(host){host.hidden=true;host.replaceChildren();}
     if(abandonIntent&&previous.batchId)s.options.onReportClose?.(previous);
+  }
+  function markHistorySelection(s){
+    for(const [id,button] of s.reportNodes){
+      if(id===(s.reportId||s.batchId))button.setAttribute('aria-current','true');
+      else button.removeAttribute('aria-current');
+    }
+  }
+  function mountHistoryLayout(s){
+    const node=s.node, form=node.querySelector('[data-ui-form]'), batch=node.querySelector('[data-ui-batch]');
+    const shell=document.createElement('div');shell.className='ui-history-shell';
+    const layout=document.createElement('div');layout.className='ui-history-layout';
+    const inspector=document.createElement('section');inspector.className='ui-history-inspector';inspector.setAttribute('aria-label','选中测试的详情');
+    inspector.innerHTML='<header class="ui-history-inspector-head"><h2>测试详情</h2><button type="button" class="btn-sm" data-ui-history-back>返回记录</button></header>';
+    form.before(shell);shell.append(layout);
+    if(s.options.reportIntent?.executionProgress)layout.append(inspector,form);
+    else layout.append(form,inspector);
+    inspector.append(batch);
+    const columns=document.createElement('div');columns.dataset.uiHistoryColumns='';columns.className='ui-history-columns';
+    columns.setAttribute('aria-hidden','true');
+    for(const title of ['测试记录','运行状态','设备与版本','执行结果','执行时间','']){
+      const cell=document.createElement('span');cell.textContent=title;columns.append(cell);
+    }
+    node.querySelector('[data-ui-reports]').before(columns);
+    inspector.querySelector('[data-ui-history-back]').onclick=()=>{
+      if(!valid(s))return;
+      const id=s.reportId||s.batchId;
+      clearReport(s,true);
+      selectBatch(s,'');
+      s.reportNodes.get(id)?.focus();
+    };
   }
   function selectBatch(s,id){
     if(s.batchId!==id)window.UiExecutionReplay?.close();
     if(s.batchId!==id){s.pending.get('batch')?.abort();s.pending.delete('batch');s.node.querySelector('[data-ui-batch]').hidden=true;s.batchSettled=false;}
     if(s.reportId&&s.reportId!==id)clearReport(s,true);
     s.batchId=id;
+    if(s.options.mode==='reports')markHistorySelection(s);
   }
   function coreSelectionButton(s,preset){
     const button=document.createElement('button');
@@ -474,13 +506,19 @@
     s.batchSettled=batch.execution_settled===true&&['not_requested','ready','failed'].includes(batch.report_status)&&!['pending','queued','retry_wait','sending'].includes(batch.delivery_status);
     if(s.reportId===batch.ui_batch_id)s.reportView?.refresh(batch.report_status==='pending');
   }
-  function openReport(s,id,revision){
+  function openReport(s,id,revision,attemptId){
     if(!valid(s))return;
     // Reopening the same linked test keeps its cited revision; choosing another test abandons that intent.
-    if(s.reportId===id&&!revision)revision=s.reportRevision;
-    clearReport(s,s.reportId!==id);s.reportId=id;s.reportRevision=revision||'';
-    let host=s.node.querySelector('[data-ui-report-preview]');if(!host){host=document.createElement('section');host.dataset.uiReportPreview='';s.node.append(host);}
-    host.hidden=false;s.reportView=window.UiBatchReport.mount(host,{batchId:id,revision,identity:s.options.identity,canNotify:s.options.canNotify,request:s.options.request,download:s.options.download,loadEvidenceImage:s.options.loadEvidenceImage,copy:s.options.copy,onClose:()=>{if(valid(s)&&s.reportId===id)clearReport(s,true);}});
+    if(s.reportId===id&&revision===undefined){revision=s.reportRevision;attemptId=s.reportAttemptId;}
+    clearReport(s,s.reportId!==id);s.reportId=id;s.reportRevision=revision||'';s.reportAttemptId=attemptId;
+    let host=s.node.querySelector('[data-ui-report-preview]');if(!host){host=document.createElement('section');host.dataset.uiReportPreview='';(s.node.querySelector('.ui-history-inspector')||s.node).append(host);}
+    if(s.options.mode==='reports')markHistorySelection(s);
+    const fromSchedule=s.options.onReturnToSchedule&&s.options.reportIntent?.batchId===id
+      &&s.options.reportIntent.revision===(revision||'')&&s.options.reportIntent.attemptId===attemptId;
+    host.hidden=false;s.reportView=window.UiBatchReport.mount(host,{batchId:id,revision,attemptId,
+      closeLabel:fromSchedule?'返回定时任务':undefined,identity:s.options.identity,canNotify:s.options.canNotify,request:s.options.request,download:s.options.download,loadEvidenceImage:s.options.loadEvidenceImage,loadEvidenceReport:s.options.loadEvidenceReport,copy:s.options.copy,onClose:()=>{if(!valid(s)||s.reportId!==id)return;clearReport(s,true);
+      if(fromSchedule){s.options.onReturnToSchedule();return;}
+      selectBatch(s,id);loadBatch(s);}});
     host.scrollIntoView?.({block:'start',behavior:'smooth'});
   }
   async function loadBatch(s){
@@ -511,8 +549,12 @@
     }else parts.push('执行统计未记录');
     if(b.duration_seconds!=null&&Number.isFinite(Number(b.duration_seconds))){const n=Math.max(0,Math.round(Number(b.duration_seconds)));parts.push(`耗时 ${n>=60?Math.floor(n/60)+'分':''}${n%60}秒`);}
     button.querySelector('[data-history-counts]').textContent=parts.join(' · ');
-    const date=new Date(Number(b.created_ns)/1e6);
-    button.querySelector('[data-history-owner]').textContent=`${b.owner_display_name||'执行人未记录'} · ${b.created_ns&&Number.isFinite(date.getTime())?date.toLocaleString('zh-CN',{hour12:false}):'时间未记录'}`;
+    const date=new Date(Number(b.created_ns)/1e6), time=button.querySelector('[data-history-time]');
+    const hasDate=b.created_ns&&Number.isFinite(date.getTime());
+    const dateOptions={timeZone:'Asia/Shanghai',hour12:false};
+    time.textContent=hasDate?date.toLocaleString('zh-CN',{...dateOptions,month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'}):'时间未记录';
+    time.title=hasDate?date.toLocaleString('zh-CN',dateOptions)+'（北京）':'';
+    button.querySelector('[data-history-owner]').textContent=b.owner_display_name||'执行人未记录';
   }
   async function loadReports(s){
     if(s.pending.has('reports'))return;
@@ -523,13 +565,16 @@
       let index=0;
       for(const b of data.items||[]){
         keep.add(b.ui_batch_id);let button=s.reportNodes.get(b.ui_batch_id);
-        if(!button){button=document.createElement('button');button.type='button';button.className='ui-simple-report-row';button.innerHTML='<span class="ui-history-head"><strong data-history-title></strong><b data-history-status></b></span><span data-history-app></span><span data-history-device></span><span data-history-counts></span><span class="ui-history-footer"><small data-history-owner></small><em>查看结果 →</em></span>';s.reportNodes.set(b.ui_batch_id,button);}
+        if(!button){button=document.createElement('button');button.type='button';button.className='ui-simple-report-row';button.innerHTML='<span class="ui-history-head"><strong data-history-title></strong><small data-history-app></small></span><b data-history-status></b><span data-history-device></span><span data-history-counts></span><span class="ui-history-time"><time data-history-time></time><small data-history-owner></small></span><em class="ui-history-view">查看结果 →</em>';s.reportNodes.set(b.ui_batch_id,button);}
         if(list.children[index]!==button)list.insertBefore(button,list.children[index]||null);index++;
         renderHistoryCard(button,b);
-        button.onclick=()=>{selectBatch(s,b.ui_batch_id);s.batchSettled=['ready','failed'].includes(b.report_status);
-          if(s.batchSettled&&s.options.download&&window.UiBatchReport){s.node.querySelector('[data-ui-batch]').hidden=true;openReport(s,b.ui_batch_id);}else loadBatch(s);};
+        button.onclick=async()=>{selectBatch(s,b.ui_batch_id);s.batchSettled=['ready','failed'].includes(b.report_status);
+          if(s.batchSettled&&s.options.download&&window.UiBatchReport){s.node.querySelector('[data-ui-batch]').hidden=true;openReport(s,b.ui_batch_id);}
+          else{await loadBatch(s);if(valid(s)&&s.batchId===b.ui_batch_id)s.node.querySelector('.ui-history-inspector')?.scrollIntoView?.({block:'nearest'});}
+        };
       }
       for(const[id,button]of s.reportNodes)if(!keep.has(id)){button.remove();s.reportNodes.delete(id);}
+      markHistorySelection(s);
       if(focused?.isConnected&&focused.classList?.contains('ui-simple-report-row')&&document.activeElement!==focused)focused.focus({preventScroll:true});
       list.scrollTop=scrollTop;
       if(!list.childElementCount){const empty=document.createElement('p');empty.dataset.uiEmptyReports='';empty.textContent=s.app?'当前应用暂无测试记录，可切换应用或发起一次测试。':'还没有你发起的测试。';list.append(empty);}
@@ -568,7 +613,8 @@
         if(item&&typeof item.case_id==='string'&&typeof item.revision==='string')s.selected.set(item.case_id,{case_id:item.case_id,revision:item.revision,task_name:item.task_name});
       }
     }
-    node.classList.add('ui-simple');node.dataset.uiMode=mode;node.innerHTML=`<header class="ui-simple-heading"><div><p>工作台 <span aria-hidden="true">/</span> UI 自动化</p><h1>${modes[mode]}</h1></div><div class="ui-workbench-mark" aria-hidden="true"><i></i><i></i><span>从容测试<br>安心发布</span></div><button type="button" class="btn-sm" data-ui-refresh>刷新</button></header><p class="ui-simple-intro">${mode==='reports'?'这里保留每次测试的结果、步骤和截图；标记“用于发版”的测试结束后自动生成报告。':mode==='library'?'创建和查找用例，选好基线后到“开始测试”选择手机；未发布用例需先试跑通过。':'选择应用和手机后，勾选这台手机可运行的基线。需要发版报告时，勾选“用于发版”。'}</p>${mode==='start'?'<ol class="ui-workbench-flow" aria-label="测试流程"><li><b>01</b> 选择手机</li><li><b>02</b> 勾选基线</li><li><b>03</b> 查看结果</li></ol>':''}<p data-ui-notice role="status"></p><button type="button" class="btn-sm" data-ui-recover hidden>核对上次提交</button><fieldset data-ui-form><div class="ui-simple-filters"><label>应用<select name="ui-app"><option value="">全部应用</option></select></label>${mode!=='reports'?'<label>模块<select name="ui-module"><option value="">全部模块</option></select></label><div class="ui-simple-search"><label for="ui-catalog-query">搜索基线 / 用例</label><div class="ui-simple-search-input"><input id="ui-catalog-query" type="search" name="ui-query" maxlength="200" placeholder="基线文件名、用例名或步骤关键词" aria-describedby="ui-catalog-search-hint"><button type="button" class="btn-sm" data-ui-search>搜索</button></div><small id="ui-catalog-search-hint">输入后自动筛选，按 Enter 或点搜索立即查找</small></div>':''}</div>${mode==='library'?'<label class="ui-simple-drafts"><input type="checkbox" data-ui-include-drafts> 显示未发布用例</label>':''}<div class="ui-simple-selection" data-ui-selected aria-label="已选择的用例"></div><div class="ui-simple-content"><section class="ui-simple-case-panel" aria-label="用例">${mode!=='reports'?'<div class="ui-workbench-section-head"><h2>测试基线</h2><p data-ui-case-count role="status" aria-live="polite"></p><label class="ui-baseline-feature" hidden>功能<select name="ui-feature"><option value="">全部功能</option></select></label></div><div data-ui-cases></div>':'<div data-ui-reports></div>'}<div class="ui-simple-pages"><button type="button" class="btn-sm" data-ui-prev disabled>上一页</button><button type="button" class="btn-sm" data-ui-next disabled>下一页</button></div></section>${mode==='start'?'<section class="ui-simple-device-panel"><div class="ui-simple-heading"><h2>选择手机</h2><button type="button" class="btn-sm" data-ui-pictures-refresh hidden title="请求在线空闲手机采集截图，忙碌手机会跳过">刷新手机截图</button></div><p data-ui-picture-notice role="status" hidden></p><p data-ui-device-hint></p><div class="ui-simple-devices" data-ui-devices></div></section>':''}</div></fieldset>${mode==='library'?'<div class="ui-simple-submit"><div class="ui-workbench-selection"><small>已选基线</small><span data-ui-selection-count></span></div><button type="button" class="btn-primary" data-ui-go-start disabled>去开始测试 →</button></div>':''}${mode==='start'?'<div class="ui-simple-submit"><div class="ui-workbench-selection"><small>本次测试</small><span data-ui-selection-count></span><span id="ui-start-hint" data-ui-start-hint role="status" aria-live="polite"></span></div><div class="ui-simple-submit-actions"><div class="ui-simple-purpose"><label><input type="checkbox" data-ui-release> 用于发版</label><p data-ui-release-hint></p><div data-ui-notify-options hidden><label><input type="checkbox" data-ui-notify> 报告生成后发送飞书通知</label><p data-ui-notify-target></p></div></div><button type="button" class="btn-primary" data-ui-start aria-describedby="ui-start-hint" disabled>开始测试</button></div></div>':''}<section data-ui-batch hidden aria-label="本次测试"></section>`;
+    node.classList.add('ui-simple');node.dataset.uiMode=mode;node.innerHTML=`<header class="ui-simple-heading"><div><p>工作台 <span aria-hidden="true">/</span> UI 自动化</p><h1>${modes[mode]}</h1></div><div class="ui-workbench-mark" aria-hidden="true"><i></i><i></i><span>从容测试<br>安心发布</span></div><button type="button" class="btn-sm" data-ui-refresh>刷新</button></header><p class="ui-simple-intro">${mode==='reports'?'选中一条测试，查看结果、执行步骤和截图。用于发版的测试结束后会生成报告。':mode==='library'?'创建和查找用例，选好基线后到“真机测试”选择手机；未发布用例需先试跑通过。':'选择应用和手机后，勾选这台手机可运行的基线。需要发版报告时，勾选“用于发版”。'}</p>${mode==='start'?'<ol class="ui-workbench-flow" aria-label="测试流程"><li><b>01</b> 选择手机</li><li><b>02</b> 勾选基线</li><li><b>03</b> 查看结果</li></ol>':''}<p data-ui-notice role="status"></p><button type="button" class="btn-sm" data-ui-recover hidden>核对上次提交</button><fieldset data-ui-form><div class="ui-simple-filters"><label>应用<select name="ui-app"><option value="">全部应用</option></select></label>${mode!=='reports'?'<label>模块<select name="ui-module"><option value="">全部模块</option></select></label><div class="ui-simple-search"><label for="ui-catalog-query">搜索基线 / 用例</label><div class="ui-simple-search-input"><input id="ui-catalog-query" type="search" name="ui-query" maxlength="200" placeholder="基线文件名、用例名或步骤关键词" aria-describedby="ui-catalog-search-hint"><button type="button" class="btn-sm" data-ui-search>搜索</button></div><small id="ui-catalog-search-hint">输入后自动筛选，按 Enter 或点搜索立即查找</small></div>':''}</div>${mode==='library'?'<label class="ui-simple-drafts"><input type="checkbox" data-ui-include-drafts> 显示未发布用例</label>':''}<div class="ui-simple-selection" data-ui-selected aria-label="已选择的用例"></div><div class="ui-simple-content"><section class="ui-simple-case-panel" aria-label="用例">${mode!=='reports'?'<div class="ui-workbench-section-head"><h2>测试基线</h2><p data-ui-case-count role="status" aria-live="polite"></p><label class="ui-baseline-feature" hidden>功能<select name="ui-feature"><option value="">全部功能</option></select></label></div><div data-ui-cases></div>':'<div data-ui-reports></div>'}<div class="ui-simple-pages"><button type="button" class="btn-sm" data-ui-prev disabled>上一页</button><button type="button" class="btn-sm" data-ui-next disabled>下一页</button></div></section>${mode==='start'?'<section class="ui-simple-device-panel"><div class="ui-simple-heading"><h2>选择手机</h2><button type="button" class="btn-sm" data-ui-pictures-refresh hidden title="请求在线空闲手机采集截图，忙碌手机会跳过">刷新手机截图</button></div><p data-ui-picture-notice role="status" hidden></p><p data-ui-device-hint></p><div class="ui-simple-devices" data-ui-devices></div></section>':''}</div></fieldset>${mode==='library'?'<div class="ui-simple-submit"><div class="ui-workbench-selection"><small>已选基线</small><span data-ui-selection-count></span></div><button type="button" class="btn-primary" data-ui-go-start disabled>去选手机 →</button></div>':''}${mode==='start'?'<div class="ui-simple-submit"><div class="ui-workbench-selection"><small>本次测试</small><span data-ui-selection-count></span><span id="ui-start-hint" data-ui-start-hint role="status" aria-live="polite"></span></div><div class="ui-simple-submit-actions"><div class="ui-simple-purpose"><label><input type="checkbox" data-ui-release> 用于发版</label><p data-ui-release-hint></p><div data-ui-notify-options hidden><label><input type="checkbox" data-ui-notify> 报告生成后发送飞书通知</label><p data-ui-notify-target></p></div></div><button type="button" class="btn-primary" data-ui-start aria-describedby="ui-start-hint" disabled>开始测试</button></div></div>':''}<section data-ui-batch hidden aria-label="本次测试"></section>`;
+    if(mode==='reports')mountHistoryLayout(s);
     s.node.querySelector('[data-ui-recover]').hidden=!s.uncertain;
     s.node.querySelector('[data-ui-recover]').onclick=()=>start(s,true);
     if(s.uncertain)notice(s,'上次提交结果待确认，请先核对，避免重复执行。',true);
@@ -617,7 +663,7 @@
       else s.app='';
       loadReports(s);
     }
-    if(mode==='reports'&&options.reportIntent)openReport(s,options.reportIntent.batchId,options.reportIntent.revision);
+    if(mode==='reports'&&options.reportIntent)openReport(s,options.reportIntent.batchId,options.reportIntent.revision,options.reportIntent.attemptId);
     s.timer=setInterval(refresh,5000);
     return s;
   }

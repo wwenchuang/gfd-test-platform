@@ -22,12 +22,17 @@ def missing_credentials():
     return [key for key in CREDENTIALS if not os.getenv(key, '').strip()]
 
 
-def _post(path, payload, headers=None):
+def _post(path, payload, headers=None, *, read_page=None, method="POST"):
     if not re.fullmatch(r'/open_api/(?:[A-Za-z0-9_-]+/)*[A-Za-z0-9_-]+', path):
         raise ValueError('feishu_project_path_invalid')
     connection = http.client.HTTPSConnection('project.feishu.cn', timeout=12)
     try:
-        connection.request('POST', path, json.dumps(payload, ensure_ascii=False).encode(),
+        if read_page is not None:
+            if not path.endswith('/comments') or type(read_page) is not int or read_page < 1:
+                raise ValueError('invalid_comment_page')
+            path += '?page_size=100&page_num=' + str(read_page)
+        connection.request('GET' if read_page else method, path,
+                           None if read_page else json.dumps(payload, ensure_ascii=False).encode(),
                            {'Content-Type': 'application/json', **(headers or {})})
         reply = connection.getresponse()
         if not 200 <= reply.status < 300:
@@ -81,3 +86,36 @@ def project_post(path, payload, *, headers=None):
     if code != 0:
         raise ProjectRejected('feishu_business_error_' + str(code))
     return result
+
+def project_put_node(path, payload, *, headers):
+    if not re.fullmatch(r'/open_api/[A-Za-z0-9_-]+/workflow/story/[0-9]+/node/[A-Za-z0-9_-]+',path):
+        raise ValueError('invalid_node_path')
+    result = _post(path, payload, headers, method='PUT')
+    if type(result.get('err_code')) is not int or result['err_code'] != 0:
+        raise ProjectRejected('feishu_schedule_update_rejected')
+    return result
+
+
+
+def project_put_item(path, payload, *, headers):
+    if not re.fullmatch(r"/open_api/[A-Za-z0-9_-]+/work_item/story/[0-9]+", path):
+        raise ValueError("invalid_work_item_path")
+    result = _post(path, payload, headers, method="PUT")
+    if type(result.get("err_code")) is not int or result["err_code"] != 0:
+        raise ProjectRejected("feishu_work_item_update_rejected")
+    return result
+
+
+def find_comment(path, issue, text, headers):
+    for page in range(1,101):
+        result = _post(path+'/comments', None, headers, read_page=page)
+        rows = result.get('data')
+        if result.get('err_code') != 0 or not isinstance(rows,list):
+            raise ProjectUnavailable('feishu_comment_list_invalid')
+        for row in rows:
+            if (row.get('work_item_id') == issue and row.get('content') == text
+                    and type(row.get('id')) is int and row['id'] > 0):
+                return row['id']
+        if len(rows) < 100:
+            return None
+    raise ProjectUnavailable('feishu_comment_list_incomplete')

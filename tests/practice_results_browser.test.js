@@ -35,6 +35,7 @@ test('workbench opens per-case evidence, downloads authenticated PNG and discard
     return route.fulfill({json:{ok:true,report:u.pathname.endsWith('/mobile')?mobile:u.pathname.endsWith('/replay')?replay:visual}});
   });
   await page.goto('http://127.0.0.1/');
+  await page.getByRole('navigation',{name:'工作台栏目'}).getByRole('button',{name:'测试报告'}).click();
   await page.getByText('手机回归实测',{exact:true}).click();
   await page.getByText('收藏分类切换 · 1/1 通过',{exact:true}).click();
   await page.getByText('第 1 轮 · 通过 · 12 秒',{exact:true}).click();

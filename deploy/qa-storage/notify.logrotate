@@ -1,0 +1,14 @@
+/opt/midscene-learning/sonic-notify.log {
+    su midscene midscene
+    daily
+    maxsize 64M
+    rotate -1
+    maxage 30
+    missingok
+    notifempty
+    dateext
+    dateformat -%Y%m%d-%H%M%S
+    compress
+    delaycompress
+    create 0640 midscene midscene
+}

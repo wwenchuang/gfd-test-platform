@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import threading
 import time
 import uuid
@@ -12,7 +13,7 @@ import uuid
 from . import feishu_project_client as project
 from .operation_attribution import actor_context, actor_from_trusted_username
 from .requirement_intake import requirement_for_batch
-from .ui_execution_contract import require_ui_actor
+from .ui_execution_contract import AccessDenied, require_ui_actor
 from .ui_execution_service import get_ui_batch
 from .ui_execution_store import UiExecutionStore
 
@@ -26,6 +27,13 @@ def _connect():
     db.executescript('''CREATE TABLE IF NOT EXISTS ui_defect_receipts (
         tracking_key TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
         status TEXT NOT NULL, issue_id INTEGER, detail TEXT NOT NULL DEFAULT '');
+        CREATE TABLE IF NOT EXISTS ui_defect_approvals (
+        batch_id TEXT NOT NULL, attempt_id TEXT NOT NULL, tracking_key TEXT NOT NULL,
+        project TEXT NOT NULL, kind TEXT NOT NULL, requirement_id TEXT NOT NULL,
+        platform TEXT NOT NULL, case_id TEXT NOT NULL, revision TEXT NOT NULL, step_id TEXT NOT NULL,
+        title TEXT NOT NULL, description TEXT NOT NULL, retest_status TEXT NOT NULL DEFAULT '',
+        PRIMARY KEY(batch_id, attempt_id));
+        CREATE INDEX IF NOT EXISTS approved_defect_tracking ON ui_defect_approvals(tracking_key);
         CREATE TABLE IF NOT EXISTS ui_defect_reviews (
         batch_id TEXT PRIMARY KEY, finished INTEGER NOT NULL, retry_after INTEGER NOT NULL, result TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS intake_finished_batches ON batches(created_ns)
@@ -47,6 +55,9 @@ def _config(app):
             return None
         if not all(isinstance(target.get(k),str) and re.fullmatch(r'[A-Za-z0-9_-]{1,128}',target[k])
                    for k in ('project_key','work_item_type_key','evidence_field')):
+            raise ValueError()
+        if 'project_slug' in target and (not isinstance(target['project_slug'],str)
+                or not re.fullmatch(r'[A-Za-z0-9_-]{1,128}',target['project_slug'])):
             raise ValueError()
         if 'template_id' in target and (type(target['template_id']) is not int or target['template_id'] < 1):
             raise ValueError()
@@ -76,6 +87,9 @@ def _config(app):
         if not isinstance(rules,list):
             raise ValueError()
         for rule in rules:
+            if 'h5_module' in rule and (not isinstance(rule['h5_module'],str)
+                    or not re.fullmatch(r'[A-Za-z0-9_-]{1,64}',rule['h5_module'])):
+                raise ValueError()
             if not re.fullmatch(r'[0-9a-f]{64}',rule['case_revision']) or not re.fullmatch(r'step_[0-9a-f]{24}',rule['step_id']):
                 raise ValueError()
             for field in ('case_id','diagnostic','title','expected'):
@@ -89,25 +103,34 @@ def _config(app):
 
 def _latest_attempts(batch):
     latest = {}
+    ambiguous = set()
     for attempt in batch['case_attempts']:
         key = (attempt['case_id'],attempt['platform'],attempt['device_id'])
         if key not in latest or attempt['attempt_no'] > latest[key]['attempt_no']:
             latest[key] = attempt
-    return [a for a in latest.values() if a['status']=='failed']
+            ambiguous.discard(key)
+        elif attempt['attempt_no'] == latest[key]['attempt_no']:
+            ambiguous.add(key)
+    return [a for key, a in latest.items() if key not in ambiguous and a['status']=='failed']
+
+
+def _failed_steps(attempt):
+    if not (attempt.get('stop_confirmed') and attempt.get('job_id') and attempt.get('step_progress_known')):
+        return []
+    from .agent_service import _agent_text_has_concrete_environment_evidence
+    logs = attempt.get('result') or {}
+    if (logs.get('business_executed') is False or attempt.get('block_code')
+            or _agent_text_has_concrete_environment_evidence((logs.get('stderr') or '') + '\n' + (logs.get('stdout') or ''))):
+        return []
+    steps = attempt['steps']
+    if len({s['step_id'] for s in steps}) != len(steps):
+        return []
+    return [s['step_id'] for s in steps if s['status']=='failed']
 
 
 def _rule(target, attempt):
-    if not (attempt.get('stop_confirmed') and attempt.get('job_id') and attempt.get('step_progress_known')):
-        return None
-    failed = [s['step_id'] for s in attempt['steps'] if s['status']=='failed']
-    # Only compare full diagnostic lines against the operator's reviewed signature.
-    # Raw stdout, prompts and the remainder of stderr never leave the workbench.
-    from .agent_service import _agent_text_has_concrete_environment_evidence
-    logs = attempt.get('result') or {}
-    stderr = logs.get('stderr') or ''
-    if _agent_text_has_concrete_environment_evidence(stderr + '\n' + (logs.get('stdout') or '')):
-        return None
-    lines = set(stderr.splitlines())
+    failed = _failed_steps(attempt)
+    lines = set(((attempt.get('result') or {}).get('stderr') or '').splitlines())
     matches = [rule for rule in target['rules'] if rule['case_id']==attempt['case_id'] and
                rule['case_revision'] == attempt['case_revision'] and failed == [rule['step_id']] and rule['diagnostic'] in lines]
     return matches[0] if len(matches)==1 else None
@@ -155,8 +178,11 @@ def _deliver(db, target, key, title, description, requirement):
     if prior['status']=='submitted':
         return prior
     def update(status, detail, issue_id=None):
-        db.execute("UPDATE ui_defect_receipts SET status=?,detail=?,issue_id=? WHERE tracking_key=? AND status!='submitted'",
-                   (status,detail,issue_id,key))
+        # A slower preflight must not reopen a delivery already claimed by another request.
+        preflight = status in ('owner_unresolved', 'requirement_unresolved')
+        db.execute("""UPDATE ui_defect_receipts SET status=?, detail=?, issue_id=?
+                      WHERE tracking_key=? AND status!='submitted' AND (NOT ? OR status!='receipt_unknown')""",
+                   (status, detail, issue_id, key, preflight))
         return receipt()
     missing = project.missing_credentials()
     if missing:
@@ -174,7 +200,7 @@ def _deliver(db, target, key, title, description, requirement):
         item = requirement['requirement_id']
         if (requirement['source'] != 'feishu-project:' + target['project_key']
                 or not re.fullmatch(r'[1-9][0-9]{0,18}',item) or int(item) >= 2**63):
-            return {**receipt(), 'status':'requirement_unresolved', 'detail':'requirement_link_unavailable'}
+            return update('requirement_unresolved','requirement_link_unavailable')
         assigned.append({'field_key':target['requirement_link_field'],'field_value':int(item)})
     if prior['status'] != 'receipt_unknown' and 'developer_assignment' in target:
         try:
@@ -182,9 +208,9 @@ def _deliver(db, target, key, title, description, requirement):
         except (project.ProjectRejected, project.ProjectUnavailable):
             owner_field = None
         if owner_field is None:
-            return {**receipt(), 'status':'owner_unresolved', 'detail':'requirement_developer_unavailable'}
+            return update('owner_unresolved','requirement_developer_unavailable')
         assigned.append(owner_field)
-    claimed = db.execute("UPDATE ui_defect_receipts SET status='receipt_unknown',detail='create_started' WHERE tracking_key=? AND status IN ('draft','configuration_required','rejected')",(key,)).rowcount
+    claimed = db.execute("UPDATE ui_defect_receipts SET status='receipt_unknown',detail='create_started' WHERE tracking_key=? AND status IN ('draft','configuration_required','rejected','owner_unresolved','requirement_unresolved')",(key,)).rowcount
     prefix = '/open_api/'+target['project_key']+'/work_item/'
     try:
         if claimed:
@@ -202,7 +228,12 @@ def _deliver(db, target, key, title, description, requirement):
                                          'page_num':1,'page_size':2}, headers=headers)
             rows = reply.get('data')
             item_id = None
-            if isinstance(rows,list) and len(rows)==1 and isinstance(rows[0],dict) and rows[0].get('name')==stored_title and rows[0].get('work_item_type_key')==target['work_item_type_key']:
+            page = reply.get('pagination', {})
+            if (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+                    and isinstance(page, dict) and page.get('total', 1) == 1
+                    and rows[0].get('project_key', target['project_key']) == target['project_key']
+                    and rows[0].get('name') == stored_title
+                    and rows[0].get('work_item_type_key') == target['work_item_type_key']):
                 item_id = rows[0].get('id')
         else:
             return receipt()
@@ -234,6 +265,224 @@ def _investigate(actor, batch_id):
         return {'status':'busy'}
 
 
+def _tracking_key(target, batch, requirement, attempt, step_id, signature):
+    build = (batch.get('selection') or {}).get('expected_build') or {}
+    scope = ('mobile-qa' if build.get('environment')=='qa' and
+             re.fullmatch(r'om_[A-Za-z0-9]+',str(build.get('build_id',''))) else requirement['revision'])
+    fingerprint = [batch['app_id'],requirement['source'],requirement['requirement_id'],scope,
+                   target['project_key'],target['work_item_type_key'],attempt['platform'],attempt['case_id'],
+                   attempt['case_revision'],step_id,signature]
+    return hashlib.sha256(json.dumps(fingerprint,ensure_ascii=False).encode()).hexdigest()
+
+
+def _assertion(batch, attempt):
+    from .ui_attempt_progress import stable_step_ids
+    import yaml
+
+    failed = _failed_steps(attempt)
+    if len(failed) != 1:
+        return None
+    snapshot = next((s for s in batch['snapshots'] if s['snapshot_id']==attempt['snapshot_id']), None)
+    if not snapshot or (snapshot['case_id'],snapshot['case_revision']) != (attempt['case_id'],attempt['case_revision']):
+        return None
+    source = snapshot['source_yaml']
+    steps = stable_step_ids(attempt['case_id'], attempt['case_revision'], source)
+    if not steps:
+        return None
+    for ids, task in zip(steps, yaml.safe_load(source)['tasks']):
+        for step_id, action in zip(ids, task.get('flow') or []):
+            if step_id != failed[0] or not isinstance(action, dict):
+                continue
+            expected = action.get('aiAssert')
+            if isinstance(expected,str) and expected.strip():
+                name = (snapshot.get('metadata') or {}).get('task_name') or attempt['case_id']
+                return dict(step_id=step_id, expected=expected.strip()[:500], case_name=name,
+                            attempt_id=attempt['attempt_id'], platform=attempt['platform'])
+    return None
+
+
+def _issue_link(item, target):
+    if item.get('issue_id') and target.get('project_slug'):
+        return {**item, 'issue_url':('https://project.feishu.cn/' + target['project_slug'] + '/' +
+                                   target['work_item_type_key'] + '/detail/' + str(item['issue_id']))}
+    return item
+
+
+def report_matches_attempt(batch, report, attempt):
+    snapshot = report.get('snapshot') or {}
+    build = (batch.get('selection') or {}).get('expected_build') or {}
+    resolution = attempt.get('target_resolution') or {}
+    if (build.get('platform', attempt.get('platform')) != attempt.get('platform')
+            or resolution.get('target_package', build.get('package')) != build.get('package')
+            or report.get('error') or batch.get('report_error')):
+        return False
+    if 'ui_batch_id' in report or 'report_status' in batch or 'report_revision' in batch:
+        if (report.get('ui_batch_id') != batch['ui_batch_id'] or batch.get('report_status') != 'ready'
+                or batch.get('report_revision') != report.get('report_revision')
+                or any(snapshot.get(k) != batch.get(k) for k in
+                       ('ui_batch_id', 'owner_user_id', 'app_id', 'selection', 'status'))):
+            return False
+    elif 'attempts' not in snapshot and 'status' not in batch:
+        # Older attachment-only reports have no batch or attempt metadata.
+        return True
+    matches = [a for a in snapshot.get('attempts', []) if a.get('attempt_id') == attempt['attempt_id']]
+    fields = ('case_id', 'case_revision', 'attempt_no', 'job_id', 'platform', 'runner_id', 'device_id',
+              'status', 'started_ns', 'finished_ns', 'block_code', 'steps', 'result')
+    return len(matches) == 1 and all(matches[0].get(k) == attempt.get(k) for k in fields)
+
+
+def _review_context(actor, batch_id):
+    from .ui_batch_report_service import get_ui_batch_report
+    from .ui_batch_notification_service import _report_url
+
+    batch = get_ui_batch(actor,batch_id)
+    if not batch:
+        raise FileNotFoundError('batch_not_found')
+    profile = require_ui_actor(actor,permission='ui.view',app_id=batch['app_id'])
+    if batch['owner_user_id'] != profile['user_id']:
+        raise AccessDenied('requirement_batch_owner_required')
+    requirement = requirement_for_batch(batch)
+    build = (batch.get('selection') or {}).get('expected_build') or {}
+    if (not requirement or not batch['execution_settled'] or batch.get('stop_pending')
+            or build.get('environment') != 'qa'):
+        return batch, {}, {}, None, {}, 'ineligible'
+    target = _config(batch['app_id'])
+    if (not target or not target.get('requirement_link_field') or not target.get('developer_assignment')
+            or requirement['source'] != 'feishu-project:' + target['project_key']):
+        return batch, requirement, {}, None, {}, 'configuration_required'
+    if not _latest_attempts(batch):
+        return batch, requirement, target, None, {}, 'no_failed_attempts'
+    report = get_ui_batch_report(actor,batch_id)
+    revision = report.get('report_revision')
+    if report.get('status') != 'ready' or not re.fullmatch(r'[a-f0-9]{64}', str(revision or '')):
+        return batch, requirement, target, None, {}, 'report_not_ready'
+    try:
+        _report_url(batch_id, revision)
+    except ValueError:
+        return batch, requirement, target, revision, {}, 'report_link_unconfigured'
+    snapshot = report.get('snapshot') or {}
+    evidence = {a.get('attempt_id') for a in snapshot.get('artifacts',[]) if a.get('kind') in {'png','jpg','html'}}
+    candidates = {}
+    for attempt in _latest_attempts(batch):
+        attempt_id = attempt['attempt_id']
+        if attempt_id not in evidence or not report_matches_attempt(batch, report, attempt):
+            continue
+        assertion = _assertion(batch,attempt)
+        if assertion:
+            candidates[attempt_id] = attempt, assertion
+    return batch, requirement, target, revision, candidates, 'ready' if candidates else 'needs_evidence'
+
+
+def _approval(db, batch_id, attempt_id):
+    return db.execute('SELECT * FROM ui_defect_approvals WHERE batch_id=? AND attempt_id=?',
+                      (batch_id,attempt_id)).fetchone()
+
+
+def _approved_review(db,batch_id):
+    rows = db.execute('''SELECT a.attempt_id, a.step_id, a.retest_status, a.tracking_key, r.issue_id,
+        COALESCE(r.status,'draft') status, r.detail FROM ui_defect_approvals a
+        LEFT JOIN ui_defect_receipts r ON r.tracking_key=a.tracking_key WHERE a.batch_id=?''',(batch_id,))
+    return {r['attempt_id']:dict(r) for r in rows}
+
+
+def report_defects(actor,batch_id):
+    batch, _, target, revision, candidates, status = _review_context(actor,batch_id)
+    review = batch_review(batch) or {}
+    try:
+        require_ui_actor(actor,permission='platform.notify',app_id=batch['app_id'])
+        can_submit = bool(target)
+    except AccessDenied:
+        can_submit = False
+    return dict(status=status,report_revision=revision, can_submit=can_submit,
+                candidates=[data for _,data in candidates.values()],
+                attempts=[_issue_link(item,target) for item in review.get('attempts',[])])
+
+
+def confirm_report_defect(actor,batch_id,body):
+    from .ui_batch_notification_service import _report_url
+
+    if (not isinstance(body,dict) or set(body) != {'attempt_id','report_revision','actual','confirmed'}
+            or body['confirmed'] is not True):
+        raise ValueError('defect_confirmation_required')
+    actual = body['actual']
+    if (not isinstance(actual,str) or not 2 <= len(actual.strip()) <= 500 or not actual.strip().replace('\n',' ').isprintable()
+            or re.search(r'(?i)bearer\s|(?:token|password|密码|密钥|cookie)\s*[:：=]',actual)):
+        raise ValueError('defect_actual_invalid')
+    batch, requirement, target, revision, candidates, status = _review_context(actor,batch_id)
+    require_ui_actor(actor,permission='platform.notify',app_id=batch['app_id'])
+    if revision != body['report_revision']:
+        raise ValueError('defect_report_changed')
+    attempt_id = body['attempt_id']
+    if not isinstance(attempt_id,str) or attempt_id not in candidates:
+        raise ValueError('defect_evidence_required')
+    attempt, evidence = candidates[attempt_id]
+    step = evidence['step_id']
+    build = batch['selection']['expected_build']
+    rule = _rule(target,attempt)
+    signature = rule['diagnostic'] if rule else 'reviewed-business-assertion'
+    key = _tracking_key(target,batch,requirement,attempt,step,signature)
+    title = f"{evidence['case_name'][:85]} · 业务断言失败 [QA-{key[:20]}]"
+    description = '\n'.join((
+        f"需求 {requirement['requirement_id']}，应用 {batch['app_id']}，{attempt['platform']}",
+        f"QA 构建 {build['build_id']}，{build['package']} {build['version_name']} ({build['version_code']})",
+        f"用例 {attempt['case_id']}，版本 {attempt['case_revision']}，失败断言 {step}",
+        f"预期 {evidence['expected']}", f"实际 {actual.strip()}", f"执行尝试 {attempt_id}",
+        f"报告 {_report_url(batch_id, revision)}"))
+    with closing(_connect()) as db:
+        db.execute('''INSERT OR IGNORE INTO ui_defect_approvals(batch_id,attempt_id,tracking_key,project,kind,requirement_id,
+                    platform,case_id,revision,step_id,title,description) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)''',
+                   (batch_id,attempt_id,key,target['project_key'],target['work_item_type_key'],
+                    requirement['requirement_id'],attempt['platform'],attempt['case_id'],attempt['case_revision'],
+                    step,title,description))
+        approval = _approval(db,batch_id,attempt_id)
+        db.execute('UPDATE ui_defect_reviews SET retry_after=0 WHERE batch_id=?',(batch_id,))
+        receipt = _approved_delivery(db,target,requirement,approval,batch,attempt)
+    return _issue_link({**receipt,'attempt_id':attempt_id,'step_id':step},target)
+
+
+def _approved_delivery(db,target,requirement,approval,batch,attempt):
+    if ((approval['project'], approval['kind'], approval['requirement_id']) != (
+            target['project_key'], target['work_item_type_key'], requirement['requirement_id'])
+            or approval['batch_id'] != batch['ui_batch_id']
+            or any(approval[k] != attempt[k] for k in ('attempt_id', 'platform', 'case_id'))
+            or approval['revision'] != attempt['case_revision'] or _failed_steps(attempt) != [approval['step_id']]):
+        return {'status':'configuration_required'}
+    receipt = _deliver(db,target,approval['tracking_key'],approval['title'],approval['description'],requirement)
+    if receipt['status'] == 'submitted':
+        bound = approval['retest_status']=='bound'
+        if not bound:
+            from .mobile_notice_retest import bind_report_issue
+            try:
+                bound = bind_report_issue(target,requirement,batch,attempt,receipt['issue_id'])
+            except (ValueError,OSError,sqlite3.Error):
+                bound = False
+        receipt['retest_status'] = 'bound' if bound else 'build_receipt_pending'
+        db.execute("UPDATE ui_defect_approvals SET retest_status=? WHERE batch_id=? AND attempt_id=? AND retest_status!='bound'",
+                   (receipt['retest_status'],approval['batch_id'],approval['attempt_id']))
+    return receipt
+
+
+def reviewed_step(project_key, kind, issue, requirement_id, platform, case):
+    if not case:
+        return None
+    path = UiExecutionStore().path
+    if not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='ui_defect_approvals'").fetchone():
+            return None
+        rows = db.execute('''SELECT DISTINCT a.requirement_id,a.platform,a.case_id,a.revision,a.step_id
+            FROM ui_defect_approvals a JOIN ui_defect_receipts r USING(tracking_key)
+            WHERE a.project=? AND a.kind=? AND r.issue_id=? AND r.status='submitted' ''',
+            (project_key,kind,issue)).fetchall()
+    if not rows:
+        return None
+    # False is a contradictory approval. Never substitute an automatic rule.
+    if len(rows) != 1 or rows[0][:4] != (requirement_id, platform, *case):
+        return False
+    return rows[0][4] or False
+
+
 def process_ui_batch(actor, batch_id):
     batch = get_ui_batch(actor,batch_id)
     if not batch or batch['owner_user_id']!=actor.get('user_id'):
@@ -252,14 +501,16 @@ def process_ui_batch(actor, batch_id):
     results = []
     with closing(_connect()) as db:
         for attempt in attempts:
+            approval = _approval(db,batch_id,attempt['attempt_id'])
+            if approval:
+                receipt = _approved_delivery(db,target,requirement,approval,batch,attempt)
+                results.append(_issue_link({'attempt_id':attempt['attempt_id'],'step_id':approval['step_id'],**receipt},target))
+                continue
             rule = _rule(target,attempt)
             if not rule:
                 results.append({'attempt_id':attempt['attempt_id'],'status':'needs_evidence'})
                 continue
-            fingerprint = [batch['app_id'],requirement['source'],requirement['requirement_id'],requirement['revision'],
-                           target['project_key'],target['work_item_type_key'],attempt['platform'],attempt['case_id'],
-                           attempt['case_revision'],rule['step_id'],rule['diagnostic']]
-            key = hashlib.sha256(json.dumps(fingerprint,ensure_ascii=False).encode()).hexdigest()
+            key = _tracking_key(target,batch,requirement,attempt,rule['step_id'],rule['diagnostic'])
             title = f"{rule['title'][:100]} [QA-{key[:20]}]"
             description = '\n'.join((f"需求 {requirement['source']} / {requirement['requirement_id']} / {requirement['revision']}",
                 f"平台 {attempt['platform']}，应用 {batch['app_id']}",f"用例 {attempt['case_id']}，版本 {attempt['case_revision']}",
@@ -269,7 +520,13 @@ def process_ui_batch(actor, batch_id):
             build = (batch.get('selection') or {}).get('expected_build')
             if build:
                 description += f"\nQA 构建 {build['build_id']}，{build['package']} {build['version_name']} ({build['version_code']})"
-            results.append({'attempt_id':attempt['attempt_id'], **_deliver(db,target,key,title,description,requirement)})
+            receipt = _deliver(db,target,key,title,description,requirement)
+            if receipt['status']=='submitted' and rule.get('h5_module'):
+                from .h5_defect_retest import remember
+                if requirement['source']=='feishu-project:'+target['project_key']:
+                    remember(target,receipt['issue_id'],requirement['requirement_id'],rule['h5_module'],
+                             batch,attempt,rule['step_id'])
+            results.append({'attempt_id':attempt['attempt_id'], **receipt})
     states = {r['status'] for r in results}
     return {'status':next(iter(states)) if len(states)==1 else 'mixed','attempts':results, 'investigation':investigation}
 
@@ -278,7 +535,14 @@ def batch_review(batch):
     """Expose only the status of an intake batch already authorized by its caller."""
     with closing(_connect()) as db:
         row = db.execute('SELECT result FROM ui_defect_reviews WHERE batch_id=?',(batch['ui_batch_id'],)).fetchone()
-        return json.loads(row[0]) if row else None
+        reviewed = _approved_review(db,batch['ui_batch_id'])
+        if not reviewed:
+            return json.loads(row[0]) if row else None
+        result = json.loads(row[0]) if row else {}
+        attempts = {a['attempt_id']:a for a in result.get('attempts',[])}
+        attempts.update(reviewed)
+        states = {attempt['status'] for attempt in attempts.values()}
+        return {**result,'attempts':list(attempts.values()),'status':next(iter(states)) if len(states)==1 else 'mixed'}
 
 
 def _next_batch(db):
@@ -307,7 +571,8 @@ def _scan_one():
             review = {'status':'configuration_required','detail':'feishu_defect_config_invalid','attempts':[]}
         states = {review['status'], *(a['status'] for a in review['attempts'])}
         analyzing = (review.get('investigation') or {}).get('status') in ('queued','running','busy')
-        final = states <= {'submitted','no_failed_attempts','mixed'} and not analyzing
+        final = states <= {'submitted','no_failed_attempts','mixed'} and not analyzing and not any(
+            a.get('retest_status')=='build_receipt_pending' for a in review['attempts'])
         # Recheck after restored credentials, corrected evidence rules, or a lost receipt.
         due = 2**63-1 if final else time.time_ns()+(60 if analyzing else 600)*10**9
         db.execute('INSERT OR REPLACE INTO ui_defect_reviews VALUES(?,?,?,?)',

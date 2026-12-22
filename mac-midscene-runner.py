@@ -67,6 +67,9 @@ ANDROID_UI_ACTIONS = ["launch", "terminate", "sleep", "runAdbShell", "ai", "aiAc
                       "aiTap", "aiHover", "aiInput", "aiKeyboardPress", "aiScroll", "aiAssert",
                       "aiWaitFor", "aiQuery", "aiAsk", "aiBoolean", "aiNumber", "aiString",
                       "recordToReport"]
+RUNNER_CAPABILITIES["mobile_release_overlay"] = 1
+RUNNER_CAPABILITIES["mobile_defect_retest_overlay"] = 1
+RUNNER_CAPABILITIES["h5_webview_revision"] = 1
 RUNNER_CAPABILITIES.update(ui_execution_contract="ui-v1", ui_platforms=[RUNNER_PLATFORM],
                            ui_actions=["launch", "aiTap", "aiWaitFor", "aiAssert", "aiScroll", "aiQuery", "aiInput"] if RUNNER_PLATFORM == "ios" else ANDROID_UI_ACTIONS,
                            android_baseline=RUNNER_PLATFORM == "android", ui_dynamic_object_v1=True, ui_print_recovery_v1=True, ui_keyboard_dismiss_v1=False, ui_native_back_v1=False)
@@ -1996,6 +1999,9 @@ def heartbeat(devices):
         "capabilities": {
             **RUNNER_CAPABILITIES,
             "ui_monkey_v1": monkey_ready,
+            "page_loading_probe": int(all(Path(__file__).with_name(name).is_file() for name in (
+                "runner_page_loading.py", "mobile_loading_" + RUNNER_PLATFORM + ".py",
+                "mobile_loading_ocr.swift", "mobile_loading_flask.png"))),
             "tracking_ios_devices": ios_tracking,
             "tracking_ios_probe_devices": ios_probe_states(devices) if RUNNER_PLATFORM=="ios" else {},
             "tracking_http_receipts": ios_ready or RUNNER_PLATFORM == "android" and tracking_receipts_available(),
@@ -3313,20 +3319,50 @@ def reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=None):
 
 
 def verify_job_environment(job, device):
-    from mobile_app_environment import verify, EnvironmentBlocked
+    from mobile_app_environment import verify_in_scope, EnvironmentBlocked
     messages=[]
     _ENV_CHECK_DEVICES.add(job['device_id'])
     try:
-        verify(device,job['runtime_environment'],messages.append)
+        done = threading.Event()
+        cancelled = threading.Event()
+        def report_preflight():
+            while not done.is_set():
+                stage = messages[-1] if messages else '正在核对当前 App 环境'
+                payload = {'device_id': job['device_id'], 'message': stage, 'progress': 1,
+                           'current_task_name': '环境核验', 'stdout_tail': '\n'.join(messages)}
+                try:
+                    job_id = job['job_id']
+                    response = http_json('POST', f'/api/runner/jobs/{job_id}/progress',
+                                         ui_callback_payload(job_id, payload), timeout=4)
+                    if response and response.get('ignored') == 'terminal_job':
+                        cancelled.set()
+                        return
+                except (OSError, ValueError) as exc:
+                    print('环境核验进度回传暂不可用:', type(exc).__name__)
+                done.wait(10)
+        heartbeat = threading.Thread(target=report_preflight, name='app-environment-progress', daemon=True)
+        heartbeat.start()
+        def record(stage):
+            if cancelled.is_set():
+                raise EnvironmentBlocked('工作台已终止本次环境核验')
+            messages.append(stage)
+        try:
+            verify_in_scope(device,job,record)
+        finally:
+            done.set()
+            heartbeat.join()
+        if cancelled.is_set():
+            raise EnvironmentBlocked('工作台已终止本次环境核验')
     except Exception as exc:
+        try:
+            device.stop()
+        except Exception:
+            pass
         reason=str(exc) if isinstance(exc,EnvironmentBlocked) else '未能读取应用设置'
         return {'status':'failed','duration':0,'attempts':[], 'device_id':job.get('device_id'),
                 'stdout':'\n'.join(messages),'stderr':'环境预检阻塞：'+reason+'。业务冒烟未执行。'}
     finally:
-        try:
-            device.stop()
-        finally:
-            _ENV_CHECK_DEVICES.discard(job['device_id'])
+        _ENV_CHECK_DEVICES.discard(job['device_id'])
         if messages:
             write_text(WORKSPACE/job['job_id']/'app-environment.json',json.dumps(messages,ensure_ascii=False))
     job['_verified_environment']=messages
@@ -3334,6 +3370,19 @@ def verify_job_environment(job, device):
 
 
 def run_job(job):
+    if job.get('release_install'):
+        from runner_mobile_overlay import execute
+        from types import SimpleNamespace
+        initialize_ui_delivery(job)
+        try:
+            return execute(job,SimpleNamespace(**globals()),_run_job)
+        except Exception as exc:
+            return dict(status='failed',duration=0,attempts=[],device_id=job['device_id'],
+                        stdout='',stderr='覆盖安装阻塞：'+str(exc)[:350])
+    return _run_job(job)
+
+
+def _run_job(job):
     if job.get("job_type") == "ui_monkey":
         from runner_monkey_job import durable_execute
         return durable_execute(job, RUNNER_ID, RUNNER_PLATFORM, Path(__file__).with_name("mobile_monkey_runner.py"),
@@ -3342,6 +3391,8 @@ def run_job(job):
     if job.get('runtime_environment') and (job.get('ui_execution_contract')!='ui-v1' or
             job.get('app_id')!='com.kfb.model' or job.get('target_package')!=('com.kfb.3d' if RUNNER_PLATFORM=='ios' else 'com.kfb.model')):
         raise ValueError('环境核验要求明确的手机版工作台任务')
+    if job.get('page_loading_probe') and job.get('runtime_environment') != 'qa':
+        raise ValueError('逐页测量仅接受 QA 批次')
     if RUNNER_PLATFORM != "ios":
         if job.get('runtime_environment'):
             from mobile_app_environment import Android
@@ -3349,7 +3400,19 @@ def run_job(job):
             error=verify_job_environment(job,Android(adb,job['device_id'],job['target_package']))
             if error:
                 return error
-        return run_standard_job(job)
+        if job.get('page_loading_probe'):
+            from mobile_loading_android import measure
+            from runner_page_loading import execute
+            from types import SimpleNamespace
+            return execute(job, SimpleNamespace(**globals()),
+                           lambda serial,page,directory: measure(serial,page,directory,adb_bin=adb))
+        result = run_standard_job(job)
+        if job.get('h5_retest') and result['status']=='passed':
+            from mobile_app_environment import Android
+            from runner_h5_retest import attach_result
+            adb,_ = resolve_adb_with_devices(require_devices=True)
+            result = attach_result(job,result,Android(adb,job['device_id'],job['target_package']))
+        return result
     device_id = str(job.get("device_id") or "")
     try:
         if not IOS_EXECUTION_ENABLED or not ios_job_matches(job, RUNNER_ID, device_id):
@@ -3383,13 +3446,30 @@ def run_job(job):
                         return error
                 finally:
                     phone.close()
+            if job.get('page_loading_probe'):
+                from mobile_loading_ios import measure
+                from runner_page_loading import execute
+                from types import SimpleNamespace
+                return execute(job, SimpleNamespace(**globals()),
+                               lambda serial,page,directory: measure(serial,page,directory,wda_port=port))
             reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=bundle_id if job.get("ui_execution_contract") == "ui-v1" else None)
             def close_app():
                 if not execution_stop_confirmed(job["job_id"]):
                     raise RuntimeError("执行进程停止尚未确认，暂不关闭应用")
                 reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=bundle_id)
-            return with_app_cleanup(lambda: run_standard_job({**job, "yaml_content": compiled}),
-                                    close_app, job_dir / "teardown.json")
+            def execute_case():
+                result = run_standard_job({**job, "yaml_content": compiled})
+                if not job.get('h5_retest') or result['status']!='passed':
+                    return result
+                from mobile_app_environment import IOS
+                from runner_h5_retest import attach_result
+                phone = IOS(port,bundle_id)
+                try:
+                    return attach_result(job,result,phone)
+                finally:
+                    phone.close()
+
+            return with_app_cleanup(execute_case,close_app,job_dir / "teardown.json")
     except Exception as exc:
         return {"status": "failed", "device_id": device_id, "duration": 0, "stdout": "",
                 "stderr": f"iOS 执行前检查失败：{exc}", "attempts": []}

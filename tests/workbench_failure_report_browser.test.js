@@ -59,7 +59,9 @@ async function setup(t,diagnose=async id=>({json:{ok:true,diagnosis:diagnosis(id
     }else throw Error(url.pathname);
     return route.fulfill({json});
   });
-  await page.goto('http://127.0.0.1/');await page.getByText('工具执行',{exact:true}).click();
+  await page.goto('http://127.0.0.1/');
+  await page.getByRole('navigation',{name:'工作台栏目'}).getByRole('button',{name:'更多工具',exact:true}).click();
+  await page.getByText('工具执行',{exact:true}).click();
   await page.getByText('运行编号 '+first,{exact:true}).waitFor();
   return {page,reads,writes,revoke:()=>{authorized=false;}};
 }

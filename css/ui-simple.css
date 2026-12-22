@@ -140,6 +140,12 @@
 .ui-batch-report [data-outcome="passed"]{color:var(--success,#24c696);}
 .ui-batch-report [data-outcome="failed"]{color:var(--danger,#ff637c);}
 .ui-report-actions{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0;}
+.ui-project-defects{border-top:1px solid var(--border);margin-top:20px;}
+.ui-project-defects>div{padding:12px 0;border-bottom:1px solid var(--border);}
+.ui-project-defects form{max-width:640px;margin:10px 0;}
+.ui-project-defects label{display:block;margin:8px 0;}
+.ui-project-defects textarea{display:block;box-sizing:border-box;width:100%;margin:6px 0 10px;padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--bg-primary,#121d26);color:inherit;font:inherit;resize:vertical;}
+.ui-project-defects a{color:var(--accent,#9be5cf);}
 .ui-report-coverage table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:14px;}
 .ui-report-coverage th,.ui-report-coverage td{padding:12px;border:1px solid var(--border);text-align:left;vertical-align:top;overflow-wrap:anywhere;line-height:1.6;}
 .ui-report-coverage th:nth-child(1){width:28%;}.ui-report-coverage th:nth-child(3){width:15%;}

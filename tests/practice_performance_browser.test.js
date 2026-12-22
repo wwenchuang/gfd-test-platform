@@ -41,6 +41,7 @@ test('a scoped viewer opens real report sections, downloads the approved evidenc
     return route.fulfill({status,json:status === 200 ? {ok:true,report} : {ok:false}});
   });
   await page.goto('http://127.0.0.1/');
+  await page.getByRole('navigation',{name:'工作台栏目'}).getByRole('button',{name:'测试报告',exact:true}).click();
   assert.equal(calls, 0);
   const title = page.getByText('接口性能实测',{exact:true});
   await title.click();

@@ -53,7 +53,10 @@ function browserData(path, data, app, scenario) {
           fields[2]!==data.items.at(-1)?.case_id || !decoded.endsWith('"]')) throw Error('invalid_cursor');
       paging.next_cursor=cursor;
     }
-    return {...pick(data,['ok','total','modules']),...paging,items:data.items.map(row),apps:data.apps.map(app=>pick(app,['app_id','name'])),
+    return {...pick(data,['ok','total','modules']),...paging,items:data.items.map(row),apps:data.apps.map(app=>({
+        ...pick(app,['app_id','name']),
+        ...(typeof app.production_environment_check==='boolean' ? {production_environment_check:app.production_environment_check} : {})
+      })),
       groups:data.groups.map(group=>({...pick(group,['app_id','name','total','has_more']),items:group.items.map(row)}))};
   }
   throw Error('unexpected_api');
@@ -73,7 +76,12 @@ async function checkWorkflow({scenario,page,state,catalogQueries,deviceQueries, 
   const groups=scenario==='ui_catalog_paging'
     ? [...initial.groups].sort((left,right)=>Number(right.total>20)-Number(left.total>20))
     : initial.groups;
-  const target=catalogTarget({...initial,groups});
+  // The production readiness message takes precedence over the selection and device hints.
+  const needsReadyApp=['ui_start_empty_guard','ui_start_unready'].includes(scenario);
+  const eligibleApps=needsReadyApp ? initial.apps.filter(app=>Object.hasOwn(app,'production_environment_check')
+    ? app.production_environment_check===true : app.app_id==='com.kfb.model') : initial.apps;
+  if (needsReadyApp && !eligibleApps.length && initial.apps.length) return {status:'blocked',error_kind:'environment'};
+  const target=catalogTarget({...initial,groups,apps:eligibleApps});
   if (!target) return blocked('no_published_case');
   const other=initial.apps.find(a=>typeof a.app_id==='string' && a.app_id!==target.app && a.app_id.length>0 && a.app_id.length<=128 && !/[\x00-\x1f\x7f]/.test(a.app_id));
   if (scenario==='ui_start_switch' && !other) return blocked('no_second_app');
@@ -86,7 +94,7 @@ async function checkWorkflow({scenario,page,state,catalogQueries,deviceQueries, 
   const go=page.locator('[data-ui-go-start]'), start=page.locator('[data-ui-start]');
   const chips=page.locator('[data-ui-selected] button');
   function queryFor(app,{module='',query='',cursor=''}={}) {
-    const params=new URLSearchParams({app_id:app,module,query,scope:'published',limit:'20'});
+    const params=new URLSearchParams({app_id:app,module,query,feature:'',selection:'1',scope:'published',limit:'20'});
     if (cursor) params.set('cursor',cursor);
     return '?'+params;
   }
@@ -191,9 +199,9 @@ async function checkWorkflow({scenario,page,state,catalogQueries,deviceQueries, 
     if (!await selectedVersion('library') || !await go.isEnabled()) return failed;
   } else {
     deviceQueries.add(deviceQuery(target.app));
-    catalog=await catalogAfter(target.app,()=>act(go,'已选清单区域的“去开始测试 →”按钮，只打开交接页面'));
+    catalog=await catalogAfter(target.app,()=>act(go,'已选清单区域的前往真机测试按钮，只打开交接页面'));
     if (!matchesAsset(catalog)) return blocked('case_version_changed');
-    if (await page.locator('[data-ui-mode="start"] h1').innerText()!=='开始测试' || await appSelect.inputValue()!==target.app ||
+    if (!['真机测试','开始测试'].includes(await page.locator('[data-ui-mode="start"] h1').innerText()) || await appSelect.inputValue()!==target.app ||
         !await selectedVersion('start') || !await start.isDisabled()) return failed;
     if (scenario==='ui_start_empty_guard') {
       await act(chips.first(),'已选清单中名称为「'+target.name+'」的已选标签，点击该标签上的移除符号 ×');
@@ -220,7 +228,7 @@ async function checkWorkflow({scenario,page,state,catalogQueries,deviceQueries, 
       const radios=page.locator('[data-ui-devices] input[name="ui-device"]');
       if (await radios.count()!==devices.length || await page.locator('[name="ui-device"]:enabled').count() ||
           await page.locator('[name="ui-device"]:checked').count() || !await start.isDisabled() ||
-          await page.locator('[data-ui-start-hint]').innerText()!=='请选择一台连接就绪的手机。') return failed;
+          !['请选择一台连接就绪的手机。','请选择一台连接就绪的手机或平板。'].includes(await page.locator('[data-ui-start-hint]').innerText())) return failed;
     }
   }
   return passed();

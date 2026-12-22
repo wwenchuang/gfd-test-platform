@@ -78,7 +78,7 @@ sudo systemctl enable --now midscene-feishu-requirements.timer
 
 飞书设计字段指向整张 Figma 画布时，可在精确需求的配置中增加 `figma_canvas_frame`。原字段仍提供文件和画布。每轮通过 Figma 文件接口读取指定图层及其祖先，核对文件、画布、画板、图层 ID、图层名和可见性，再按本次文件版本导出画板。图层移到其他画板、隐藏或改名时，工作台暂缓生成并撤销该需求旧的打包上下文。相同正文与画板图复用已有的设计及模型回执。
 
-例如「APP+Pad 全局加载优化」7169491764 的验收文字取自 `description`，手机画布来自 `field_1e9d17`。在独立的 `development_design` 配置中，使用该工作项 ID 的等值范围和实测开发节点，设置 `figma_files` 为单个手机文件，再加入下列绑定。可为现有五分钟轮询的 oneshot 服务追加 `ExecStart=/usr/bin/env MIDSCENE_FEISHU_REQUIREMENT_CONFIG=/etc/midscene-feishu-project/global-loading.json /opt/midscene-task-platform/.venv/bin/python -m task_server.services.feishu_requirement_sync`，沿用服务身份和环境。
+例如「APP+Pad 全局加载优化」7169491764 的历史验收文字取自 `description`。启用新版用例生成时需关联正式需求文档，并用 `prd_field` 指向该字段。手机画布来自 `field_1e9d17`。在独立的 `development_design` 配置中，使用该工作项 ID 的等值范围和实测开发节点，设置 `figma_files` 为单个手机文件，再加入下列绑定。可为现有五分钟轮询的 oneshot 服务追加 `ExecStart=/usr/bin/env MIDSCENE_FEISHU_REQUIREMENT_CONFIG=/etc/midscene-feishu-project/global-loading.json /opt/midscene-task-platform/.venv/bin/python -m task_server.services.feishu_requirement_sync`，沿用服务身份和环境。
 
 ```json
 {"figma_canvas_frame":{"file_key":"2jTQVOVDORiU3yQlQQBsoJ","canvas_id":"9232:7925","frame_id":"10051:21131","layer_id":"10108:21997","layer_name":"全局加载"}}
@@ -93,7 +93,7 @@ sudo systemctl enable --now midscene-feishu-requirements.timer
 
 生命周期接入使用同一个同步服务。将源配置写成两项数组，分别设置 mode 为 development_design 和 qa_build_smoke；两项共用工作空间、需求类型、服务用户、应用、验收字段、版本字段及 Figma 配置，search_group 可分别选择本空间真正的开发节点和提测节点，也可按工作项范围搜索，再用各自的 current_node_ids 限定实际开发与转测节点。原来的单对象配置沿用既有提测冒烟行为。联调先把两个筛选条件都限定到同一条测试需求。
 
-- 开发节点读取验收条款。界面需求配置 figma_field 与 figma_files，前者是需求上保存 Frame 链接的字段，后者是允许读取的文件 key 列表。字段可提供单个链接或最多八个链接。服务需要 FIGMA_TOKEN 或 FIGMA_ACCESS_TOKEN 的目标文件读权限。工作台使用绑定节点的定版 PNG、来源摘要和测试设计模型生成候选。缺少已配置的 Frame 时留下同步错误；只有文字材料时只能验收有文字依据的内容。需求设计库沿用当前单账号 32 份材料额度。
+- 开发节点先读取飞书需求文档正文。默认使用已映射的验收文档字段；原验收字段是 `description` 时，设置独立的 `prd_field` 或沿用飞书默认的 `wiki` 字段。正文读通后，工作台按飞书设计字段、PRD 内的 Figma 链接、`figma_files` 授权文件的顺序查找关联画板。搜索文件沿用现有 `FIGMA_TOKEN` 或 `FIGMA_ACCESS_TOKEN`。找到可用画板就结合正文生成，未找到可用画板时可在测试指令任务中确认「先按需求文档生成」。确认只适用于当前需求、规划版本及正文。PRD 版同步到 AgileTC 并保留视觉待验证状态，补齐设计稿后任务继续。需求设计库沿用当前单账号 32 份材料额度。
 - 首页需求进度可以展开生成的用例。既有设计、历史已跑批次和原始截图均按当时版本保留。同一份 PRD 和同一组设计图重复送达复用结果。转测后再改设计也会生成新稿，先前包对应的材料失配时暂停开测。模型失败先保留原因；同份材料最多自动补试两次（至少间隔五分钟和三十分钟），历史结果保留。
 - 转测配置 qa_packages，按 android 或 ios 填写**专用 QA 包或 bundle ID**。设备必须已装对应包。可切生产地址且不能证明实际环境的通用包，暂不接这套自动投放。build_source 为 packaging_hook 时由 CI 同时发飞书卡片和机器回执；为 project_field 时由打包服务独占写入 build_field。普通群成员的消息和截图无法作为构建凭证。
 - 对应设计已有人验证过的可执行基线，在既有绑定中将 revision 填为设计材料 source_id。每端的 cases 最多三条，remaining_cases 可选。第一次规划后冻结冒烟、后续用例、设备和各自发布版本；冒烟结束后，在后续同步周期检查首次执行是否全部有明确终态且至少一半通过，满足才继续。每个阶段独立幂等。新增功能仅生成设计、没有已验证脚本时，首页显示待绑定已发布基线。当前自动调度复用 UI Runner，接口和人工项会展示在设计中。
@@ -148,6 +148,8 @@ PROFILE 为管理员在 Runner 本机保存的 JSON，包含 environment（qa �
 
 ### 手机版打包群
 
+智小白 3D 手机版分发规则：Android 直接下载 APK；iOS 在蒲公英手机版分发页输入安装密码后核对版本和 Build。iOS 执行机上的分发密码保存在运行用户的 `~/Library/Application Support/Midscene/package-download/ios-com.kfb.3d`（文件 0600），仅供该应用取包。
+
 `midscene-mobile-builds.timer` 每分钟调用工作台现有应用身份读取两个已配置的群。Android 读取交互卡片的下载按钮，iOS 读取手机版文本通知。接收记录和检查点位于服务账号私有的 `/var/lib/midscene-mobile-builds/notices.sqlite3`。查询日志可用 `journalctl -u midscene-mobile-builds.service`。重复读到同一消息会保留原状态。未知机器人或 HD 包会跳过，已识别通知缺少必需字段会记录到 mobile_build_rejections。安装密码不会写入数据库。
 
 发布时将服务模块置于工作台的 task_server/services 目录，将同名两个 systemd 单元安装到 /etc/systemd/system，执行 `systemctl daemon-reload` 和 `systemctl enable --now midscene-mobile-builds.timer`。应用内切换环境的 2.0.6 构建登记为 awaiting_qa_environment，等待真机环境核验与后续调度接通。
@@ -156,4 +158,73 @@ PROFILE 为管理员在 Runner 本机保存的 JSON，包含 environment（qa �
 
 在工作台「UI 自动化 → 发包验收」选择复验环境，或在「开始测试」为智小白 3D 手机版指定运行环境。选「预发布环境（H5）」时，Android 核对 App 内「网页预发布」，iOS 核对「预发版环境」并保留原 App 测试开关。显式选择 H5 预发布时，即使初始选中，也会先关闭再启动 App 并回读网页环境。其他环境在发生切换时执行相同的重启核对。预检失败时，报告保留阻塞原因，业务用例暂停。
 
-部署 Mac Runner 时，将 `mobile_app_environment.py`、`mobile_environment_anchors.swift` 和 `mobile_environment_settings.png` 放到对应的 `mac-midscene-runner.py` 旁。Android Runner 使用 Pillow 和本机 Vision；在该目录执行 `swiftc -O mobile_environment_anchors.swift -o mobile_environment_anchors`。在设备空闲时按原启动方式重启 Runner，核对心跳的 `mobile_environment_check` 为 1。iOS 还需要 WebDriverAgent 可建立会话。正式、测试和 H5 预发布分别记录复验批次。
+部署 Mac Runner 时，将 `mobile_app_environment.py`、`mobile_environment_guard.py`、`mobile_environment_anchors.swift` 和 `mobile_environment_settings.png` 放到对应的 `mac-midscene-runner.py` 旁。Android Runner 使用 Pillow 和本机 Vision；在该目录执行 `swiftc -O mobile_environment_anchors.swift -o mobile_environment_anchors`。在设备空闲时按原启动方式重启 Runner，核对心跳的 `mobile_environment_check` 为 1。iOS 还需要 WebDriverAgent 可建立会话。正式、测试和 H5 预发布分别记录复验批次。
+
+
+Build 522 的 Android 开发者入口在设置页二维码右侧空白，短间隔连续点击 15 次。iPhone 13 在设置页连点二维码 8 次。H5 预发布使用正式账号服务，重启后须同时核验网页和 App 环境。设备所属 Runner 只从本机私有配置读取开发者授权。配置目录为运行用户的 `~/Library/Application Support/Midscene/environment-access`，Android 文件名为 `android-com.kfb.model`，iOS 为 `ios-com.kfb.3d`。目录权限 0700，文件权限 0600，由运行用户直接保存。授权值仅提交给对应 App 的授权页。Android 退出面板出现未保存提示时，Runner 点「立即生效」，回到业务页或登录入口后才冷启动。认证所需的正式手机号验证仍由 App 的正常授权流程完成。
+
+### 指定手机版发包回归范围
+
+收包任务从两个飞书打包群保存原始消息身份。在验收配置的 `release_regressions` 中登记业务和构建范围。例如 `[{"feature":"拼图","version":"2.0.5","builds":{"android":"522","ios":"234"}}]`。工作台从该账号的测试设计查出唯一适用需求，经飞书工作项核实后冻结两端各自的执行计划。手机号、分发密码及飞书凭据均使用现有服务和设备专用配置。
+
+可为明确的手机版专项配置滚动匹配。用 `latest_notice` 代替 `builds`，其中包含 `platform`、完整的 `branch` 和整数 `min_build`，同时配置实际 App `version`、精确的 `notice_note`、飞书 `story_id`、`planning_version_id` 和允许的 `current_node_ids`。后台检查打包消息、所属需求、计划版本和真实 QA 节点，只选匹配范围内最新的构建。同一构建重复通知复用记录，同一个构建号指向不同包时停止派发。已下发的批次先处理。通用版本说明仍保留为收包记录。
+
+Android「全局加载优化」可在上述专项规则中设置 `loading_probe: true`。工作台先覆盖安装并核对 QA 环境，用「掐丝珐琅」的稳定内容作为冒烟，冒烟通过后由逐页测量 Runner 记录 16 页的时序。旧截图脚本的瞬态断言仍按门禁排除。
+
+Android 下载器在共用短链指向其他构建时，查找蒲公英「其它版本」中完全匹配应用版本与 Build 的唯一记录，再核对官方固定页的应用标识和系统。滚动专项遇到此类安装前阻塞时，允许在原批次补一次尝试，保留首轮失败证据。
+
+Runner 随主脚本部署 `runner_mobile_overlay.py`、`scripts/mobile_android_overlay.py`、`scripts/mobile_ios_overlay.py` 及各端安装依赖。批次从 QA 冒烟开始。本轮安装分别核对 Android 安装包摘要及更新时间、iOS 安装前后的应用容器及版本。相同消息重复投递沿用原批次。若拼图页明确出现“数据加载失败”和“刷新重试”，且安装已核验，工作台可在原批次自动复测一次，保留先前失败的截图，沿用该批次自己的安装回执。
+
+标准服务器发布包和安装脚本共用本目录的 `runtime-files.txt`。部署手机 Runner 时，按包内相对路径同步环境识别素材、安装模块和脚本。Mac 所需的识别程序仍按上文编译。重新打包使用 `bash deploy/package-server.sh`。
+
+「逐页加载测量」由当前 Mac Android/iOS Runner 领取。将 runtime-files.txt 中的 runner_page_loading.py、mobile_loading_android.py、mobile_loading_ios.py、mobile_loading_ocr.swift 和 mobile_loading_flask.png 同 mac-midscene-runner.py 一起放入两个 Runner 目录。确认 Runner 空闲后分别用原来的 start-android.command、start-preview.command 启动。采集端需要 Pillow、macOS Vision / swiftc，Android 另用已有的 ADB、Midscene scrcpy-server 和 ffmpeg，iOS 使用 USB WDA 的截图流。Runner 心跳中 page_loading_probe 为 1 后，可在「需求生成测试设计」中选择对应真机运行 16 个页面。
+
+## 指令生成、评审与指定包回归
+
+工作项的需求描述与配置的 PRD 一同进入材料快照。已配置的 Figma 画板用文件、节点和版本取证。千问输出带材料编号的测试点、步骤和可观察预期。工作台核对缺失条款、画板引用和各端脚本校验结果，同步 AgileTC 后回读导出的 XMind 树。存在覆盖或执行缺口时显示为评审待处理。完整用例保存并核对后，先完成测试用例设计，再核对评审节点已开启、负责人匹配，完成测试用例评审。
+
+可输入「用 Android Build 524 回归多色线盒」。工作台要求当前需求材料的 QA 回执与已归档的手机版构建消息一致，然后走指定设备的覆盖安装、冒烟和回归。显式指定构建的专项执行保留独立结果。发布流程原有冒烟门禁继续按所需平台汇总。
+
+可在指定包指令中写「通过后关闭缺陷 #编号」。在该需求的命令策略中配置 `defect_close`，包含核实过的飞书状态键 `from_state`、`closed_state` 和正整数 `transition_id`。只有原缺陷已与同一 QA 需求、平台、脚本版本和失败断言绑定，并在较新构建上取得原断言通过的报告及附件，才写回复测证据。确认原单处于配置的可关闭状态后执行流转，最后回读原状态。已关闭的原单走读回路径，保留一次证据和一次状态流转。
+
+## 材料预检与恢复
+
+测试指令的预览会分别校验 PRD 链接的读取范围和 Figma 画板关联。将受阻任务保存后，验收定时器从原任务重新检查材料。任务号和指定构建选择一起保留。「我的版本」可打开原任务查看处理进度。
+
+个别飞书需求使用不同设计字段时，在工作台命令策略中为该工作项配置 `figma_field`。画板文件仍沿用项目已有读取范围。个人授权模式的文档范围由 `MIDSCENE_FEISHU_DOCS_USER_DOCUMENTS` 管理。登记后先回读正文。大画板按 Figma 同一文件、节点和版本等比导出，再通过工作台原图校验。
+
+千问的指令识别、用例设计、失败取证分别读取 `ai_skills/prompts/workbench_*.v1.md`。阶段交接及回执要求见 `ai_skills/references/workbench_requirement_workflow.v1.md`。使用服务的模型配置运行 `python3 ai_skills/evals/run_workbench_command_evals.py`，检查真实模型对指定包、否定关单和模糊构建的解释。
+
+### 发包验收自动复测和关单
+
+工作台每分钟的发包验收任务查询飞书原缺陷当前状态。启用某条需求的自动复测时，在现有 `MIDSCENE_REQUIREMENT_COMMAND_POLICY` 中，对应项目和需求下填写 `"defect_retest_source": "app"` 以及原有 `defect_close` 的实际待验证状态、已关闭状态和流转 ID。需要工作台公开地址 `TASK_PUBLIC_BASE_URL` 或 `MIDSCENE_PUBLIC_BASE_URL`，以及已有的项目机器人、发包关联、缺陷规则和可执行设备配置。
+
+平台自己提单后保存原批次和脚本版本。发现飞书原单待验证、同需求同平台的较新 QA 构建已关联且覆盖安装已核验后，工作台从原批次取出失败用例，对同一缺陷和修复构建创建一个复测批次。复测批次重新核验本次覆盖安装，防止两个分发包应用版本号相同导致误关。原断言通过并取得报告附件后，把报告写回原单并读取关单结果。设备或挂载异常、原断言失败和证据缺失会显示在「发包验收」对应构建下。历史缺陷需要能从原验收批次回读提单映射，跨端绑定不唯一的缺陷需要先补齐复测范围。
+
+H5 缺陷需要独立的 QA 发布版本和业务验证凭据。标记为 `"defect_retest_source": "h5"` 的需求，以及标题标注 H5 的缺陷，会显示等待 H5 发布凭据。App 收包和覆盖安装无法证明网页修复版本已经发布。
+
+上线时同步更新 Mac 的 `mac-midscene-runner.py` 和 `runner_mobile_overlay.py`。Runner 心跳上报 `mobile_defect_retest_overlay: 1` 后，才领取本次缺陷复测专用覆盖安装。普通发包验收继续按通知和设备去重。
+
+#### HD 捏捏乐独立 H5 发布
+
+`3d_sculptgl_master` 的 QA 部署成功记录通过现有 HTTPS 入口 `POST /hooks/qa/build` 上报。请求包含独立的 H5 发布 token、`project_key` 和 `h5_release`。H5 回执包含 `environment`、`module`、`revision`、`sequence`、`requirement_id` 和 `issue_ids`。模块用实际 CI 服务名，序号随该环境的部署递增，`revision` 用实际页面构建版本。服务端使用 `MIDSCENE_QA_H5_RELEASE_TOKEN` 验证发布服务身份。
+
+在对应飞书需求的命令策略添加 `h5_retest_module` 和 `h5_retest_environment`。可用 `h5_watch_issues` 显示已有缺陷的等待项。平台提单的规则用 `h5_module` 标注服务，成功提单时保存原失败断言及 HD 批次。实际关单使用项目已有 `defect_close` 状态和流转 ID。复测沿用原 HD 设备与已安装 App。
+
+H5 QA 页面在实际渲染的 WebView 中提供可访问文本 `QA H5 qa 3d_sculptgl_master <revision>`。业务用例结束时仍应停在目标网页。Runner 读取页面并在同次任务回传所见版本。App 装包通知、网页域名和流水线预期版本各自保留在对应的记录里。Mac 更新时需同时安装 `runner_h5_retest.py` 并核对心跳 `h5_webview_revision: 1`。
+
+### 从版本进度首次关联 AgileTC 用例集
+
+在 `MIDSCENE_REQUIREMENT_COMMAND_POLICY` 对应的飞书项目内，新增 `_version_case_sync` 版本配置。版本键使用飞书版本 ID。配置包含 `app_id`、可写的 `case_link_fields`，以及 `agiletc` 的 `product_line_id`、`biz_id`、`username`、`version_label`。已有需求的显式用例集绑定优先。
+
+QA 从「需求进度」点击「生成并同步用例」后，平台校验版本、负责人、材料、覆盖与当前设计节点。若材料可用且设计节点已开始，按飞书需求链接查找 AgileTC 用例集，必要时调用内部 HTTP 创建接口。创建回执不明确时仅继续查找已有结果。平台沿用原有脑图同步、导出回读和飞书用例字段回写流程。按 PRD 生成且待视觉复核的草稿留在工作台。
+
+
+### 发包验收中的指定需求专项
+
+1. 在工作台搜索「发包验收」，展开手机构建，进入「指定需求专项」。核对打包通知中的分支、应用版本和 Build。平台按当前账号、应用和已完成的飞书需求设计核对执行资格。
+2. 选择需求、测试手机和安装方式。当前安装版只校验版本和版本号。同版本有多个包时，使用覆盖安装并检查该轮安装回执。覆盖安装保留应用数据，恢复环境不会降级。
+3. 机器装扮需要已选中 EPONE 或 EP7。每次只验证一种机型。检查当前设备页、两列模型和返回后的机型。不会换绑、切机或下发打印任务。去炫耀要求 QA 账号已有点亮的月挑战勋章，且微信已登录。保存会写入相册。微信与朋友圈停在预览，不向联系人发送，不发表。只有联系人列表时不算图片预览成功。
+4. 提交后，后台冻结本轮脚本，沿用原队列和执行权限，首项通过才下发其余用例。进度可从同一构建的专项记录重新进入。专项单独记录，保留每阶段原报告，不推进飞书、发版验收或通知。恢复会再次核验原环境。没有环境回执或登录条件不满足时检查最后的批次，禁止根据订阅状态或已安装版本推断通过。
+
+部署时需一并更新 `task_server/requirement_intake_http.py`、`task_server/services/` 中的 `mobile_qa_scenarios.py`、`mobile_qa_special.py`、`mobile_build_groups.py`、`mobile_release_replay.py` 和 `ui_batch_dispatch.py`。静态入口须先加载 `js/mobile-qa.js` 再加载 `js/ui-builds.js`。空闲检查要包括身份库同目录下 `mobile-qa-special.sqlite3` 中 `active_device IS NOT NULL` 的行，覆盖两个批次之间的短暂空档。升级后检查服务健康、手机心跳及实际提交到报告、恢复环境的全过程。

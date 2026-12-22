@@ -61,8 +61,9 @@ test('fresh landing and workbench show the checked slot, investigation and exact
   const box = await panel.boundingBox();
   assert.ok(box.x >= 0 && box.x + box.width <= 391);
   assert.deepEqual(calls, [['GET', 'Bearer patrol-browser']]);
-  await page.getByRole('button', {name: '测试工作台', exact: true}).click();
-  await page.getByRole('heading', {name: '从这里开始测试'}).waitFor();
+  await page.getByRole('button', {name: '全部导航', exact: true}).click();
+  await page.getByRole('button', {name: '我的工作台', exact: true}).click();
+  await page.getByRole('heading', {name: '我的工作台'}).waitFor();
   await panel.getByText('家用业务每日回归', {exact: true}).waitFor();
   assert.equal(await panel.count(), 1);
 });
@@ -88,7 +89,7 @@ test('refresh replaces rows, provides an empty state, and clears data after perm
 
 test('UI-only workbench makes no patrol request', async t => {
   const {page, panel, calls} = await openHome(t, {permissions: ['ui.view'], saved: 'ai_practice'});
-  await page.getByRole('heading', {name: '从这里开始测试'}).waitFor();
+  await page.getByRole('heading', {name: '我的工作台'}).waitFor();
   assert.equal(await panel.isVisible(), false);
   assert.equal(calls.length, 0);
 });
@@ -105,7 +106,7 @@ test('a finished execution with an older patrol receipt links each run separatel
 });
 
 test('legacy Agent landing exposes the same patrol and clears the panel when leaving home', async t => {
-  const {page, panel, calls} = await openHome(t, {simpleEnabled: false,
+  const {page, panel, calls} = await openHome(t, {simpleEnabled: false, saved: 'dashboard',
     permissions: ['ui.view', 'ui.execute', 'platform.configure', 'api.view']});
   await panel.getByText('家用业务每日回归', {exact: true}).waitFor();
   assert.equal(await page.locator('[data-workflow="dashboard"]').evaluate(node => node.classList.contains('active')), true);

@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import base64
+from collections import Counter
 import copy
 import concurrent.futures
 import hashlib
@@ -2086,24 +2087,35 @@ def normalize_source_requirement_contract(value):
         return {}
     flows = []
     seen = set()
+    used_ids = set()
+    next_id = 1
     for index, raw in enumerate(value.get("businessFlows") or value.get("business_flows") or []):
         if not isinstance(raw, dict):
             continue
-        branch = str(raw.get("branch") or raw.get("name") or "").strip()
-        checks = normalize_text_list(raw.get("checks"))[:8]
-        branch_key = re.sub(r"\s+", "", branch).lower()
-        if not branch_key or not checks or branch_key in seen:
+        branch = str(raw.get("branch") or raw.get("name") or "").strip()[:80]
+        steps = normalize_text_list(raw.get("steps"))
+        conditions = normalize_text_list(raw.get("preconditions") or raw.get("precondition") or raw.get("condition"))
+        expected = normalize_text_list(raw.get("expected") or raw.get("expected_result"))
+        checks = list(dict.fromkeys(normalize_text_list(raw.get("checks")) + expected))
+        # A branch name may describe several different initial states or outcomes.
+        key = (re.sub(r"\s+", "", branch).lower(), tuple(conditions), tuple(steps), tuple(checks), tuple(expected))
+        if not branch or not checks or key in seen:
             continue
-        seen.add(branch_key)
+        seen.add(key)
+        flow_id = str(raw.get("id") or f"FLOW-{index + 1:03d}").strip()[:40]
+        while not flow_id or flow_id in used_ids:
+            flow_id = f"FLOW-{next_id:03d}"
+            next_id += 1
+        used_ids.add(flow_id)
         flows.append({
-            "id": str(raw.get("id") or f"FLOW-{index + 1:03d}").strip()[:40],
+            "id": flow_id,
             "name": str(raw.get("name") or branch).strip()[:120],
-            "branch": branch[:80],
-            "steps": normalize_text_list(raw.get("steps"))[:10],
+            "branch": branch,
+            "steps": steps,
             "checks": checks,
+            **({"preconditions": conditions} if conditions else {}),
+            **({"expected": expected} if expected else {}),
         })
-        if len(flows) >= 8:
-            break
     if not flows:
         return {}
     return {
@@ -2119,9 +2131,7 @@ def source_requirement_contract_points(value):
     contract = normalize_source_requirement_contract(value)
     points = []
     for index, flow in enumerate(contract.get("businessFlows") or [], start=1):
-        checks = "；".join(normalize_text_list(flow.get("checks"))[:8])
-        if not checks:
-            continue
+        checks = "；".join([*flow.get("preconditions", ()), *flow["checks"]])
         points.append(f"REQ-{index:03d} {flow.get('branch') or flow.get('name')}：{checks}")
     return points
 
@@ -2153,7 +2163,7 @@ def source_requirement_acceptance_checks(value):
     checks = []
     for requirement_index, flow in enumerate(contract.get("businessFlows") or [], start=1):
         requirement_id = f"REQ-{requirement_index:03d}"
-        for check_index, text in enumerate(normalize_text_list(flow.get("checks"))[:8], start=1):
+        for check_index, text in enumerate(flow["checks"], start=1):
             checks.append({
                 "id": f"{requirement_id}-CHECK-{check_index:02d}",
                 "requirementId": requirement_id,
@@ -2161,6 +2171,8 @@ def source_requirement_acceptance_checks(value):
                 "branch": str(flow.get("branch") or flow.get("name") or "").strip(),
                 "kind": classify_requirement_acceptance_check(text),
                 "text": text,
+                **({"preconditions": flow["preconditions"]} if flow.get("preconditions") else {}),
+                **({"explicitExpected": True} if text in flow.get("expected", ()) else {}),
             })
     return checks
 
@@ -2655,9 +2667,41 @@ def _case_has_concrete_branch_execution_evidence(case, branch, sibling_branches)
     return bool(_case_concrete_branch_segments(case, branch, sibling_branches))
 
 
+def _source_phrase_present(phrase, items, alternatives):
+    """A longer alternative such as 未达标 must not count as evidence for 达标."""
+    text = re.sub(r"\s+", "", phrase)
+    evidence = "\n".join(re.sub(r"\s+", "", item) for item in items)
+    for other in alternatives:
+        other = re.sub(r"\s+", "", other)
+        if text != other and text in other:
+            evidence = evidence.replace(other, "")
+    return bool(text and text in evidence)
+
+
 def _case_covers_acceptance_in_portfolio(case, check, acceptance_checks):
     if not case_covers_requirement_acceptance(case, check):
         return False
+    # Preserve the ordinary semantic match unless two variants could share it.
+    conditions = normalize_text_list(check.get("preconditions"))
+    if conditions or check.get("explicitExpected") or check.get("kind") == "visibility":
+        siblings = [other for other in acceptance_checks or [] if isinstance(other, dict)
+                    and other.get("branch") == check.get("branch")
+                    and other.get("requirementId") != check.get("requirementId")]
+        variants = [normalize_text_list(item.get("preconditions")) for item in siblings]
+        distinct = [term for term in conditions if any(term not in variant for variant in variants)]
+        if distinct:
+            context = normalize_text_list(case.get("preconditions") or case.get("precondition"))
+            context.extend(_case_execution_flow_items(case))
+            alternatives = {term for variant in variants for term in variant}
+            if not all(_source_phrase_present(term, context, alternatives) for term in distinct):
+                return False
+        if check.get("explicitExpected") or check.get("kind") == "visibility":
+            results = {item["text"] for item in siblings if item.get("text") and item["text"] != check["text"]
+                       and item.get("kind") == check.get("kind")
+                       and bool(item.get("explicitExpected")) == bool(check.get("explicitExpected"))
+                       and _acceptance_target_terms(item["text"]) == _acceptance_target_terms(check["text"])}
+            if results and not _source_phrase_present(check["text"], _case_acceptance_evidence_items(case), results):
+                return False
     mapped_requirement_ids = set(_acceptance_requirement_ids([
         (case or {}).get("coverage"),
         (case or {}).get("requirement_point"),
@@ -2918,7 +2962,7 @@ def build_skill_coverage_matrix(analysis, scenarios, cases, manual_cases):
     """构建技能覆盖矩阵。"""
     analysis = analysis if isinstance(analysis, dict) else {}
     existing = analysis.get("coverage_matrix") or analysis.get("coverageMatrix") or []
-    if isinstance(existing, list) and existing:
+    if isinstance(existing, list) and existing and not analysis.get("requirement_acceptance_checks"):
         return existing
     points = normalize_text_list(analysis.get("requirement_points"))
     rows = []
@@ -3078,7 +3122,6 @@ def _baidu_netdisk_point_is_display_only(point):
 
 def _fallback_scenarios_from_analysis(title, module, analysis, targets=None, error=""):
     """AI 场景设计超时/空结果时的本地场景兜底。"""
-    targets = targets or {}
     explicit_points = _baidu_netdisk_requirement_points(analysis)
     if not explicit_points:
         points = normalize_text_list((analysis or {}).get("requirement_points"))
@@ -3089,13 +3132,9 @@ def _fallback_scenarios_from_analysis(title, module, analysis, targets=None, err
             ])
         explicit_points = [(_fallback_feature_from_point(point), point) for point in points if str(point or "").strip()]
 
-    max_scenarios = max(1, min(
-        safe_int(targets.get("target_scenarios"), len(explicit_points) or 1),
-        safe_int(targets.get("max_scenarios"), len(explicit_points) or 1),
-        len(explicit_points) or 1,
-    ))
+    # Targets size the Runner pool only. A timeout must not erase source obligations.
     scenarios = []
-    for index, (feature, point) in enumerate(explicit_points[:max_scenarios], start=1):
+    for index, (feature, point) in enumerate(explicit_points, start=1):
         if _baidu_netdisk_point_is_display_only(point):
             scenario_name = f"{feature}百度网盘入口可见性及同级并列校验"
             business_path = f"进入{feature} -> 查看目标入口 -> 校验入口位置和同级并列关系"
@@ -3428,7 +3467,7 @@ def _compact_analysis_for_automation_filter(analysis, requirement_limit=None):
         "data_assumptions": 8,
         "visible_outcomes": 12,
         "risks": 10,
-        "requirement_points": max(16, safe_int(requirement_limit, 16)),
+        "requirement_points": None if analysis.get("requirement_acceptance_checks") else max(16, safe_int(requirement_limit, 16)),
         "missing_inputs": 10,
         "blockers": 8,
         "assumptions": 10,
@@ -3596,7 +3635,7 @@ def _scenario_classification_text(item):
     return re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", json.dumps(values, ensure_ascii=False).lower())
 
 
-def _mindmap_scenario_is_classified(scenario, classified_rows):
+def _mindmap_scenario_is_classified(scenario, classified_rows, *, shared_point=False):
     scenario = scenario if isinstance(scenario, dict) else {}
     classified_texts = [_scenario_classification_text(item) for item in classified_rows or []]
     risk_key = re.sub(r"[^0-9a-z\u4e00-\u9fff]+", "", str(scenario.get("risk") or "").lower())
@@ -3609,7 +3648,7 @@ def _mindmap_scenario_is_classified(scenario, classified_rows):
         str(scenario_requirement_point(scenario) or "").lower(),
     )
     return any(
-        (scenario_key and scenario_key in text) or (point_key and point_key in text)
+        (scenario_key and scenario_key in text) or (not shared_point and point_key and point_key in text)
         for text in classified_texts
     )
 
@@ -3666,18 +3705,21 @@ def _preserve_unclassified_mindmap_scenarios(scenarios, cases, manual_cases, *, 
         "preserved_count": 0,
         "final_case_count": len(automation_rows) + len(manual_rows),
     }
-    if normalized_mode not in {"mindmap", "compact_mindmap"}:
+    if normalized_mode not in {"full", "mindmap", "compact_mindmap"}:
         return manual_rows, audit
     classified_rows = automation_rows + manual_rows
     used_ids = {
         str(item.get("case_id") or item.get("caseId") or item.get("id") or "").strip()
         for item in classified_rows
     }
+    # A shared source label alone cannot prove all its different outcomes.
+    point_counts = Counter(scenario_requirement_point(s) for s in scenarios or [] if isinstance(s, dict))
     missing = []
     for scenario in scenarios or []:
         if not isinstance(scenario, dict):
             continue
-        if _mindmap_scenario_is_classified(scenario, classified_rows):
+        shared = point_counts[scenario_requirement_point(scenario)] > 1
+        if _mindmap_scenario_is_classified(scenario, classified_rows, shared_point=shared):
             audit["classified_count_before"] += 1
             continue
         missing.append(scenario)
@@ -5035,17 +5077,11 @@ def executable_yaml_portfolio_audit(payload, targets=None):
         item for item in (analysis.get("requirement_acceptance_checks") or [])
         if isinstance(item, dict) and str(item.get("text") or "").strip()
     ]
-    covered_acceptance_checks = [
-        check for check in acceptance_checks
-        if any(
-            _case_covers_acceptance_in_portfolio(case, check, acceptance_checks)
-            for case in executable_cases
-        )
-    ]
-    missing_acceptance_checks = [
-        check for check in acceptance_checks
-        if check not in covered_acceptance_checks
-    ]
+    covered_acceptance_checks, missing_acceptance_checks = [], []
+    for check in acceptance_checks:
+        covered = any(_case_covers_acceptance_in_portfolio(case, check, acceptance_checks)
+                      for case in executable_cases)
+        (covered_acceptance_checks if covered else missing_acceptance_checks).append(check)
     missing_acceptance_descriptors = [
         requirement_acceptance_descriptor(check) for check in missing_acceptance_checks
     ]
@@ -5078,11 +5114,11 @@ def executable_yaml_portfolio_audit(payload, targets=None):
     return {
         "ok": not reasons,
         "requirementPointCount": len(requirement_points),
-        "requirementPoints": requirement_points[:12],
-        "missingRequirementPoints": missing_points[:12],
+        "requirementPoints": requirement_points,
+        "missingRequirementPoints": missing_points,
         "acceptanceCheckCount": len(acceptance_checks),
         "coveredAcceptanceCheckCount": len(covered_acceptance_checks),
-        "coveredAcceptanceCheckIds": [str(item.get("id") or "") for item in covered_acceptance_checks[:40]],
+        "coveredAcceptanceCheckIds": [str(item.get("id") or "") for item in covered_acceptance_checks],
         "missingAcceptanceCheckCount": len(missing_acceptance_checks),
         "missingAcceptanceChecks": [
             {
@@ -5093,7 +5129,7 @@ def executable_yaml_portfolio_audit(payload, targets=None):
                 "text": item.get("text") or "",
                 "descriptor": requirement_acceptance_descriptor(item),
             }
-            for item in missing_acceptance_checks[:24]
+            for item in missing_acceptance_checks
         ],
         "targetExecutableCount": target_min,
         "targetMet": target_shortfall == 0,
@@ -10786,7 +10822,7 @@ def call_coverage_auditor_skill(
     result.setdefault("questions", [])
     result["coverage_auditor_skill"] = "coverage_auditor.v1"
     result["model_trace"] = _model_config_trace(model_config, model_runtime_trace)
-    result["ok"] = bool(result.get("ok")) or not (
+    result["ok"] = result.get("ok", True) is True and not (
         result.get("missing_requirement_points")
         or result.get("missing_case_points")
         or result.get("missing_scenario_points")
@@ -10835,22 +10871,30 @@ def build_case_coverage_repair_prompt(title, module, payload, audit):
 
 
 def enforce_min_case_count_audit(audit, targets):
-    """Mark coverage audit as not-ok when generated cases are below target."""
+    """Keep the Runner target as a volume signal, never as a missing business scenario."""
     if not isinstance(audit, dict):
-        audit = {}
+        return {"ok": False}
     target_min = safe_int((targets or {}).get("min_automation_cases"), 0)
     case_count = safe_int(audit.get("case_count"), 0)
-    if target_min and case_count < target_min:
-        audit["ok"] = False
-        audit["case_count_below_min"] = True
-        audit["min_automation_cases"] = target_min
-        audit["actual_case_count"] = case_count
-        missing = normalize_text_list(audit.get("missing_case_points") or audit.get("missing_requirement_points"))
-        gap = f"自动化用例数量不足：当前 {case_count} 条，至少需要 {target_min} 条；请补齐正常、异常、边界、空态和状态变化场景"
-        if gap not in missing:
-            missing.append(gap)
-        audit["missing_case_points"] = missing
+    if "case_count" in audit and target_min > case_count:
+        audit.update(case_count_below_min=True, min_automation_cases=target_min, actual_case_count=case_count)
     return audit
+
+
+def _audit_source_checks(payload, audit):
+    """Design coverage includes manual cases. Runner eligibility is audited separately."""
+    checks = payload["analysis"].get("requirement_acceptance_checks") or []
+    if not checks:
+        return
+    cases = [c for c in payload["cases"] + payload["manual_cases"] if isinstance(c, dict)]
+    gaps = [
+        requirement_acceptance_descriptor(check) for check in checks
+        if isinstance(check, dict) and check.get("text")
+        and not any(_case_covers_acceptance_in_portfolio(case, check, checks) for case in cases)
+    ]
+    if gaps:
+        audit["missing_case_points"] = list(dict.fromkeys(normalize_text_list(audit.get("missing_case_points")) + gaps))
+        audit["ok"] = False
 
 
 def improve_case_coverage(
@@ -10884,13 +10928,13 @@ def improve_case_coverage(
         current, local_audit = audit_case_coverage(current)
         current_targets = planned_targets or generation_volume_targets(current.get("analysis") or {})
         local_audit = enforce_min_case_count_audit(local_audit, current_targets)
-        enough_cases = safe_int(local_audit.get("case_count"), 0) >= safe_int(current_targets.get("min_automation_cases"), 0)
-        if local_audit.get("ok") and enough_cases and not AI_COVERAGE_MODEL_WHEN_LOCAL_OK:
+        _audit_source_checks(current, local_audit)
+        if local_audit.get("ok") and not AI_COVERAGE_MODEL_WHEN_LOCAL_OK:
             review = current.setdefault("review", {})
             local_audit["coverage_auditor_skill"] = "skipped_local_audit_ok"
             local_audit["generation_targets"] = current_targets
             review["coverage_audit"] = local_audit
-            review["coverage_auditor_skipped"] = "本地覆盖审查已通过且用例数达到下限，跳过额外模型审查以降低超时风险"
+            review["coverage_auditor_skipped"] = "本地覆盖审查已通过，跳过额外模型审查以降低超时风险"
             return current, local_audit
         if budget_left() <= 0:
             review = current.setdefault("review", {})
@@ -10910,6 +10954,7 @@ def improve_case_coverage(
                 targets=current_targets,
             )
             audit = enforce_min_case_count_audit(audit, current_targets)
+            _audit_source_checks(current, audit)
             review = current.setdefault("review", {})
             review["coverage_audit"] = audit
         except Exception as exc:
@@ -10959,7 +11004,15 @@ def improve_case_coverage(
                 "fallbackUsed": False,
                 "source": "dashscope_direct",
             })
+        original = current["analysis"]
         current = normalize_case_json_from_model(content)
+        if original.get("requirement_acceptance_checks"):
+            # A repair can change cases and scenarios, never the source of the checks.
+            current.setdefault("analysis", {}).update({
+                key: original[key] for key in ("requirement_points", "requirement_acceptance_checks",
+                                               "requirement_contract", "ai_suggested_requirement_points")
+                if key in original
+            })
         current.setdefault("review", {})["coverage_repair_model_trace"] = _model_config_trace(
             model_config,
             repair_model_trace,
@@ -10970,6 +11023,7 @@ def improve_case_coverage(
     current, audit = audit_case_coverage(current)
     current_targets = planned_targets or generation_volume_targets(current.get("analysis") or {})
     audit = enforce_min_case_count_audit(audit, current_targets)
+    _audit_source_checks(current, audit)
     current.setdefault("review", {})["coverage_audit"] = audit
     return current, audit
 

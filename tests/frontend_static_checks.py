@@ -209,7 +209,7 @@ def check_original_platform_management_experience():
     for marker in ("filterReportsForCenter", "搜索任务、应用或报告", "report-center-pager"):
         require(marker in reports_js, f"Report management control is missing: {marker}")
 
-    require("loadFullAgentModelCatalog" in workbench_js and "加载更多模型" in workbench_js, "Large model catalog must be opt-in instead of blocking workbench entry")
+    require("<strong>千问</strong>" in workbench_js and "加载更多模型" not in workbench_js, "Agent must show a single Qwen model")
     require(
         '<details class="agent-source-materials">' in workbench_js,
         "Optional Agent source materials must stay collapsed until the user needs them",
@@ -220,15 +220,9 @@ def check_original_platform_management_experience():
     )
     preview_plan = workbench_js[workbench_js.index("async function previewAgentPlan"):workbench_js.index("function showAgentPlanPreview")]
     require("请先输入测试目标" in preview_plan, "Agent plan preview must reject an empty goal before requesting AI planning")
-    load_agent_model_options = workbench_js[workbench_js.index("async function loadAgentModelOptions"):workbench_js.index("function dashboardStats")]
     require(
-        "aiGatewayGet('/ai/providers')" not in load_agent_model_options,
-        "Agent workbench model selector must not fetch the full AI Gateway provider catalog on normal render",
-    )
-    load_full_agent_catalog = workbench_js[workbench_js.index("async function loadFullAgentModelCatalog"):workbench_js.index("async function loadAgentModelOptions")]
-    require(
-        "aiGatewayGet('/ai/providers')" in load_full_agent_catalog and "apiRequest('/models')" in load_full_agent_catalog,
-        "Full Agent model catalog must be loaded only from the explicit opt-in action",
+        all(marker not in workbench_js for marker in ("/ai/providers", "/ai/model-router", "apiRequest('/models')")),
+        "Agent must not fetch a model catalog or routing configuration",
     )
     require(
         "async function loadAllYamlStats" in status_js and "apiRequest('/yaml-stats')" in status_js,
@@ -283,7 +277,7 @@ def main():
     require("assets/brand/kongfudou-icon.png" in html and "brand-mark-img" in html, "Kongfudou brand image must be used instead of a text placeholder")
     require("Qwen · Midscene · Sonic" in html, "Header subtitle must show core platform integrations")
     require("用例资产" in html, "Sidebar must include 用例资产 entry")
-    require(html.count('class="nav-group"') == 4 and 'class="nav-group workbench-investigation"' in html, "Sidebar must include five nav groups (Agent/用例/执行/报告/配置)")
+    require('class="nav-group workbench-investigation workbench-compat-nav"' in html and '平台配置' in html, "Sidebar must preserve old routes and expose platform configuration")
     require('workbench-investigation' in html and 'data-nav-group="cases"' in html and 'data-nav-group="run"' in html and 'data-nav-group="report"' in html and 'data-nav-group="settings"' in html, "Sidebar nav groups must include agent/cases/run/report/settings")
     require('data-nav-group="api-testing"' not in html, "API testing navigation must be removed")
     require('js/api.js' not in html, "API frontend client script must not be loaded")
@@ -298,10 +292,10 @@ def main():
     require(not (ROOT / 'js' / 'api-test-lab.js').exists(), "js/api-test-lab.js must be removed")
     require("const API_BASE = '/api'" in utils_js and "async function apiRequest" in utils_js and "const WORKFLOW_SECTIONS" in utils_js, "Shared frontend client and workflow registry must remain available outside the removed API module")
     require("api_dashboard:" not in utils_js and "api_assets:" not in utils_js, "Shared workflow registry must not retain API workflow definitions")
-    require("Agent 工作台" in html, "Dashboard must serve as the Agent workbench entry")
+    require("Agent 调试" in html and "workbench-compat-nav" in html, "Agent execution must belong to the shared workbench")
     require('data-workflow="repair"' not in html, "Sidebar must not duplicate failure handling across execution and report groups")
-    require('data-workflow="failure_analysis"' in html and "失败处理" in html, "Sidebar must expose one clear failure handling entry")
-    require(html.index('class="nav-group workbench-investigation"') < html.index('<details data-ui-advanced'), "Failure investigation must be directly visible in the sidebar")
+    require('data-workflow="failure_analysis"' in html and "失败处理" in html, "The failure handling route must remain available")
+    require('class="nav-group workbench-investigation workbench-compat-nav"' in html and "attachWorkbenchActions" in (JS_DIR / "ui-simple-entry.js").read_text(encoding="utf-8"), "Failure investigation must have a shared workbench entry")
     for collapsed_group in ("cases", "run", "report", "settings"):
         require(
             f'data-nav-group="{collapsed_group}" open' not in html,
@@ -324,10 +318,7 @@ def main():
     require("测试当前策略" in html and "/ai/providers/test" in html, "Config page must expose AI model service test action")
     require("showModelServiceTestResult" in html and "alert(JSON.stringify(data" not in html, "Model service test must use a dedicated result dialog instead of a raw alert or YAML repair dialog")
     require("模型配置" in html and "/ai/providers" in html and "/ai/model-router" in html, "Config page must expose multi-provider model routing")
-    require("loadAgentModelOptions" in html and "AI 网关模型" in html, "Agent model selector must load AI Gateway providers with localized copy")
-    require("modelProviderId" in html and "aiProviderId" in html and "selectedAgentModelInfo" in html, "Agent payload must keep provider id separate from raw model name")
-    require("catalogSource" in html and "实时目录" in html and "model.group === 'AI Gateway'" in html, "Agent model selector must label live catalog entries and suppress stale Task API Gateway duplicates")
-    require("自动（按模型策略" in html, "Agent model selector must make the router-backed auto model visible")
+    require("modelProviderId: 'qwen_plus'" in html, "Agent payload must pin the Qwen provider with its configured default model")
     for label in ("生成测试用例模型", "生成 YAML 模型", "失败分析模型", "YAML 修复模型", "Agent 判断模型", "飞书缺陷草稿模型"):
         require(label in html, f"Model config label missing: {label}")
     require("测试当前策略" in html and "保存模型策略" in html, "Model config actions are missing")
@@ -397,7 +388,7 @@ def main():
     require("const recentDoneLimit = activeWorkflow === 'execute' ? 6 : 18" in html, "Execution Runner panel must limit completed history while retaining active jobs")
     require("'repair',\n    'reports'" not in html and "'repair', 'reports'" not in html, "Report and asset-style pages should not keep a stale Agent side panel")
     require("你想让 Agent 测什么" in html and "启动全自动 Agent" in html, "Dashboard hero must present the simplified Agent workbench")
-    require("showModelConfigCenter" in html and "查看模型策略" in html, "Dashboard must link to model config")
+    require("查看模型策略" not in html, "The Agent dashboard must not route users to the model catalog")
     require("dashboard-accordion" in html, "Secondary dashboard cards must be collapsible")
     require("dashboard-primary-panel" in html and "dashboard-stack" in html, "Dashboard must separate primary next action from secondary details")
     require("async function copyText(text)" in html, "copyText function is missing")
@@ -511,9 +502,10 @@ def main():
     ]
     for pattern in forbidden_write_patterns:
         require(pattern not in html, f"Write API must use apiRequest, found direct fetch pattern: {pattern}")
-    require("path-rail" in html and "失败分析：Qwen Plus" in html, "Dashboard must show model strategy as visual nodes")
+    require("<strong>千问</strong>" in html and "失败分析：Qwen Plus" not in html, "Dashboard must show a single model label")
     require("generation-flow" in html and "读资料" in html and "生成 YAML" in html, "Generation records must show a visual generation flow")
-    require("nav-group" in html and "接口测试" not in html and "配置" in html, "Sidebar navigation must remove the legacy API group while retaining task-oriented groups")
+    shell = HTML.read_text(encoding="utf-8")
+    require("nav-group" in shell and "接口测试" not in shell and "配置" in shell, "Sidebar navigation must remove the legacy API group while retaining task-oriented groups")
     api_test_link = re.search(r'<a\b[^>]*\bclass="[^"]*\bapi-test-link\b[^"]*"[^>]*\bhref="/api-test/"[^>]*>.*?</a>', html, re.DOTALL)
     require(api_test_link is not None, "Sidebar must include a same-tab API testing link")
     require("target=" not in api_test_link.group(0), "API testing navigation must keep the same browser tab")
@@ -629,9 +621,8 @@ def main():
         "Agent detail timeout must keep and explain the already-rendered summary",
     )
     require(
-        "filterAgentTaskModelCatalog" in html
-        and 'id="agent-model-search"' in html,
-        "The explicitly loaded full model catalog must be searchable",
+        'id="agent-model-search"' not in html,
+        "Agent must not offer model search with one configured model",
     )
     require(
         "filterTaskAppModules" in html

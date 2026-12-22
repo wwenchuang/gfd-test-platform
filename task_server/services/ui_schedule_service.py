@@ -127,9 +127,34 @@ def _require_enabled():
 
 
 def list_schedules():
-    require_ui_actor(permission='ui.view', app_id=APP)
+    from .ui_schedule_results import latest_run, recent_runs
+
+    profile = require_ui_actor(permission='ui.view', app_id=APP)
     _require_enabled()
-    return [_public(_read(platform)) for platform in MANIFESTS]
+    schedules = []
+    for platform in MANIFESTS:
+        schedule = _public(_read(platform))
+        if (run := latest_run(platform, profile, APP)) is not None:
+            schedule['last_run'] = run
+        if history := recent_runs(platform, profile):
+            if run and history[0]['date'] == run.get('date'):
+                history[0]['state'] = run['state']
+            schedule['recent_runs'] = history
+        schedules.append(schedule)
+    return schedules
+
+
+def schedule_run(platform, day):
+    from .ui_schedule_results import DAY, run_for_date
+
+    profile = require_ui_actor(permission='ui.view', app_id=APP)
+    _require_enabled()
+    if platform not in MANIFESTS or not isinstance(day, str) or not DAY.fullmatch(day):
+        raise ScheduleError('invalid_schedule_date', '请选择有效的调度日期。')
+    run = run_for_date(platform, day, profile, APP)
+    if run is None:
+        raise ScheduleError('schedule_run_unavailable', '无法查看该日期的调度结果。', 404)
+    return run
 
 
 def _available_cases(platform, target):
@@ -268,7 +293,7 @@ def _check_manual_selection(doc):
         raise ScheduleError('case_unavailable', '没有可执行的已保存用例。', 409)
     if schedule_device_busy(target['device_id']):
         raise ScheduleError('device_busy', '已保存的设备有正在执行或排队的任务。', 409)
-    check = preflight_ui_batch(None, {'app_id': APP, 'targets': [target], 'cases': cases,
+    check = preflight_ui_batch(None, {'app_id': APP, 'targets': [target], 'cases': cases, 'runtime_environment': 'production',
                                      'release_report': {'enabled': True}, 'notifications': {'enabled': False}})
     if not check['ready']:
         message = next((r.get('message') for r in check['blockers'] if r.get('message')), '请检查设备和用例版本。')

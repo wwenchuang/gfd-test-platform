@@ -16,6 +16,24 @@ function officialPage(value) {
   return u.href;
 }
 
+async function buildDetail(page, version, build) {
+  const label = page.getByText('Build', { exact: true });
+  const current = page.locator('.version-info').filter({ has: label }).locator('.gray-text');
+  if (await current.count() === 1 && (await current.innerText()).trim() !== build) {
+    const row = page.locator('tr.history_row').filter({
+      has: page.getByText(`${version} (build ${build})`, { exact: true }),
+    });
+    const count = await row.count();
+    if (count > 1) throw new Error('分发页的历史 Build 与所选构建无法唯一对应');
+    if (count === 1) {
+      const key = await row.getAttribute('appkey');
+      if (/^[a-f0-9]{32}$/.test(key || '')) return '/app/build/' + key;
+      throw new Error('分发页的历史 Build 链接无效');
+    }
+  }
+  return page.locator('#down_load').getAttribute('href');
+}
+
 async function main() {
   const { values: args } = parseArgs({ options: {
     url: { type: 'string' }, package: { type: 'string' }, version: { type: 'string' },
@@ -32,7 +50,7 @@ async function main() {
     const page = await browser.newPage({ locale: 'zh-CN', acceptDownloads: true });
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 60000 });
     officialPage(page.url());
-    const detail = await page.locator('#down_load').getAttribute('href');
+    const detail = await buildDetail(page, args.version, args.build);
     if (detail && /^\/app\/build\/[a-f0-9]{32}$/.test(detail)) {
       await page.goto(officialPage(new URL(detail, page.url()).href), { waitUntil: 'domcontentloaded' });
       officialPage(page.url());
@@ -71,9 +89,10 @@ async function main() {
   }
 }
 
-main().catch(e => {
+if (require.main === module) main().catch(e => {
   const reason = /^(需要|分发页|下载结果)/.test(e.message) ? e.message
     : '网页下载未完成，请检查分发页、安装按钮和浏览器下载状态（' + e.name + '）';
   console.error(reason);
   process.exitCode = 1;
 });
+module.exports = { buildDetail };

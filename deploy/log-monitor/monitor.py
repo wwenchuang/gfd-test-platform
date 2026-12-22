@@ -16,7 +16,26 @@ from urllib.error import HTTPError
 
 UNITS = ("midscene-task.service", "midscene-api-worker.service",
          "midscene-api-thinking-worker.service", "midscene-api-scheduler.service")
+MOBILE_UNIT = "midscene-mobile-acceptance.service"
+MOBILE_CONFIG = Path("/etc/midscene-feishu-project/mobile-acceptance.json")
+VISUAL_UNIT = "midscene-visual-regression.service"
+VISUAL_TIMER = Path("/etc/systemd/system/midscene-visual-regression.timer")
+WEB_UNIT = "midscene-web-acceptance.service"
+WEB_CONFIG = Path("/etc/midscene/web-acceptance.json")
+ALLOWED_UNITS = (*UNITS, MOBILE_UNIT, VISUAL_UNIT, WEB_UNIT)
+# The visual timer runs ten minutes after the previous scan plus up to 45s of jitter.
 WINDOW = 300
+VISUAL_SILENCE = 4 * WINDOW
+WORKER_HINTS = {
+    "missing": "缺少近期巡检回执或执行器心跳，请核对服务运行情况",
+    "unknown": "未读到网页任务队列，无法判断积压情况，请核对执行库路径和读取权限",
+    "backlog": "网页任务积压或执行超时，请核对等待超过 30 分钟的任务和已过期的执行记录",
+    "partial": "部分视觉检查未完成，请核对截图、权限和基线巡检记录",
+}
+# Only exception handlers in mobile_notice_acceptance and mobile_release_replay.
+# Normal business states such as awaiting_installation or smoke_blocked are not errors.
+MOBILE_ERROR = re.compile(r"^(?:SMOKE_NODE \S+ writeback_blocked|(?:android|ios) acceptance_blocked|"
+                          r"DEFECT_RETEST reconciliation_blocked|RELEASE rule_blocked)(?:\s|$)", re.I)
 LIMIT = 500
 ACTIONS = {
     "http_5xx": "按时间窗检查工作台 HTTP 5xx 请求及其上游服务",
@@ -43,6 +62,73 @@ class JournalUnavailable(Exception):
     pass
 
 
+def _enabled(marker, service):
+    """Check each deployment marker, then the timer for oneshots or the long-running service."""
+    try:
+        if not marker.is_file():
+            return False
+        status = subprocess.run(["systemctl", "is-active", "--quiet", service],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # Keep the last sample on an uncertain probe, letting normal freshness checks surface it.
+    return status.returncode == 0 if status.returncode in (0, 3, 4) else None
+
+
+def _optional_sources():
+    return {MOBILE_UNIT: _enabled(MOBILE_CONFIG, "midscene-mobile-acceptance.timer"),
+            VISUAL_UNIT: _enabled(VISUAL_TIMER, "midscene-visual-regression.timer"),
+            WEB_UNIT: _enabled(WEB_CONFIG, WEB_UNIT)}
+
+
+def _visual_receipt(message):
+    # Only the bounded JSON summary emitted by visual_regression_worker.run_once.
+    if not message.startswith("{") or len(message) > 256:
+        return None
+    try:
+        item = json.loads(message)
+    except ValueError:
+        return None
+    if (not isinstance(item, dict) or set(item) != {"status", "scanned", "reviewed", "errors"}
+            or item["status"] not in ("ok", "deferred", "partial")
+            or any(type(item[k]) is not int or item[k] < 0 for k in ("scanned", "reviewed", "errors"))
+            or item["scanned"] > 10 or item["reviewed"] > 4 * item["scanned"]
+            or item["errors"] > item["scanned"] + item["reviewed"]
+            or (item["status"] == "partial" and not item["errors"])):
+        return None
+    # A worker can defer the next baseline after errors on an earlier one.
+    if item["errors"]:
+        item["status"] = "partial"
+    return item
+
+
+def _web_queue():
+    """Read only the live aggregate. No claim, timeout reconciliation or database creation."""
+    try:
+        from task_server import identity
+        from task_server.services.web_acceptance import LEASE_MS
+        path = identity.default_db_path().with_name("web-acceptance.sqlite3")
+        if path.is_symlink() or not path.is_file():
+            return {"status": "unknown"}
+        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+            now = int(time.time() * 1000)
+            stamp, queued, overdue, expired, invalid = db.execute("""
+                SELECT (SELECT stamp FROM heartbeat WHERE slot=1),
+                       count(CASE WHEN status='queued' THEN 1 END),
+                       count(CASE WHEN status='queued' AND created<? THEN 1 END),
+                       count(CASE WHEN status='running' AND lease<=? THEN 1 END),
+                       count(CASE WHEN typeof(created)!='integer' OR created<=0 OR created>?
+                                    OR (status='running' AND typeof(lease)!='integer') THEN 1 END)
+                FROM runs WHERE status IN ('queued','running')""", (now - 1800000, now, now)).fetchone()
+        if invalid:
+            return {"status": "unknown"}
+        fresh = type(stamp) is int and 0 <= now - stamp < LEASE_MS
+        status = "backlog" if overdue or expired else ("ok" if fresh else "missing")
+        return dict(status=status, queued=queued, overdue=overdue, expired=expired, heartbeat_fresh=fresh)
+    except (ImportError, OSError, sqlite3.Error, ValueError):
+        return {"status": "unknown"}
+
+
 def _records(unit, args, command):
     run = command(["journalctl", "--no-pager", "--unit", unit, "--output=json", *args],
                   capture_output=True, text=True, errors="replace", timeout=15,
@@ -56,8 +142,9 @@ def _records(unit, args, command):
 
 
 def observe(unit, start, end, command=subprocess.run):
-    if unit not in UNITS or end - start != WINDOW:
+    if unit not in ALLOWED_UNITS or end - start != WINDOW:
         raise ValueError("invalid unit or window")
+    worker = {"worker": _web_queue()} if unit == WEB_UNIT else {}
     try:
         # Check visibility separately so no matching rows never proves a missing unit healthy.
         if not _records(unit, ["--lines=1", "--output-fields=PRIORITY"], command):
@@ -76,7 +163,7 @@ def observe(unit, start, end, command=subprocess.run):
             reason = "journal_timeout"
         elif isinstance(exc, ValueError):
             reason = "journal_invalid"
-        return {"coverage": "source_unavailable", "reason": reason, "matches": {}}
+        return {"coverage": "source_unavailable", "reason": reason, "matches": {}, **worker}
     counts = {}
     reason = "entry_limit" if len(rows) > LIMIT else None
     for row in rows[-LIMIT:]:
@@ -89,16 +176,21 @@ def observe(unit, start, end, command=subprocess.run):
         if not isinstance(message, str):
             reason = reason or "unreadable_fields"
             message = ""
+        if unit == VISUAL_UNIT:
+            receipt = _visual_receipt(message)
+            if receipt:
+                worker["worker"] = receipt
         if HTTP_ERROR.search(message):
             kind = "http_5xx"
         elif "Traceback (most recent call last):" in message:
             kind = "traceback"
-        elif str(row.get("PRIORITY")) in ("0", "1", "2", "3") or ERROR.search(message):
+        elif (str(row.get("PRIORITY")) in ("0", "1", "2", "3") or ERROR.search(message)
+              or (unit == MOBILE_UNIT and MOBILE_ERROR.match(message))):
             kind = "error"
         else:
             continue
         counts[kind] = counts.get(kind, 0) + 1
-    return {"coverage": "partial" if reason else "complete", "reason": reason, "matches": counts}
+    return {"coverage": "partial" if reason else "complete", "reason": reason, "matches": counts, **worker}
 
 
 def notify(message):
@@ -157,29 +249,72 @@ def _remember(root, unit, current):
         db.execute("DELETE FROM windows WHERE window_end <= ?", (end - 48 * 3600,))
 
 
+def _worker_state(unit, previous, observation, end):
+    sample = observation.get("worker")
+    complete = observation["coverage"] == "complete"
+    issue = previous.get("worker_issue")
+    if unit == VISUAL_UNIT and not sample:
+        # Quiet five-minute windows between runs are expected, never recovery evidence.
+        since = previous.get("watch_since", end)
+        sample = previous.get("worker", {"status": "waiting"})
+        if complete and end - since >= VISUAL_SILENCE:
+            issue, sample = "missing", {"status": "missing"}
+        return dict(worker=sample, watch_since=since, worker_issue=issue,
+                    last_healthy=previous.get("last_healthy"))
+    sample = sample or {"status": "unknown"}
+    status = sample["status"]
+    healthy = status == "ok" and complete and not observation["matches"]
+    if status in WORKER_HINTS:
+        issue = status
+    elif healthy:
+        issue = None
+    return dict(worker=sample, watch_since=end, worker_issue=issue,
+                last_healthy=end if healthy else previous.get("last_healthy"))
+
+
 def _advance(unit, previous, observation, end):
     start = end - WINDOW
     changes = []
+    detail = {}
+    if unit in (VISUAL_UNIT, WEB_UNIT):
+        detail = _worker_state(unit, previous, observation, end)
+        issue = detail["worker_issue"]
+        if issue != previous.get("worker_issue"):
+            changes.append(WORKER_HINTS[issue] if issue else "执行器检查恢复，已收到正常回执")
     active = previous.get("error_active", False)
     if observation["matches"] and not active:
         active = True
         changes.append("发现服务错误")
-    elif active and not observation["matches"] and observation["coverage"] == "complete":
+    elif (active and not observation["matches"] and observation["coverage"] == "complete"
+          and (not detail or detail["last_healthy"] == end)):
         active = False
         changes.append("日志告警恢复，本窗口未再命中错误")
     coverage = observation["coverage"]
     if coverage != previous.get("coverage", "complete"):
         changes.append({"complete": "日志采集恢复", "partial": "日志覆盖不完整",
                         "source_unavailable": "日志源不可用"}[coverage])
+    had_issue = (previous.get("error_active") or previous.get("worker_issue")
+                 or previous.get("coverage", "complete") != "complete")
+    if detail:
+        pending = previous.get("recovery_pending", False)
+        recovered = (had_issue or pending) and detail["last_healthy"] == end
+        detail["recovery_pending"] = bool((pending or had_issue) and not recovered)
+        if recovered and not changes:
+            changes.append("执行器检查恢复，已收到正常回执")
+    else:
+        recovered = had_issue and coverage == "complete" and not active
     gap = max(0, start - previous.get("window_end", start))
     if gap:
         changes.append(f"监控中断 {gap} 秒，期间日志未检查")
     message = _message(unit, start, end, observation, changes) if changes else previous.get("last_alert")
-    return {**observation, "window_end": end, "error_active": active, "gap_seconds": gap,
+    return {**observation, **detail,
+            "last_complete": end if coverage == "complete" else previous.get("last_complete"),
+            "last_recovered": end if recovered else previous.get("last_recovered"),
+            "window_end": end, "error_active": active, "gap_seconds": gap,
             "last_alert": message, "delivery": "pending" if changes else previous.get("delivery")}
 
 
-def scan(units, root, end, *, dry_run=False, observe_unit=observe, deliver=notify):
+def scan(units, root, end, *, dry_run=False, observe_unit=observe, deliver=notify, retire=()):
     start = end - WINDOW
     if dry_run:
         return {unit: {"window_end": end, **observe_unit(unit, start, end)} for unit in units}
@@ -188,6 +323,10 @@ def scan(units, root, end, *, dry_run=False, observe_unit=observe, deliver=notif
     with (root / "scan.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         state = json.loads(path.read_text()) if path.exists() else {}
+        if any(unit in state for unit in retire):
+            for unit in retire:
+                state.pop(unit, None)
+            _write(path, state)
         for unit in units:
             prior = state.get(unit, {})
             if prior.get("window_end", 0) >= end:
@@ -213,12 +352,14 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--dry-run", action="store_true")
     mode.add_argument("--run", action="store_true")
-    parser.add_argument("--unit", choices=UNITS, action="append")
+    parser.add_argument("--unit", choices=ALLOWED_UNITS, action="append")
     args = parser.parse_args()
-    units = args.unit or UNITS
+    optional = {} if args.unit else _optional_sources()
+    units = args.unit or [*UNITS, *(u for u, enabled in optional.items() if enabled)]
+    retire = tuple(u for u, enabled in optional.items() if enabled is False)
     root = Path(os.getenv("STATE_DIRECTORY", "/var/lib/midscene-log-monitor"))
     end = int(time.time()) // WINDOW * WINDOW
-    status = scan(units, root, end, dry_run=args.dry_run)
+    status = scan(units, root, end, dry_run=args.dry_run, retire=retire)
     print(json.dumps({"scope": "workbench_systemd", "sources": status}, ensure_ascii=False))
     return 2 if any(s["coverage"] != "complete" for s in status.values()) else 0
 

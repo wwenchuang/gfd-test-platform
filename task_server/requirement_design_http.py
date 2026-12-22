@@ -22,6 +22,12 @@ def _serve(handler, operation, *, image=False, download=False, code=200, authori
         return
     try:
         value=operation(*actor)
+        if isinstance(value, dict) and any(key in value for key in ("joint_api", "lifecycle_execution", "qa_report", "_joint_reservation", "api_design")):
+            from task_server.services.requirement_joint import display
+            profile = design.identity.get_access_profile(actor[1]) or {}
+            details = profile.get("user_id") == actor[0] and (
+                profile.get("is_superuser") or "api.view" in (profile.get("permissions") or []))
+            value = display(value, details=details)
     except AccessDenied:
         handler._json({'ok': False, 'error': '应用超出当前账号的查看范围'}, 403)
         return
@@ -63,6 +69,9 @@ def _params(args, expected, optional=()):
 def register_routes(route_get,route_post):
     from task_server.practice_knowledge_http import register_routes as register_knowledge_routes
     register_knowledge_routes(route_get, route_post)
+    from task_server import delivery_knowledge_http, visual_regression_http, web_acceptance_http
+    for module in (delivery_knowledge_http, visual_regression_http, web_acceptance_http):
+        module.register_routes(route_get, route_post)
     from task_server.platform_mcp_http import register_routes as register_mcp_routes
     register_mcp_routes(route_get, route_post)
     from task_server.requirement_intake_http import register_routes as register_intake_routes
@@ -73,6 +82,258 @@ def register_routes(route_get,route_post):
 
     from task_server.services import requirement_visual as visual
     visual_path = BASE + '/visual'
+
+    @route_get(BASE + '/my-versions')
+    def my_versions(handler, qs):
+        from task_server.services import my_test_versions
+        from task_server.services.feishu_project_client import ProjectUnavailable, ProjectRejected
+
+        try:
+            _params(qs, ())
+            result = my_test_versions.read(current_actor())
+        except AccessDenied:
+            handler._json({'ok': False, 'error': '需要 UI 查看权限'}, 403)
+            return
+        except (ProjectUnavailable, ProjectRejected):
+            handler._json({'ok': False, 'error': '飞书版本暂时无法读取'}, 503)
+            return
+        except ValueError:
+            handler._json({'ok': False, 'error': '版本查询参数或数据有误'}, 400)
+            return
+        handler._json(dict(ok=True, **result), 200)
+
+    @route_post(BASE + '/command')
+    def requirement_command(handler, qs):
+        def inspect(owner, username):
+            import json
+            import os
+            from pathlib import Path
+
+            from task_server.services.feishu_project_client import project_post
+            from task_server.services.feishu_requirement_sync import _config
+            from task_server.services.requirement_agent_command import inspect_requirement
+            from task_server.services import requirement_version_report
+
+            body = handler._body()
+            _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle'))
+            preview = body.get('preview', False)
+            if type(preview) is not bool:
+                raise ValueError('预览参数无效')
+            full_lifecycle = body.get('full_lifecycle', False)
+            if type(full_lifecycle) is not bool or ('full_lifecycle' in body and 'version_case_design' not in body):
+                raise ValueError('请从版本需求卡片发起全流程')
+            path = os.environ.get('MIDSCENE_FEISHU_REQUIREMENT_CONFIG')
+            if not path:
+                return {'status': 'project_not_configured'}
+            try:
+                configs = json.loads(Path(path).read_text(encoding='utf-8'))
+                configs = configs if isinstance(configs, list) else [configs]
+                configs = [cfg for cfg in configs if cfg.get('user_id') == owner]
+                for cfg in configs:
+                    _config(cfg)
+            except (OSError, ValueError, TypeError, AttributeError, KeyError):
+                return {'status': 'project_not_configured'}
+            if not configs:
+                return {'status': 'project_not_configured'}
+            if 'version_case_design' in body:
+                if preview:
+                    raise ValueError('请从版本需求卡片提交用例设计')
+                from task_server.services.requirement_version_case_design import start
+
+                try:
+                    return start(owner, configs, body['command'], body['version_case_design'],
+                                 full_lifecycle=full_lifecycle)
+                except (RuntimeError, OSError):
+                    return {'status': 'feishu_unavailable'}
+            from task_server.services.requirement_command_jobs import COMMAND_ACTIONS, enqueue, preview_materials
+
+            try:
+                policy_path = os.environ.get('MIDSCENE_REQUIREMENT_COMMAND_POLICY')
+                policies = json.loads(Path(policy_path).read_text()) if policy_path else {}
+                reference = requirement_version_report.command_reference(
+                    body['command'], requirement_types={cfg.get('work_item_type_key') for cfg in configs})
+                if reference:
+                    result = requirement_version_report.read(current_actor(), configs, policies, reference)
+                    if not preview and result.get('version_report'):
+                        result['report_document'] = requirement_version_report.word_export(result['version_report'])
+                    return {**result, 'preview': preview}
+                result = inspect_requirement(body['command'], configs, post=project_post, policies=policies)
+            except (RuntimeError, OSError):
+                return {'status': 'feishu_unavailable'}
+            if result['status'] == 'requirement_progress':
+                from task_server.services.requirement_progress import read
+
+                rule = policies.get(result['project'], {}).get(str(result['requirement_id']), {})
+                return {**result, 'progress': read(current_actor(), result, configs, rule,
+                                                  preview_materials=preview_materials)}
+            actionable = result['status'] in COMMAND_ACTIONS
+            if actionable and not policy_path:
+                result = {**result, 'status': 'command_workflow_unconfigured'}
+                actionable = False
+            rule = policies.get(result.get('project'), {}).get(str(result.get('requirement_id')), {})
+            if preview:
+                if result['status'] in ('prepare_specified_build', 'prepare_and_run'):
+                    from task_server.services.requirement_joint import preview_scope
+                    version = (result.get('selection') or {}).get('planning_version_id')
+                    result['api_scope'] = preview_scope(rule, version)
+                try:
+                    materials = preview_materials(configs, result, rule) if actionable and rule and result.get('intent') != 'qa_report' else []
+                except (RuntimeError, OSError):
+                    return {**result, 'status': 'feishu_unavailable', 'preview': True}
+                return {**result, 'preview': True, 'platforms': rule.get('required_platforms', []), 'materials': materials}
+            design_flow = rule.get('prd_first') or {}
+            return enqueue(owner, result, resume_synced_design=design_flow.get('finish_design_node') is True,
+                           resume_completed_design=bool(design_flow.get('finish_review_node')),
+                           resume_unsynced_description=rule.get('description_design') is True) if actionable else result
+        _serve(handler, inspect)
+
+    @route_get(BASE + '/command')
+    def requirement_command_status(handler, qs):
+        def status(owner, username):
+            from task_server.services.requirement_api_workbench import command_view
+
+            _params(qs, ('id',))
+            return command_view(owner, username, qs['id'])
+        _serve(handler, status)
+
+    @route_get(BASE + '/command/feishu-status')
+    def feishu_status(handler, qs):
+        def check(owner, username):
+            from task_server.services.requirement_version_case_design import read_feishu_status
+
+            _params(qs, ('id',))
+            return read_feishu_status(owner, username, qs['id'])
+        _serve(handler, check)
+
+    def correction(handler, qs, *, report=False, apply=False):
+        def run(owner, username):
+            from task_server.services import completed_design_repair
+            _params(qs, ())
+            data = handler._body()
+            _params(data, ('id', 'confirmation') if apply else ('id',))
+            if apply and not isinstance(data['confirmation'], str):
+                raise ValueError('请重新核对原任务和预览')
+            return completed_design_repair.handle(owner, username, data['id'], report=report,
+                                                  confirmation=data.get('confirmation'))
+        _serve(handler, run)
+
+    @route_post(BASE + '/command/completed-design-preview')
+    def completed_design_preview(handler, qs):
+        correction(handler, qs)
+
+    @route_post(BASE + '/command/completed-design-deliver')
+    def completed_design_deliver(handler, qs):
+        correction(handler, qs, apply=True)
+
+    @route_post(BASE + '/command/report-correction-preview')
+    def report_correction_preview(handler, qs):
+        correction(handler, qs, report=True)
+
+    @route_post(BASE + '/command/report-correction-apply')
+    def report_correction_apply(handler, qs):
+        correction(handler, qs, report=True, apply=True)
+
+    @route_post(BASE + '/command/resume-design-only')
+    def resume_requirement_design(handler, qs):
+        def resume(owner, username):
+            from task_server.services.requirement_command_jobs import resume_design_only
+
+            _params(qs, ())
+            body = handler._body()
+            expected = ('id', 'version', 'versions', 'node')
+            if 'prd_revision' in body or 'confirmed_notes' in body:
+                expected += ('prd_revision', 'confirmed_notes')
+                if not isinstance(body.get('confirmed_notes'), list) or not isinstance(body.get('prd_revision'), str):
+                    raise ValueError('请重新核对需求文档和补充口径')
+            _params(body, expected)
+            return resume_design_only(owner, username, body['id'], body['version'], body['versions'], body['node'],
+                                      prd_revision=body.get('prd_revision'), confirmed_notes=body.get('confirmed_notes'))
+        _serve(handler, resume)
+
+    @route_post(BASE + '/command/confirm-figma-section')
+    def confirm_figma_section(handler, qs):
+        def confirm(owner, username):
+            from task_server.services.requirement_command_jobs import confirm_figma_section
+
+            _params(qs, ())
+            body = handler._body()
+            _params(body, ('id', 'revision', 'section_revision', 'frames'))
+            return confirm_figma_section(owner, body['id'], body['revision'], body['section_revision'], body['frames'])
+        _serve(handler, confirm)
+
+    def api_defect(handler, qs, *, submit):
+        def resolve(owner, username):
+            from task_server.services.requirement_api_workbench import ticket
+            _params(qs, ())
+            return ticket(current_actor(), handler._body(), submit=submit)
+        _serve(handler, resolve)
+
+    @route_post(BASE + '/command/api-defect-preview')
+    def requirement_api_defect_preview(handler, qs):
+        api_defect(handler, qs, submit=False)
+
+    @route_post(BASE + '/command/api-defect-submit')
+    def requirement_api_defect_submit(handler, qs):
+        api_defect(handler, qs, submit=True)
+
+    def confirm_prd_action(handler, *, publish):
+        def confirm(owner, username):
+            from task_server.services.requirement_command_jobs import confirm_prd_only, confirm_prd_sync
+
+            body = handler._body()
+            _params(body, ('id', 'revision'), ('finish_review',) if publish else ())
+            if not isinstance(body['id'], str) or len(body['id']) != 64:
+                raise ValueError('任务编号无效')
+            if publish:
+                return confirm_prd_sync(owner, body['id'], body['revision'],
+                                        finish_review=body.get('finish_review', False))
+            return confirm_prd_only(owner, body['id'], body['revision'])
+        _serve(handler, confirm)
+
+    @route_post(BASE + '/command/confirm-prd-only')
+    def requirement_confirm_prd_only(handler, qs):
+        confirm_prd_action(handler, publish=False)
+
+    @route_post(BASE + '/command/confirm-prd-sync')
+    def requirement_confirm_prd_sync(handler, qs):
+        confirm_prd_action(handler, publish=True)
+
+    @route_post(BASE + '/command/refresh-materials')
+    def refresh_requirement_materials(handler, qs):
+        def queue(owner, username):
+            from task_server.services.requirement_command_jobs import queue_material_refresh
+
+            body = handler._body()
+            _params(body, ('id',), ('focus',))
+            if not isinstance(body['id'], str) or len(body['id']) != 64:
+                raise ValueError('任务编号无效')
+            return queue_material_refresh(owner, body['id'], body.get('focus', ''))
+        _serve(handler, queue)
+
+    @route_post(BASE + '/command/coverage-review')
+    def requirement_coverage_review(handler, qs):
+        def save(owner, username):
+            from task_server.services.requirement_command_jobs import save_coverage_review
+
+            body = handler._body()
+            _params(body, ('id', 'run', 'finding', 'clause', 'quote', 'note'))
+            if not all(isinstance(value, str) for value in body.values()) or len(body['id']) != 64:
+                raise ValueError('本次复核的任务或材料编号无效')
+            return save_coverage_review(owner, body['id'], body['run'], body['finding'],
+                                        body['clause'], body['quote'], body['note'])
+        _serve(handler, save)
+
+    @route_post(BASE + '/command/qa-report-details')
+    def requirement_qa_report_details(handler, qs):
+        def save(owner, username):
+            from task_server.services.requirement_command_jobs import save_qa_report_details
+
+            body = handler._body()
+            _params(body, ('id', 'version', 'revision', 'details'))
+            if not all(isinstance(body[key], str) for key in ('id', 'version', 'revision')):
+                raise ValueError('报告或补录版本无效')
+            return save_qa_report_details(owner, body['id'], body['version'], body['revision'], body['details'])
+        _serve(handler, save)
 
     @route_get(visual_path + '/context')
     def visual_context(handler, qs):
@@ -150,6 +411,14 @@ def register_routes(route_get,route_post):
         actor = current_actor()
         return actor['user_id'], actor['username']
 
+    @route_get(BASE + '/evidence-report')
+    def evidence_report(handler, qs):
+        def read(owner, username):
+            from task_server.services.completed_design_repair import evidence_report
+            _params(qs, ('digest',))
+            return evidence_report(qs['digest'])
+        _serve(handler, read, authorize=mobile_actor)
+
     @route_get(BASE+'/practice-results/mobile')
     def mobile_result(handler, qs):
         def read(owner, username):
@@ -214,6 +483,18 @@ def register_routes(route_get,route_post):
             _params(qs,('id','source_id'))
             return design.prototype(owner,qs['source_id'],qs['id'])
         _serve(handler,read,image=True)
+
+    @route_post(BASE+'/page-loading-probe')
+    def page_loading_probe(handler,qs):
+        from .services.page_loading_probe import submit
+        def run(owner,username):
+            _params(qs,())
+            body=handler._body()
+            _params(body,('source_id','design_id','platform','operation_id'))
+            if not all(isinstance(v,str) for v in body.values()):
+                raise ValueError('请求参数无效')
+            return {'batch':submit(**body)}
+        _serve(handler,run)
 
     @route_post(BASE+'/installed-qa')
     def installed_qa(handler,qs):

@@ -7,6 +7,27 @@ from task_server.practice_knowledge_http import is_read_route as is_knowledge_re
 from task_server.requirement_intake_http import PATH as REQUIREMENT_INTAKE
 
 
+_WEB = '/api/platform/web-acceptance'
+_VISUAL = '/api/visual-regression'
+_DELIVERIES = '/api/platform/requirement-design/knowledge/deliveries'
+
+
+def _delivery_permission(method, path):
+    if method in {'GET', 'HEAD'}:
+        if path in {_WEB, _WEB + '/runs', _WEB + '/screenshot', _VISUAL, _VISUAL + '/image'}:
+            return 'ui.view'
+        if path == _DELIVERIES:
+            return 'platform.configure'
+    if method == 'POST':
+        if path in {_VISUAL + '/approve', _VISUAL + '/revoke', _VISUAL + '/check'}:
+            return 'ui.edit'
+        if path == _WEB + '/runs':
+            return 'ui.execute'
+        if path in {_DELIVERIES + '/withdraw', _DELIVERIES + '/retry'}:
+            return 'platform.configure'
+    return None
+
+
 def _mcp_route(method, path):
     return ((method == 'POST' and path in {'/api/platform/mcp/call','/api/platform/mcp/diagnose'}) or
             (method in {'GET','HEAD'} and path in {'/api/platform/mcp/runs','/api/platform/mcp/acceptance','/api/platform/mcp/junit','/api/platform/mcp/recovery-drill','/api/platform/mcp/report','/api/platform/mcp/diagnosis'}))
@@ -25,7 +46,7 @@ def _monkey_permission(method, path):
 
 def _schedule_permission(method, path):
     if method in {'GET', 'HEAD'} and (path == '/api/ui-schedules' or
-            re.fullmatch(r'/api/ui-schedules/(android|ios)/options', path)):
+            re.fullmatch(r'/api/ui-schedules/(android|ios)/(options|history)', path)):
         return 'ui.view'
     if method == 'POST' and re.fullmatch(r'/api/ui-schedules/(android|ios)(/run)?', path):
         return 'ui.edit'
@@ -247,6 +268,11 @@ class MainAccess:
         method = method.upper()
         permission = self.permission_for(method, path, qs, body)
         self.require(permission)
+        if _delivery_permission(method, path):
+            self.require('ui.view')
+            if path.startswith(_DELIVERIES) and not self.all_apps:
+                raise AccessDenied('交付经验管理需要完整应用范围')
+            return  # Each service authorizes the stored owner and application again.
         if _monkey_permission(method, path):
             return  # The service enforces current app scope and persisted ownership.
         if _schedule_permission(method, path):
@@ -391,6 +417,8 @@ class MainAccess:
             return 'ui.execute'
         if _mcp_route(method, path) or is_knowledge_read_route(method, path):
             return "ui.view"
+        if permission := _delivery_permission(method, path):
+            return permission
         if permission := _monkey_permission(method, path):
             return permission
         schedule_permission = _schedule_permission(method, path)
@@ -445,6 +473,8 @@ class MainAccess:
     def filter(self, path, payload):
         if not isinstance(payload, dict):
             return payload
+        if path == _WEB:
+            return payload  # Web runs are already restricted to this user and authorized app IDs.
         if _monkey_permission('GET', path):
             return payload  # The service limits history to the authenticated user and selected app.
         if _schedule_permission('GET', path):

@@ -34,6 +34,7 @@ test('import and download a private standard collection, surface conflict, clear
     return route.fulfill({json:{ok:true,total:imports?1:0,acceptance:{real_case_count:40,stress_row_count:100,offline_controls:10,eligible_count:0,generated:0}}});
   });
   await page.goto('http://127.0.0.1/');
+  await page.getByRole('navigation',{name:'工作台栏目'}).getByRole('button',{name:'需求与发版',exact:true}).click();
   await page.getByText('需求生成测试设计',{exact:true}).click();
   await page.getByText('我的标准用例工作集',{exact:true}).click();
   await page.getByText('当前工作集共 0 条用例。',{exact:true}).waitFor();

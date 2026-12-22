@@ -108,7 +108,9 @@ def test_ordinary_artifacts_callbacks_and_append_keep_request_disabled(dispatch_
     assert current['report_status'] == 'not_requested' and current['case_attempts'][0]['result']['stderr'] == 'late diagnostic'
     with actor_context(ACTORS['a']):
         evidence = reports.get_ui_batch_evidence(None, batch['ui_batch_id'])
-        assert evidence['artifacts'] == [artifact]
+        named, = evidence['artifacts']
+        assert named == {**artifact, 'display_name': '导航 · 图片 01', 'auto_name': '导航 · 图片 01',
+                         'custom_name': '', 'capture_context': '导航 · iOS · 第 1 次执行'}
         assert reports.read_ui_artifact(None, batch['ui_batch_id'], artifact['artifact_id'])[0] == b'image bytes'
     attempt = current['case_attempts'][0]
     store.append_case_attempt(batch['ui_batch_id'], attempt['case_id'], attempt['case_revision'],
@@ -190,7 +192,7 @@ def test_v4_pending_is_not_auto_requested_and_saved_report_remains_readable(disp
     assert migrated['report_requested_ns'] is None
     with actor_context(ACTORS['a']):
         historical = reports.get_ui_batch_report(None, old['ui_batch_id'], saved['report_revision'])
-        assert historical == saved
+        assert historical == {**saved, 'named_evidence': [], 'can_rename': False}
         assert reports.download_ui_batch_report(None, old['ui_batch_id'], 'docx', saved['report_revision'])[0] == b'bounded renderer test'
     assert UiExecutionStore().get_batch(old['ui_batch_id'])['report_requested_ns'] is None
     monkeypatch.setattr(reports, '_WORKER', None)

@@ -1,0 +1,49 @@
+# PC 网站验收
+
+此执行器只适合**管理员审核过的只读 QA 站点**。它没有用户登录态，也不使用真实业务账号。每条用例启动一个独立的 Chromium。每个页面必须返回与配置完全一致的 `X-QA-Build` 响应头，用来确认测试构建。访问其他源、未登记的路径、重定向、写请求或不匹配的构建时停止执行。请使用脱敏测试数据，避免把含有私密内容的页面纳入截图范围。
+
+## 准备 QA 站点与场景
+
+将 `sites.example.json` 复制到平台发布目录以外的只读配置文件。示例域名不可访问。管理员应使用实际的专用 QA 域名、平台应用 ID、飞书项目标识、需求 ID、规划版本 ID、构建 ID 和场景来替换示例。需求和版本 ID 使用十进制字符串，关联以管理员核对的配置为准。运行不会更新飞书。
+
+- `origins` 是获准的源列表。仅允许 HTTPS。开发机隔离验证时也支持带端口的 `http://127.0.0.1`，部署到服务器时不要配置本地管理端口。为 worker 设置仅能访问这些 QA 源的出口策略。禁止生产源、内网管理地址和会改变业务状态的 GET 接口。
+- 每个 `sites` 项绑定一个应用、需求、规划版本和构建，`id` 唯一。不同场景可共用同一站点。每次更新配置，平台会重新计算指纹。已排队的任务不会切换到新包，查看旧报告时仍保留原构建和步骤。
+- `paths` 逐项列出页面和静态资源的绝对路径，包含必要的固定查询参数。仅放行同源 GET。使用未压缩的响应，脚本和样式应返回正确的 MIME 类型。无法隔离到该范围的登录、上传或跨域流程不适用。运行时不接受用户输入的网址、选择器、脚本、请求头和凭证。
+- 场景起点为 `path`。每个步骤的 `target` 是页面上唯一的 `data-testid`。使用 `click`、`fill`、`select` 执行操作。使用 `assert_text` 核对去除首尾空白后的完整可见文本，`assert_value` 核对输入框的值，`assert_visible` 核对业务元素可见，`assert_checked` 核对勾选状态。除点击、可见和勾选检查外均需 `value`。每条用例以断言结束，优先检查实际业务结果。用例和预期内容会在报告中显示，禁止写入密码、令牌、个人数据。
+- 配置一到三条 `smoke` 和至少一条 `regression`。冒烟通过率达到 50% 才执行回归。预检、站点访问和执行环境受阻时停止，后续用例显示未执行。冒烟出现失败后即使回归通过，最终仍标注失败。
+
+## 部署和自检
+
+1. 平台和 worker 使用相同的部署代码、Python 虚拟环境、账号权限库和本地数据库目录。将 `MIDSCENE_WEB_ACCEPTANCE_CONFIG=/etc/midscene/web-acceptance.json` 同时配置给两者，文件由管理员维护，仅授予服务账号读权限。平台主服务按现有空闲发布窗口加载，避免打断已有任务。
+2. 在隔离的构建环境中安装项目锁定的 Playwright 依赖和 Chromium 及 Linux 依赖。示例服务使用 `PLAYWRIGHT_BROWSERS_PATH=/opt/midscene-browsers`。构建时可运行 `PLAYWRIGHT_BROWSERS_PATH=/opt/midscene-browsers ./node_modules/.bin/playwright install chromium`。服务账号应可读取依赖并运行 Node。Linux 必须支持非特权 Chromium 沙箱。
+3. 核对 `midscene-web-acceptance.service` 的目录、用户、环境文件和资源配额。以服务用户在项目根目录执行以下命令，只打开空白浏览器，不领取任务、不访问站点。
+
+```sh
+MIDSCENE_ENV_FILE=/opt/midscene.env \
+MIDSCENE_WEB_ACCEPTANCE_CONFIG=/etc/midscene/web-acceptance.json \
+PLAYWRIGHT_BROWSERS_PATH=/opt/midscene-browsers \
+.venv/bin/python -m task_server.services.web_acceptance_worker --check
+```
+
+4. 自检通过后，在空闲窗口安装独立服务并检查状态。
+
+```sh
+sudo install -m 0644 deploy/web-acceptance/midscene-web-acceptance.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now midscene-web-acceptance.service
+systemctl status midscene-web-acceptance.service
+```
+
+5. 使用拥有该应用 `ui.view` 的账号打开页面，核对站点、版本和构建。提交还需 `ui.execute`。每次执行前重新检查权限、配置和构建。重复发送同一请求只返回原任务，重跑异常任务需新请求编号，原报告不变。暂停服务前先确认没有活动任务，再执行 `sudo systemctl disable --now midscene-web-acceptance.service`。直接停止会中断当前浏览器，任务超时后显示中断，不会自动重放。
+
+## 容量和诊断
+
+与身份库同目录的 `web-acceptance.sqlite3` 独立存放记录和失败截图。一次仅启动一个浏览器，一个账号或站点同时只接受一个排队或执行任务。单用例最多 50 秒，整轮达到 15 分钟后不再启动下一条。排队超过 30 分钟或运行中 90 秒未续期时显示中断。worker 扫描时清理创建超过 30 天的终态任务及对应截图。单图上限 1 MiB，截图合计上限 256 MiB。容量不足时仍保留步骤。截图遮盖输入框、可编辑元素和带 `data-qa-private` 的元素。其他内容应由站点事先脱敏。
+
+在具备 Playwright、Chromium 和本机回环端口权限的测试机，可在仓库根目录运行 `WEB_ACCEPTANCE_BROWSER_TEST=1 python3 -m pytest -q tests/test_web_acceptance.py`。测试只使用临时身份库、临时配置和两个本机模拟站点，核对实际成功、失败截图、重跑、外链和写入拦截等场景。
+
+## 安装目录与升级
+
+主安装脚本通过 `deploy/install-delivery-assets.sh` 把执行器和单元模板放在运行目录的 `deploy` 子目录。单元模板只作为部署文件提供，实际启停由管理员负责。在独立构建目录放入与主源码同版的 package.json 和 package-lock.json，使用 `npm ci --include=dev` 安装锁定版本。将构建好的 node_modules 放在运行目录根下或在独立服务中指定 NODE_PATH，确保 require('playwright') 能找到同一版本。不要在有业务进程运行的共享依赖目录里重装。Chromium 与浏览器依赖也需提前安装。变更测试配置后，对运行任务按原版本结束或受阻处理，检查场景列表和任务回执后再启用新版。
+
+最后一步业务断言在页面请求结束后需要连续满足 400 毫秒，等待最多 5 秒。确认期间只读页面。每个场景放在隔离浏览器上下文里，最多运行 50 秒，15 分钟后不领取本任务的新场景。重试保留原任务，且需要同一构建和同一个场景配置摘要。需要等待异步任务数分钟、跨域授权或有业务写操作的页面，先另外核对测试环境及真实业务前提。

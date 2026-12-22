@@ -2,6 +2,14 @@
 
 // A closed, versioned list: no user-provided target, route, query or method.
 const staticPaths = new Set([
+  '/js/ui-test-home.d121e4ce85149994.js', '/js/ui-test-home.171f5d53519ade21.js',
+  '/js/ui-test-home.26f9cab9b53382bc.js', '/js/ui-simple-entry.583a4704ff601e12.js',
+  '/js/ui-test-home.867f56f2930631a0.js', '/js/ui-simple-entry.665bfa25e1a26351.js',
+  '/css/workflow-navigation.css', '/js/workflow-navigation.js', '/js/workflow-trace.js',
+  '/css/workbench-layout.css', '/js/workbench-companion.js', '/js/workbench-versions.js', '/js/workbench-project.js',
+  '/js/ui-builds.js', '/js/ui-monkey.js', '/js/ui-schedules.js', '/js/ui-practice-results.beb186bf839d2434.js',
+  '/js/ui-simple-entry.ee85299ee1b257ec.js',
+  '/js/ui-simple-entry.cb8ba8e00f78a683.js', '/js/ui-test-home.e447b45479bfb047.js',
   '/js/ui-practice-results.1266a46b165d5eef.js',
   '/js/ui-practice-results.589319578d630631.js',
   '/js/ui-practice-results.f082b508c6248238.js',
@@ -38,7 +46,11 @@ function allowRequest(origin, method, input, catalogQueries = new Set(), deviceQ
   if (origin !== 'http://127.0.0.1:8088' || method !== 'GET') return false;
   let url; try { url = new URL(input); } catch (_) { return false; }
   if (url.origin !== origin || url.username || url.password || url.hash || url.pathname.includes('%')) return false;
-  if (url.pathname === '/api/ui-executions/catalog') return url.search === '?app_id=&module=&query=&scope=published&limit=20' || catalogQueries.has(url.search) ? 'api' : false;
+  if (url.pathname === '/api/ui-executions/catalog') return (
+    url.search === '?app_id=&module=&query=&scope=published&limit=20' ||
+    url.search === '?app_id=&module=&query=&feature=&selection=1&scope=published&limit=20' ||
+    catalogQueries.has(url.search)
+  ) ? 'api' : false;
   if (url.pathname === '/api/ui-executions/devices') return deviceQueries.has(url.search) ? 'api' : false;
   if (apiPaths.has(url.pathname)) return url.search ? false : 'api';
   if (!staticPaths.has(url.pathname)) return false;

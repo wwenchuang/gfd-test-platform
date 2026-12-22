@@ -3,7 +3,7 @@
   "title": "套件回归 R1：基础套件关联模型顺序实测",
   "kind": "回归记录",
   "app_id": "com.kfb.model",
-  "version": "kit-e2e-20261111-r1",
+  "version": "sha256:80d2f7216a1b6bf1",
   "source_sha256": "80d2f7216a1b6bf11054ae6f64fcb92534b8d0ccd930e409a32626375b16c7cf",
   "paragraphs": [
     {

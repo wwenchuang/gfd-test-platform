@@ -1,6 +1,34 @@
 // Report actions never create execution jobs. A report revision pins every export.
 (() => {
   const make=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=String(text);return node;};
+  // A Runner attempt can stop at the environment guard before a business step starts.
+  // Only show reasons already present in the report. Never print raw diagnostics.
+  function precheckOnly(attempt) {
+    if(!['failed','blocked'].includes(attempt?.status)||attempt.result?.business_executed===true)return false;
+    if(attempt.steps!=null&&(!Array.isArray(attempt.steps)||attempt.steps.some(step=>step?.status!=='pending')))return false;
+    return [attempt.result?.stderr,attempt.block_message].some(value=>typeof value==='string'&&
+      /^环境预检阻塞：.{1,240}业务冒烟未执行。?$/.test(value.trim()));
+  }
+  // Interpret each retry independently. A raw failed status can precede all business steps.
+  function unexecutedReason(attempt){
+    if(!['failed','blocked'].includes(attempt?.status)||attempt.result?.business_executed===true)return '';
+    if(attempt.steps!=null&&(!Array.isArray(attempt.steps)||attempt.steps.some(step=>step?.status!=='pending')))return '';
+    if(attempt.block_code==='fixture_preflight'||precheckOnly(attempt))return '预检受阻，业务未执行';
+    return attempt.result?.business_executed===false?'业务未执行':'';
+  }
+  function precheckSummary(snapshot){
+    const view=snapshot.presentation, attempts=snapshot.attempts;
+    if(!view||view.conclusion_status==='passed'||view.passed_count!==0||!Array.isArray(attempts)||
+      !attempts.length||view.attempt_count!==attempts.length||!attempts.every(precheckOnly))return null;
+    const reasons=new Set();
+    for(const note of Array.isArray(view.concerns)?view.concerns:[]){
+      const match=typeof note==='string'&&note.match(/。环境预检阻塞：([^。\r\n]{1,120})。业务冒烟未执行。?$/);
+      if(match) reasons.add(match[1]);
+    }
+    const detail=reasons.size===1 ? ' · '+[...reasons][0] : '';
+    return {title:'环境预检受阻'+detail+'。业务冒烟未执行。',
+      counts:'本批 '+view.case_count+' 条用例，记录了 '+attempts.length+' 次尝试，均未进入业务步骤。请先核对设备和目标应用，再安排复测。'};
+  }
   function mount(node,options){
     const identity=options.identity(),base='/ui-executions/'+encodeURIComponent(options.batchId);
     let active=true,busy=false,revealed=false,status='',revision='',snapshot=null,controller=null,nextRefreshAt=0,evidenceOpen=false,evidenceFocus=null,reportFocus=null,deliverySignature='',refreshError='',preview=null,evidenceLoaded=false,evidenceSignature='';
@@ -8,7 +36,74 @@
     node.classList.add('ui-batch-report');
     node.innerHTML='<header><div><p>本人本次执行</p><h2 data-report-title>本次报告</h2></div><button type="button" class="btn-sm" data-report-close>收起</button></header><p data-report-owner></p><p data-report-state role="status">正在读取报告…</p><div class="ui-report-actions"><button type="button" class="btn-sm" data-report-replay>查看执行回放</button><button type="button" class="btn-sm" data-report-evidence-refresh hidden>刷新执行证据</button><button type="button" class="btn-sm" data-report-retry hidden>重新生成报告</button><button type="button" class="btn-sm" data-report-download="docx" hidden>下载 Word</button><button type="button" class="btn-sm" data-report-download="html" hidden>下载 HTML</button><button type="button" class="btn-sm" data-report-download="md" hidden>下载 Markdown</button><button type="button" class="btn-sm" data-report-copy hidden>复制测试摘要</button></div><div data-report-notifications role="status"></div><pre data-report-summary></pre><div data-report-attempts></div><div data-report-evidence></div><p data-report-message role="status"></p>';
     const analysisHost=make('div');analysisHost.dataset.reportFailureAnalysis='';node.querySelector('[data-report-attempts]').before(analysisHost);
-    const analysisView=window.FailureAnalysis?.mount(analysisHost,{source:'ui',runId:options.batchId,request:options.request,identity:options.identity});
+    if(options.closeLabel)node.querySelector('[data-report-close]').textContent=options.closeLabel;
+    // A linked attempt must never fall back to another attempt in the same batch.
+    const linked=options.attemptId!==undefined;
+    let linkedArtifacts=[],linkedFailure=null;
+    const notice=make('p'),context=make('section');
+    notice.dataset.reportAttemptNotice='';notice.setAttribute('role','status');notice.hidden=true;
+    context.dataset.reportFailureContext='';context.hidden=true;
+    if(linked){
+      node.querySelector('[data-report-summary]').before(notice,context);
+      node.querySelector('[data-report-replay]').hidden=true;
+    }
+    function renderAttempt(ready){
+      if(!linked)return;
+      linkedFailure=null;linkedArtifacts=[];context.hidden=true;context.replaceChildren();
+      defectHost.hidden=true;defectHost.replaceChildren();defectSignature='';
+      const replay=node.querySelector('[data-report-replay]');replay.hidden=true;
+      const attempts=ready&&Array.isArray(snapshot.attempts)?snapshot.attempts:[];
+      const matches=attempts.filter(item=>item?.attempt_id===options.attemptId);
+      notice.hidden=false;
+      if(!options.attemptId){notice.textContent='链接中的尝试编号无效，请重新打开原始记录。';return;}
+      if(!ready){notice.textContent='当前没有可读取的报告快照，暂时无法定位这次尝试。';return;}
+      if(matches.length!==1){notice.textContent='本报告中未找到唯一匹配的尝试，请核对原始记录。';return;}
+      const [attempt]=matches;
+      notice.hidden=true;context.hidden=false;
+      const blocked=attempt.status==='blocked'||attempt.block_code==='fixture_preflight'||
+        attempt.result?.business_executed===false||precheckOnly(attempt);
+      const failed=!blocked&&['failed','interrupted','timeout'].includes(attempt.status);
+      if(failed&&attempt.status==='failed'&&!attempt.block_code&&['android','ios'].includes(attempt.platform))linkedFailure=attempt;
+      const heading=failed?'本次失败证据':'本次执行证据';
+      context.setAttribute('aria-label',heading);
+      const platform=({ios:'iOS',android:'Android'})[attempt.platform]||'移动端';
+      const reason=unexecutedReason(attempt);
+      const outcome=reason||({blocked:'前置阻塞',failed:'失败',passed:'通过',interrupted:'中断',timeout:'超时'})[attempt.status]||'待核对';
+      const label=make('label','已定位的尝试 '),select=make('select');
+      select.dataset.reportAnalysisAttempt='';select.disabled=true;
+      select.add(new Option([attempt.metadata?.task_name||attempt.case_id||'测试用例',platform,
+        '第 '+(attempt.attempt_no||1)+' 次',outcome].join(' · '),attempt.attempt_id));
+      label.append(select);context.append(make('h3',heading),label);
+      if(reason)context.append(make('p',reason+'。'));
+      if(failed){
+        const steps=Array.isArray(attempt.steps)&&attempt.step_progress_known!==false?attempt.steps:[];
+        const index=steps.findIndex(s=>s?.status==='failed'&&typeof s.label==='string'&&s.label.trim());
+        context.append(make('p',index<0?'本次未记录可定位的失败步骤。':
+          '首个已记录的失败步骤 · 第 '+(index+1)+' 步 · '+steps[index].label));
+      }
+      linkedArtifacts=(Array.isArray(snapshot.artifacts)?snapshot.artifacts:[])
+        .filter(a=>a?.attempt_id===attempt.attempt_id&&/^[0-9a-f]{64}$/.test(a.artifact_id));
+      replay.hidden=!linkedArtifacts.some(a=>a.kind==='html');
+      if(!linkedArtifacts.length)context.append(make('p','本次尝试没有可查看的截图或回放。'));
+    }
+    const analysisView=linked?null:window.FailureAnalysis?.mount(analysisHost,{source:'ui',runId:options.batchId,request:options.request,identity:options.identity});
+    const defectHost=make('section');
+    defectHost.setAttribute('aria-label','飞书项目缺陷');defectHost.className='ui-project-defects';defectHost.hidden=true;
+    analysisHost.after(defectHost);
+    let defectSignature='';
+    const defectMessages={
+      needs_evidence:'本次没有可登记的业务断言证据，请查看失败调查。',
+      configuration_required:'当前应用的飞书项目目标、需求关联或负责人配置待核对。',
+      report_link_unconfigured:'工作台报告访问地址待配置。',
+      owner_unresolved:'未读到唯一开发负责人，请核对飞书需求上的角色。',
+      requirement_unresolved:'飞书需求关联待核对。',
+      receipt_unknown:'飞书建单结果待确认，平台正在查找原单。',
+      rejected:'飞书拒绝建单，请核对必填字段和权限。',
+      draft:'确认已保存，等待建单回执。',
+      defect_report_changed:'报告有更新，请刷新后重新核对。',
+      defect_evidence_required:'当前报告的失败断言或同次执行证据已变化。',
+      defect_actual_invalid:'请填写可共享的实际现象，避免输入凭据或整段日志。',
+    };
     const text=(selector,value)=>{node.querySelector(selector).textContent=value;};
     async function action(button,callback,feedback=node.querySelector('[data-report-message]')){
       if(!valid()||button.disabled)return;button.disabled=true;button.setAttribute('aria-busy','true');refreshError='';feedback.textContent='';
@@ -31,6 +126,27 @@
       const previous=preview;if(!previous)return;preview=null;
       previous.controller.abort();if(previous.url)URL.revokeObjectURL(previous.url);
       previous.dialog.close();previous.dialog.remove();
+    }
+    async function previewReport(item,label){
+      if(!valid())return;
+      closePreview();
+      const dialog=make('dialog'),header=make('header'),close=make('button','关闭预览'),message=make('p','正在读取原始报告…');
+      dialog.className='ui-evidence-dialog';dialog.setAttribute('aria-label',label);
+      close.type='button';close.className='btn-sm';header.append(make('strong',label),close);
+      message.setAttribute('role','status');dialog.append(header,message);node.append(dialog);
+      const current={dialog,controller:new AbortController(),url:''};preview=current;
+      const live=()=>valid()&&preview===current&&!current.controller.signal.aborted;
+      close.onclick=closePreview;dialog.oncancel=event=>{event.preventDefault();closePreview();};
+      dialog.onclose=()=>{if(preview===current)closePreview();};dialog.showModal();
+      try{
+        const blob=await options.loadEvidenceReport(artifactPath(item),{signal:current.controller.signal});
+        if(!live())return;
+        if(blob.type.split(';')[0]!=='text/html')throw Error('报告格式异常，请重试');
+        const frame=make('iframe');frame.title=label;
+        frame.setAttribute('sandbox','');frame.referrerPolicy='no-referrer';
+        frame.style.cssText='display:block;width:100%;height:70vh;border:0;background:white';
+        current.url=URL.createObjectURL(blob);frame.src=current.url;dialog.append(frame);message.remove();
+      }catch(error){if(live())message.textContent=error.message||'原始报告暂时无法读取，请重试。';}
     }
     async function previewImage(item,label){
       if(!valid())return;closePreview();
@@ -85,6 +201,10 @@
       form.append(field,save,cancel);if(item.custom_name)form.append(reset);form.append(message);row.append(form);field.focus();field.select();
     }
     function renderEvidence(items,editable=false){
+      if(linked){
+        const ids=new Set(linkedArtifacts.map(item=>item.artifact_id));
+        items=(items||[]).filter(item=>item?.attempt_id===options.attemptId&&ids.has(item.artifact_id));
+      }
       const signature=JSON.stringify([items||[],editable]);if(signature===evidenceSignature)return;evidenceSignature=signature;
       const host=node.querySelector('[data-report-evidence]');evidenceOpen=host.querySelector('details')?.open??evidenceOpen;host.replaceChildren();
       const artifacts=(items||[]).filter(item=>/^[a-f0-9]{64}$/.test(item.artifact_id)&&['html','jpg','png'].includes(item.kind));
@@ -100,6 +220,10 @@
             button.type='button';button.className='btn-sm';button.dataset.artifactId=item.artifact_id;
             button.onclick=()=>action(button,()=>downloadEvidence(item));buttons.append(button);
             if(isImage){const open=make('button','预览原图');open.type='button';open.className='btn-sm';open.dataset.evidencePreview=item.artifact_id;open.setAttribute('aria-label','预览：'+label);open.onclick=()=>previewImage(item,label);buttons.append(open);}
+            if(!isImage&&options.loadEvidenceReport){
+              const open=make('button','查看原始报告');open.type='button';open.className='btn-sm';
+              open.onclick=()=>previewReport(item,label);buttons.prepend(open);
+            }
             if(isImage&&editable){
               const rename=make('button','改名');rename.type='button';rename.className='btn-sm';
               rename.dataset.evidenceRename=item.artifact_id;rename.dataset.attempt=item.attempt_id;
@@ -128,6 +252,7 @@
       status=report.status;revision=String(report.report_revision||'');snapshot=report.snapshot;
       const ready=status==='ready'&&!!snapshot;
       node.querySelector('[data-report-replay]').hidden=status==='unavailable';
+      renderAttempt(ready);
       text('[data-report-state]',ready?'报告已就绪':status==='not_requested'?'本次为普通测试，未申请发版报告。执行结果与截图已保留。':status==='failed'?'报告生成失败，可以单独重试。':status==='unavailable'?'当前无法访问这份报告。':'报告正在生成，完成后可下载。');
       node.querySelector('[data-report-evidence-refresh]').hidden=status!=='not_requested';
       node.querySelector('[data-report-retry]').hidden=status!=='failed'||!!options.revision;
@@ -136,17 +261,21 @@
       const view=snapshot.presentation;
       text('[data-report-title]',view?.title||'发布测试报告');
       text('[data-report-owner]','测试版本：'+(view?.test_versions?.join('；')||'未获取')+'\n执行人：'+(view?.owner||snapshot.owner_display_name||'未记录')+(view?.time_range?'\n测试时间：'+view.time_range:''));
-      text('[data-report-summary]',view?(view.conclusion_icon||'')+' '+view.conclusion:snapshot.summary||'');
+      const precheck=precheckSummary(snapshot);
+      if(precheck && ![...(report.named_evidence||[]),...(snapshot.artifacts||[])].some(item=>item?.kind==='html')){
+        node.querySelector('[data-report-replay]').hidden=true;
+      }
+      text('[data-report-summary]',precheck?precheck.title:view?(view.conclusion_icon||'')+' '+view.conclusion:snapshot.summary||'');
       const host=node.querySelector('[data-report-attempts]');host.replaceChildren();
       if(view){
-        node.querySelector('[data-report-summary]').dataset.outcome=view.conclusion_status;
-        host.append(make('p',`本次共 ${view.case_count} 条用例，已执行 ${view.executed_cases} 条；通过 ${view.passed_count} 项，未通过 ${view.failed_count} 项，未完成 ${view.incomplete_count} 项。`));
+        node.querySelector('[data-report-summary]').dataset.outcome=precheck?'blocked':view.conclusion_status;
+        host.append(make('p',precheck?.counts || `本次共 ${view.case_count} 条用例，已执行 ${view.executed_cases} 条；通过 ${view.passed_count} 项，未通过 ${view.failed_count} 项，未完成 ${view.incomplete_count} 项。`));
         for(const environment of view.environments||[])host.append(make('p','测试环境：'+environment));
         const container=make('div'),table=make('table'),head=make('thead'),row=make('tr'),body=make('tbody');container.className='ui-report-coverage';
         for(const label of ['测试用例','覆盖场景与预期','结果'])row.append(make('th',label));head.append(row);table.append(head,body);
         for(const item of view.coverage||[]){const tr=make('tr');
           const target=item.target_label||({ios:'苹果系统',android:'安卓系统'})[item.platform]||'系统未记录';
-          tr.append(make('td',item.case_name+`（${target}）`+(item.attempt_no>1?`（第 ${item.attempt_no} 次）`:'')),make('td',item.scenario+'；预期：'+item.expected),make('td',item.result));body.append(tr);
+          tr.append(make('td',item.case_name+`（${target}）`+(item.attempt_no>1?`（第 ${item.attempt_no} 次）`:'')),make('td',item.scenario+'；预期：'+item.expected),make('td',precheck?'预检受阻，业务未执行':item.result));body.append(tr);
         }
         host.append(make('h3','🎯 覆盖场景及结果'));container.append(table);host.append(container);
         if(view.concerns?.length){host.append(make('h3','⚠️ 需关注事项'));const list=make('ul');for(const item of view.concerns)list.append(make('li',item));host.append(list);}
@@ -178,6 +307,120 @@
         }
       }
     }
+    function defectReceipt(item){
+      const line=make('p');line.setAttribute('role','status');
+      if(item.status==='submitted'&&Number.isSafeInteger(item.issue_id)){
+        line.append('飞书缺陷 #'+item.issue_id+' 已登记');
+        if(/^https:\/\/project\.feishu\.cn\/[\w-]+\/[\w-]+\/detail\/[1-9]\d*$/.test(item.issue_url||'')){
+          const link=make('a','打开飞书缺陷');link.href=item.issue_url;line.append(' · ',link);
+        }
+        if(item.retest_status==='bound')line.append(' · 已关联原失败断言');
+        if(item.retest_status==='build_receipt_pending')line.append(' · 复测构建回执待核对');
+      }else line.textContent=defectMessages[item.status]||'缺陷状态待核对。';
+      return line;
+    }
+    function defectNotice(message){
+      defectSignature='';defectHost.hidden=false;
+      defectHost.replaceChildren(make('h3','飞书项目缺陷'),make('p',message));
+    }
+    function sameReceipt(item,candidate,reportRevision){
+      return item?.attempt_id===candidate.attempt_id&&
+        (item.platform===undefined||item.platform===candidate.platform)&&
+        (item.report_revision===undefined||item.report_revision===reportRevision)&&
+        (item.step_id===undefined||item.step_id===candidate.step_id);
+    }
+    function openDefectForm(parent,candidate,reportRevision,button){
+      const form=make('form'),actual=make('textarea'),label=make('label','实际现象'),confirm=make('input'),
+        reviewLabel=make('label'),submit=make('button','确认登记到飞书项目'),cancel=make('button','取消'),feedback=make('p');
+      confirm.type='checkbox';confirm.required=true;reviewLabel.append(confirm,' 已核对原报告，这是产品行为与预期不一致');
+      actual.required=true;actual.minLength=2;actual.maxLength=500;actual.rows=3;
+      actual.setAttribute('aria-label','实际现象');label.append(actual);
+      submit.type='submit';cancel.type='button';submit.className=cancel.className='btn-sm';
+      feedback.setAttribute('role','status');
+      const actions=make('div');actions.className='ui-report-actions';actions.append(submit,cancel);
+      form.append(make('p','预期：'+candidate.expected),label,reviewLabel,actions,feedback);
+      parent.append(form);button.hidden=true;actual.focus();
+      cancel.onclick=()=>{form.remove();button.hidden=false;button.focus();};
+      form.onsubmit=async event=>{
+        event.preventDefault();
+        await action(submit,async()=>{
+          try{
+            if(linked&&(!form.isConnected||revision!==reportRevision||linkedFailure?.attempt_id!==candidate.attempt_id||
+                linkedFailure.platform!==candidate.platform))return;
+            const data=await options.request(base+'/project-defects',{method:'POST',body:{attempt_id:candidate.attempt_id,
+              report_revision:reportRevision,actual:actual.value.trim(),confirmed:confirm.checked}});
+            if(!valid()||!form.isConnected)return;
+            if(!data?.ok||!data.receipt)throw new Error(defectMessages[data?.code]||'飞书登记未确认，请刷新查看回执。');
+            if(linked&&!sameReceipt(data.receipt,candidate,reportRevision)){
+              defectNotice('提交回执与本次尝试不一致，请刷新核对原单。');return;
+            }
+            defectSignature='';form.replaceWith(defectReceipt(data.receipt));
+            await refreshProjectDefects();
+          }catch(error){
+            if(valid()&&form.isConnected)feedback.textContent=defectMessages[error.code||error.message]||error.message||'登记未完成';
+          }
+        },feedback);
+      };
+    }
+    async function refreshProjectDefects(current=snapshot){
+      const selected=item=>item?.attempt_id===options.attemptId;
+      if(linked&&status==='ready'){
+        const matches=Array.isArray(current?.attempts)?current.attempts.filter(selected):[];
+        if(!linkedFailure||matches.length!==1||matches[0].platform!==linkedFailure.platform||
+            matches[0].status!=='failed'||matches[0].block_code||matches[0].result?.business_executed===false||precheckOnly(matches[0]))
+          return defectNotice('未找到可登记的本次业务失败，请核对原始尝试。');
+      }
+      if(status!=='ready'||!snapshot?.attempts?.some(item=>item?.status==='failed')){
+        defectHost.hidden=true;defectHost.replaceChildren();defectSignature='';return;
+      }
+      if(!linked&&defectHost.querySelector('form'))return;
+      let data;
+      try{data=await options.request(base+'/project-defects',{signal:controller?.signal});}
+      catch(error){
+        if(linked&&valid())return defectNotice('无法读取本次缺陷，请核对访问权限或刷新重试。');
+        if([401,403,404].includes(error.status)){defectHost.hidden=true;defectHost.replaceChildren();defectSignature='';return;}
+        throw error;
+      }
+      if(!valid())return;
+      if(linked){
+        // Scope before building a map. Duplicate IDs must never silently select the last receipt.
+        if(!data?.ok||data.status!=='ready'||!Array.isArray(data.candidates)||!Array.isArray(data.attempts))
+          return defectNotice(defectMessages[data?.status]||'无法核对本次失败的提单证据。');
+        if(!/^[a-f0-9]{64}$/.test(revision)||data.report_revision!==revision)
+          return defectNotice(defectMessages.defect_report_changed);
+        const candidates=data.candidates.filter(selected),receipts=data.attempts.filter(selected);
+        const candidate=candidates[0];
+        const steps=linkedFailure?.steps;
+        const failures=Array.isArray(steps)?steps.filter(step=>step?.status==='failed'):[];
+        if(candidates.length!==1||candidate.platform!==linkedFailure?.platform||
+            typeof candidate.expected!=='string'||!candidate.expected.trim()||
+            (steps!=null&&(failures.length!==1||!candidate.step_id||candidate.step_id!==failures[0]?.step_id))||
+            (candidate.report_revision!==undefined&&candidate.report_revision!==revision))
+          return defectNotice('未找到唯一匹配本次尝试和平台的失败断言，请核对原报告。');
+        if(receipts.length>1||(receipts.length&&!sameReceipt(receipts[0],candidate,revision)))
+          return defectNotice('本次缺陷回执不一致，请核对原单。');
+        data={...data,candidates,attempts:receipts,can_submit:data.can_submit===true};
+      }
+      if(!data?.ok)return;
+      const attempts=new Map((data.attempts||[]).map(item=>[item.attempt_id,item]));
+      const candidates=data.report_revision===revision?data.candidates||[]:[];
+      if(['ineligible','no_failed_attempts'].includes(data.status)&&!attempts.size){defectHost.hidden=true;return;}
+      const signature=JSON.stringify([data,revision]);if(signature===defectSignature)return;
+      defectSignature=signature;defectHost.hidden=false;defectHost.replaceChildren(make('h3','飞书项目缺陷'));
+      if(!candidates.length&&!attempts.size)defectHost.append(make('p',defectMessages[data.status]||'查看最新报告后可核对本次缺陷。'));
+      for(const candidate of candidates){
+        const row=make('div'),receipt=attempts.get(candidate.attempt_id);
+        row.append(make('strong',candidate.case_name+' · '+({android:'Android',ios:'iOS'}[candidate.platform]||candidate.platform)));
+        if(receipt){row.append(defectReceipt(receipt));attempts.delete(candidate.attempt_id);}
+        if(linked&&!data.can_submit&&!receipt)row.append(make('p','当前账号无权提交飞书缺陷。'));
+        if(data.can_submit&&(!receipt||receipt.status==='needs_evidence')){
+          const start=make('button','核对并登记缺陷');
+          start.type='button';start.className='btn-sm';start.onclick=()=>openDefectForm(row,candidate,data.report_revision,start);row.append(start);
+        }
+        defectHost.append(row);
+      }
+      for(const item of attempts.values())defectHost.append(defectReceipt(item));
+    }
     function showRefreshError(message){refreshError=message;text('[data-report-message]',message);}
     async function refresh(force=false,method='GET'){
       // The parent supplies the visible-page timer; settled reports still check for delayed evidence.
@@ -187,17 +430,30 @@
         const data=await options.request(base+'/report'+(options.revision&&method==='GET'?'?'+new URLSearchParams({revision:options.revision}):''),{method,...(method==='POST'?{body:{}}:{}),signal:controller.signal});
         if(!valid())return;
         if(!data?.ok||!data.report)throw new Error(data?.error||'报告暂时不可用');
-        if(options.revision&&data.report.report_revision!==options.revision)throw new Error('报告版本不一致，请重新打开通知中的原始链接');
+        if((linked&&data.report.ui_batch_id!==options.batchId)||
+            (data.report.snapshot?.ui_batch_id&&data.report.snapshot.ui_batch_id!==options.batchId)||
+            (options.revision&&data.report.report_revision!==options.revision)){
+          render({status:'unavailable',snapshot:null});
+          throw new Error('报告批次或版本不一致，请重新打开原始链接。');
+        }
         if(refreshError&&node.querySelector('[data-report-message]').textContent===refreshError)text('[data-report-message]','');
         refreshError='';
         render(data.report);
+        try{await refreshProjectDefects(data.report.snapshot);}catch(error){if(valid())showRefreshError(error.message||'飞书缺陷状态暂不可用');}
         if(status==='not_requested'){await loadEvidence(force);}
         else try{await refreshDeliveries();}catch(error){if(valid())showRefreshError(error.message||'通知状态暂时不可用');}
-      }catch(error){if(valid()){if([401,403,404].includes(error.status))render({status:'unavailable',snapshot:null});showRefreshError(error.message||'报告读取失败，请重试');}}
+      }catch(error){if(valid()){if(linked||[401,403,404].includes(error.status))render({status:'unavailable',snapshot:null});showRefreshError(error.message||'报告读取失败，请重试');}}
       finally{clearTimeout(timeout);busy=false;nextRefreshAt=Date.now()+(status==='ready'||status==='unavailable'?15000:5000);}
     }
     function dispose(){if(!active)return;analysisView?.dispose();window.UiExecutionReplay?.close();active=false;controller?.abort();closePreview();node.replaceChildren();}
-    node.querySelector('[data-report-replay]').onclick=()=>{if(valid()&&status!=='unavailable')window.UiExecutionReplay?.open({batchId:options.batchId,request:options.request,isCurrent:()=>valid()&&status!=='unavailable'});};
+    node.querySelector('[data-report-replay]').onclick=()=>{
+      if(!valid()||status==='unavailable')return;
+      const artifacts=linkedArtifacts;
+      const request=(path,init)=>linked&&path===base+'/evidence'?
+        Promise.resolve({ok:true,artifacts}):options.request(path,init);
+      window.UiExecutionReplay?.open({batchId:options.batchId,request,
+        isCurrent:()=>valid()&&status!=='unavailable'&&artifacts===linkedArtifacts});
+    };
     node.querySelector('[data-report-close]').onclick=()=>{if(!valid())return;options.onClose?.();dispose();node.hidden=true;};
     node.querySelector('[data-report-evidence-refresh]').onclick=event=>action(event.currentTarget,()=>refresh(true));
     node.querySelector('[data-report-retry]').onclick=event=>action(event.currentTarget,()=>refresh(true,'POST'));
@@ -205,8 +461,14 @@
       const filename=await options.download(base+'/report/download?'+new URLSearchParams({format:button.dataset.reportDownload,revision}));
       return `已发起下载：${filename}。请在浏览器下载记录中确认。`;
     });});
-    node.querySelector('[data-report-copy]').onclick=event=>action(event.currentTarget,async()=>{await options.copy(snapshot.summary||'');return '测试摘要已复制。';});
+    node.querySelector('[data-report-copy]').onclick=event=>action(event.currentTarget,async()=>{
+      const check=precheckSummary(snapshot);
+      const view=snapshot.presentation;
+      const summary=check?[view.title,view.time_range,check.title,check.counts].filter(Boolean).join('\n'):snapshot.summary;
+      await options.copy(summary||'');
+      return '测试摘要已复制。';
+    });
     refresh();return {refresh,dispose};
   }
-  window.UiBatchReport={mount};
+  window.UiBatchReport={mount,precheckSummary};
 })();

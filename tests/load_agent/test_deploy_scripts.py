@@ -195,6 +195,17 @@ def test_package_contains_agent_context_and_excludes_private_runtime_files(tmp_p
         archive = Path(result.stdout.strip().splitlines()[-1])
         with tarfile.open(archive) as stream:
             names = set(stream.getnames())
+            # A clean release must support the workbench generation and mobile Runner path.
+            runtime_manifest = "midscene-task-platform/deploy/requirement-intake/runtime-files.txt"
+            runtime_files = stream.extractfile(runtime_manifest).read().decode().splitlines()
+            assert {"mobile_app_environment.py", "runner_mobile_overlay.py",
+                    "scripts/mobile_android_overlay.py", "scripts/mobile_ios_overlay.py",
+                    "scripts/requirement_design_evaluation.py"}.issubset(runtime_files)
+            required = runtime_files + ["task_server/services/requirement_design_model.py",
+                                        "task_server/services/requirement_coverage.py",
+                                        "task_server/services/requirement_scripts.py",
+                                        "ai_skills/prompts/scenario_designer.v1.md", "js/ui-simple-entry.js"]
+            assert all("midscene-task-platform/" + path in names for path in required)
             assert "midscene-task-platform/load_agent/Dockerfile" in names
             assert "midscene-task-platform/deploy/load-agent/docker-compose.yml" in names
             assert "midscene-task-platform/deploy/load-agent/install.sh" in names

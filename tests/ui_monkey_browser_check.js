@@ -39,6 +39,7 @@ async function fixture(t, execute=true, edit=true) {
     return json({items:[],apps:[],groups:[],devices:[]});
   });
   await page.goto('http://workbench.test/');
+  await page.getByRole('navigation',{name:'平台导航'}).getByRole('button',{name:'更多工具',exact:true}).click();
   await page.getByRole('button',{name:'Monkey 稳定性测试',exact:true}).click();
   await page.getByLabel('测试应用',{exact:true}).selectOption('demo');
   return {page,writes};
@@ -125,7 +126,7 @@ test('leaving an active detail cancels polling and stale devices cannot enter a 
   await page.route('**/api/ui-monkey/runs/monkey_test',async route=>{polls++;return route.fallback();});
   await page.getByRole('button',{name:'开始 Monkey 测试'}).click();
   await page.getByText('执行事件 3 <img src=x>',{exact:true}).waitFor();
-  await page.getByRole('button',{name:'开始测试',exact:true}).click();
+  await page.getByRole('button',{name:'真机测试',exact:true}).click();
   const before=polls;
   await new Promise(r=>setTimeout(r,2700));
   assert.equal(polls,before);

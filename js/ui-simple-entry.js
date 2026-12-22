@@ -5,6 +5,7 @@ let uiSimpleEpoch=0;
 let uiCaseCreationEpoch=0;
 let uiCaseDraftHandle=null;
 let uiSchedulePage=null;
+let uiScheduleReturn=null;
 let uiMonkeyPage=null;
 let uiBuildPage=null;
 let uiSimpleStartSelection=null;
@@ -26,6 +27,7 @@ function confirmUiCaseDraftLeave(){
   return window.confirm('当前用例有未保存的修改，离开后这些修改可能丢失。确认离开吗？');
 }
 function leaveUiSimpleWorkflow({discardReportIntent=false}={}){
+  window.WorkbenchDelivery?.dispose();
   uiSchedulePage?.dispose();uiSchedulePage=null;
   uiBuildPage?.dispose();uiBuildPage=null;
   uiMonkeyPage?.dispose();uiMonkeyPage=null;
@@ -46,6 +48,7 @@ function leaveUiSimpleWorkflow({discardReportIntent=false}={}){
   uiSimplePictures.clear();
 }
 function resetUiSimpleWorkflow(){
+  uiScheduleReturn=null;
   uiSimpleStartSelection=null;
   uiStartCreationIntent=null;
   uiSimpleEpoch++;uiSimpleEnabled=false;uiSimpleEvidenceAvailable=false;
@@ -108,19 +111,34 @@ function uiSimpleReportIntent(){
   const query=new URLSearchParams(window.location.search);
   if(query.getAll('ui_batch').length!==1||query.getAll('report_revision').length>1)return null;
   const batchId=query.get('ui_batch'),revision=query.get('report_revision');
-  return /^uib_[a-f0-9]{32}$/.test(batchId||'')&&(revision===null||/^[a-f0-9]{64}$/.test(revision))?{batchId,revision:revision||''}:null;
+  if(!/^uib_[a-f0-9]{32}$/.test(batchId||'')||(revision!==null&&!/^[a-f0-9]{64}$/.test(revision)))return null;
+  const intent={batchId,revision:revision||''},attempts=query.getAll('ui_attempt');
+  if(query.get('ui_origin')==='schedule'){
+    intent.fromSchedule=true;
+    const platform=query.get('ui_schedule_platform'),date=query.get('ui_schedule_date');
+    if((platform==='android'||platform==='ios')&&/^\d{4}-\d{2}-\d{2}$/.test(date||''))intent.scheduleSelection={platform,date};
+  }
+  if(attempts.length)intent.attemptId=attempts.length===1&&/^[A-Za-z0-9_-]{1,128}$/.test(attempts[0])?attempts[0]:'';
+  return intent;
 }
 function clearUiSimpleReportIntent(expected){
   const current=uiSimpleReportIntent();
-  if(!current||(expected&&(expected.batchId!==current.batchId||expected.revision!==current.revision)))return;
-  const url=new URL(window.location.href);url.searchParams.delete('ui_batch');url.searchParams.delete('report_revision');
+  if(!current||(expected&&(expected.batchId!==current.batchId||expected.revision!==current.revision||expected.attemptId!==current.attemptId)))return;
+  const url=new URL(window.location.href);url.searchParams.delete('ui_batch');url.searchParams.delete('report_revision');url.searchParams.delete('ui_attempt');url.searchParams.delete('ui_origin');
+  url.searchParams.delete('ui_schedule_platform');url.searchParams.delete('ui_schedule_date');
   window.history.replaceState(window.history.state,'',url.pathname+url.search+url.hash);
 }
 function preferUiSimpleReport(){
+  if(window.WorkflowNavigation?.initialView() && canUseTaskWorkbench()){
+    activeWorkflow='ai_practice';return true;
+  }
+  if(location.hash.startsWith('#qa-story=') && canUseTaskWorkbench()){
+    activeWorkflow='ai_practice';return true;
+  }
   if(new URLSearchParams(location.search).get('view')==='mobile-builds'&&canAccessWorkflow('ui_builds')){
     activeWorkflow='ui_builds';return true;
   }
-  if(/^[a-f0-9]{64}$/.test(new URLSearchParams(location.search).get('visual_compare')||'')&&canUseTaskWorkbench()){
+  if(['visual_compare','design_source','requirement_command'].some(k=>/^[a-f0-9]{64}$/.test(new URLSearchParams(location.search).get(k)||''))&&canUseTaskWorkbench()){
     activeWorkflow='ai_practice';return true;
   }
   if(!isUiSimpleAvailable('ui_reports')||!hasPermission('ui.view')||!uiSimpleReportIntent())return false;
@@ -147,8 +165,10 @@ function showUiSimpleWorkflow(){
   }
   if(activeWorkflow==='ui_schedules'){
     if(!canAccessWorkflow('ui_schedules'))return false;
+    const returnSelection=uiScheduleReturn?.identity===uiSimpleIdentity()?uiScheduleReturn.selection:null;
+    uiScheduleReturn=null;
     uiSchedulePage=window.UiSchedules.mount(page,{request:apiRequest,identity:uiSimpleIdentity,
-      canEdit:()=>hasPermission('ui.edit')&&hasPermission('ui.execute')});
+      returnSelection,canEdit:()=>hasPermission('ui.edit')&&hasPermission('ui.execute')});
     return true;
   }
   const reportIntent=activeWorkflow==='ui_reports'?uiSimpleReportIntent():null,identity=uiSimpleIdentity();
@@ -160,9 +180,15 @@ function showUiSimpleWorkflow(){
       if(identity!==uiSimpleIdentity()||activeWorkflow!=='ui_library'||!page.isConnected||!hasPermission('ui.execute'))return;
       uiSimpleStartSelection={identity,selection};activateWorkflow('ui_start');
     },
-    request:apiRequest,identity:uiSimpleIdentity,canAdmit:()=>uiSimpleEnabled,canExecute:()=>hasPermission('ui.execute'),canNotify:()=>hasPermission('platform.notify'),reportIntent,loadPicture:loadUiSimplePicture,releasePicture:releaseUiSimplePicture,loadEvidenceImage:loadUiBatchImage,
+    request:apiRequest,identity:uiSimpleIdentity,canAdmit:()=>uiSimpleEnabled,canExecute:()=>hasPermission('ui.execute'),canNotify:()=>hasPermission('platform.notify'),reportIntent,loadPicture:loadUiSimplePicture,releasePicture:releaseUiSimplePicture,loadEvidenceImage:loadUiBatchImage,loadEvidenceReport:(path,options)=>loadUiBatchArtifact(path,'text/html',options),
     canRefreshPictures:()=>!!uiSimpleIdentity()&&hasPermission('ui.view')&&hasPermission('platform.configure')&&(currentAccessProfile.is_superuser===true||currentAccessProfile.scope?.ui_apps==='*'),
     onReportClose:intent=>{if(uiSimpleIdentity()===identity)clearUiSimpleReportIntent(intent);},
+    onReturnToSchedule:reportIntent?.fromSchedule&&canAccessWorkflow('ui_schedules')?()=>{
+      if(uiSimpleIdentity()!==identity||activeWorkflow!=='ui_reports')return;
+      const previous={identity,selection:reportIntent.scheduleSelection};
+      uiScheduleReturn=previous;
+      activateWorkflow('ui_schedules').finally(()=>{if(uiScheduleReturn===previous)uiScheduleReturn=null;});
+    }:undefined,
     download:downloadUiBatchFile,copy:async text=>{if(!await copyText(text))throw new Error('复制未完成，请重试');}
   });
   if(activeWorkflow==='ui_library')attachUiCaseCreation(page);
@@ -189,13 +215,12 @@ function showAiPractice(){
   document.getElementById('app')?.classList.add('ui-simple-active');
   const area=document.getElementById('editor-area');area.classList.remove('editor-open');area.replaceChildren();
   const page=document.createElement('div');page.className='ui-simple-page ui-practice-page';page.dataset.practiceWorkbench='';
-  page.innerHTML='<div class="ui-simple-heading"><div><div class="workflow-kicker">测试工作台</div><h1>从这里开始测试</h1><p>从需求选择回归范围，查看真机和接口结果，跟进失败原因与缺陷。</p></div></div>';
-  area.append(page);toggleLibrary(false);attachTaskWorkbench(page);organizePracticePanels(page);return true;
+  page.innerHTML='<div class="ui-simple-heading"><h1>测试工作台</h1></div>';
+  area.append(page);toggleLibrary(false);attachTaskWorkbench(page);organizePracticePanels(page);mountWorkbenchNavigation(page);return true;
 }
 function organizePracticePanels(page){
   const topics=[
     ['测试工具', [
-      ['需求生成测试设计','从需求材料生成测试用例'],
       ['查看任务的 AI 生成状态','查询接口用例是否生成成功'],
       ['测试知识检索','查找已有的测试经验'],
       ['工具执行','选择测试套件并查看执行结果']]],
@@ -215,6 +240,7 @@ function organizePracticePanels(page){
   for(const [heading,items] of topics){
     const section=document.createElement('section');
     section.className='workbench-tool-group';
+    section.dataset.workbenchAreas=heading==='历史专项报告'?'reports':'tools';
     const title=document.createElement('h2');
     title.textContent=heading;
     section.append(title);
@@ -232,21 +258,300 @@ function organizePracticePanels(page){
     if(section.childElementCount>1)page.append(section);
   }
 }
+function attachWorkbenchActions(page) {
+  const groups = [
+    ['reports', '报告与后续处理', [
+      ['ui_reports', '我的真机报告'], ['agent_history', '自动化运行记录'], ['agent_confirm', '待我确认'],
+      ['failure_analysis', '查看失败原因'], ['bug_drafts', '缺陷草稿'], ['reports', '历史任务报告'],
+    ]],
+    ['tools', '用例准备', [
+      ['generate', 'AI 生成用例', '从材料整理测试场景'],
+      ['device_recorder', '操作录制', '记录手机上的操作步骤'],
+      ['assets', '用例资产', '管理已验证用例和历史版本'],
+      ['yaml_edit', '脚本编辑', '查看和修改自动化步骤'],
+    ]],
+    ['tools', '测试执行', [
+      ['ui_builds', '发包验收', '查看安装包和自动测试进度'],
+      ['ui_schedules', '定时任务', '查看计划和最近一轮结果'],
+      ['ui_monkey', 'Monkey 稳定性测试', '检查崩溃和异常中断'],
+      ['mobile_tracking', '埋点测试', '检查操作有没有按预期上报'],
+    ]],
+    ['tools', '调试执行', [
+      ['execute', '脚本调试', '检查单条用例或整份脚本'],
+      ['dashboard', 'Agent 调试', '查看 AI 如何安排和执行测试'],
+      ['baseline', '同步至 Sonic 平台', '核对待同步的脚本与项目'],
+    ]],
+  ];
+  const toolList = document.createElement('div');
+  toolList.className = 'wb-tool-list';
+  toolList.dataset.workbenchAreas = 'tools';
+  for (const [view, title, entries] of groups) {
+    const available = entries.filter(([key]) => canAccessWorkflow(key));
+    const showApiReports = view === 'reports' && hasPermission('api.view');
+    if (!available.length && !showApiReports) continue;
+    const panel = document.createElement('section');
+    panel.className = 'workbench-project workbench-action-panel';
+    panel.dataset.workbenchAreas = view;
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    panel.append(heading);
+    const actions = document.createElement('div');
+    panel.append(actions);
+    if (showApiReports) {
+      const apiReports = document.createElement('a');
+      apiReports.href = '/api-test/#/reports';
+      apiReports.textContent = '全部接口报告';
+      actions.append(apiReports);
+    }
+    for (const [key, label, hint] of available) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.dataset.wbDestination = key;
+      if (hint) {
+        button.setAttribute('aria-label', label);
+        const detail = document.createElement('small');
+        detail.textContent = hint;
+        detail.id = 'wb-help-' + key;
+        button.setAttribute('aria-describedby', detail.id);
+        button.append(detail);
+      }
+      button.onclick = () => {
+        if (!panel.isConnected || !canAccessWorkflow(key)) return;
+        if (key === 'mobile_tracking') window.MobileTrackingPage?.open();
+        else activateWorkflow(key);
+      };
+      actions.append(button);
+    }
+    if (view === 'tools') toolList.append(panel);
+    else page.querySelector('.ui-practice-tasks').after(panel);
+  }
+  if (toolList.childElementCount) page.querySelector('.ui-practice-tasks').after(toolList);
+}
+
+// Keep one instance of each control so navigation preserves input, permissions and receipts.
+function organizeWorkbenchHome(page) {
+  const cards = page.querySelector('.ui-practice-tasks');
+  const release = cards.querySelector('[data-entry="release"]');
+  const daily = cards.querySelector('[data-entry="regression"]');
+  const queue = page.querySelector('.wb-queue');
+  const patrol = page.querySelector('[data-practice-patrol]');
+  const recent = page.querySelector('[aria-label="最近真机测试结果"]');
+  const command = page.querySelector('.workbench-command');
+  const tools = page.querySelector('.ui-practice-quick-links');
+  if (command) cards.before(command);
+  if (tools) cards.after(tools);
+  for (const card of [release, daily]) {
+    if (!card) continue;
+    const bar = document.createElement('header');
+    bar.className = 'wb-section-heading';
+    card.querySelector('p')?.remove();
+    bar.append(...card.children);
+    card.append(bar);
+  }
+  if (release && queue) release.append(queue);
+  if (daily && patrol) daily.append(patrol);
+  if (recent) {
+    const side = document.createElement('div');
+    side.className = 'wb-side';
+    cards.append(side);
+    if (daily) side.append(daily);
+    const anchor = document.createComment('reports');
+    recent.before(anchor);
+    page.addEventListener('workbench:section-selected', event => {
+      if (event.detail === 'home') side.append(recent);
+      else anchor.after(recent);
+    });
+  }
+  const todo = command?.querySelector('.workbench-command-heading button');
+  if (todo && release) {
+    release.querySelector('header').append(todo);
+    if (!command.querySelector('form')) command.remove();
+  }
+}
+
+function attachWorkbenchFinder(page, heading) {
+  const entries = [
+    ['home', '我的需求', '飞书 版本 进度 设计 评审 用例 需求链接', '.wb-queue input'],
+    ['daily', '每日回归', '巡检 今天 定时测试', '[data-entry="regression"] h2'],
+    ['home', '生成版本测试报告', '发版 总结 风险 覆盖率', '.workbench-command input'],
+    ['requirements', '按版本查看需求', '飞书 节点 负责人 跟进', '.workbench-versions h2'],
+    ['reports', '执行报告', '查看结果 失败原因 真机 接口', '.workbench-action-panel h2'],
+  ].filter(([, , , selector]) => page.querySelector(selector));
+  for (const el of page.querySelectorAll('[data-delivery-key]')) {
+    const hints = {knowledge:'需求 历史 经验 补录 撤回', visual:'截图 差异 基准 手机 回归', web:'网页 浏览器 PC 冒烟 回归 构建'};
+    entries.push(['requirements',el.textContent,hints[el.dataset.deliveryKey],el]);
+  }
+  for (const action of page.querySelectorAll('.ui-practice-quick-links [data-practice-workflow], [data-practice-resume-drafts], [data-practice-create-case]')) {
+    if (action.disabled || action.hidden || ['failure_analysis','ui_reports'].includes(action.dataset.practiceWorkflow)) continue;
+    const hint = action.dataset.practiceWorkflow === 'ui_start' ? '开始 真机 测试 设备' :
+      action.dataset.practiceWorkflow === 'ui_library' ? '查找 编辑 测试用例' : '测试用例 继续';
+    entries.push(['home',action.textContent,hint,action]);
+  }
+  const synonyms = {
+    ui_builds:'安装包 转测 发版 Android iOS', ui_schedules:'定时回归 每日 计划', ui_monkey:'闪退 崩溃 卡死',
+    failure_analysis:'报错 失败原因 排查', bug_drafts:'bug 提缺陷 飞书', mobile_tracking:'上报 数据统计',
+    ui_reports:'冒烟 回归 结果', device_recorder:'录屏 录制', generate:'写用例 需求文档',
+  };
+  for (const action of page.querySelectorAll('[data-wb-destination]')) {
+    const key = action.dataset.wbDestination;
+    entries.push([action.closest('[data-workbench-areas]').dataset.workbenchAreas,
+      action.firstChild.textContent, [action.querySelector('small')?.textContent, synonyms[key]].filter(Boolean).join(' '), action]);
+  }
+  for (const [view, name, hint] of [['history','执行记录','批次 运行进度 安装包'], ['issues','失败与缺陷','受阻 异常 待确认']]) {
+    const target = '.desk-panel[data-workbench-areas="' + view + '"] h2';
+    if (page.querySelector(target)) entries.push([view,name,hint,target]);
+  }
+  for (const button of document.querySelectorAll('#workflow-nav [data-nav-group=settings] [data-workflow]')) {
+    if (!button.hidden && canAccessWorkflow(button.dataset.workflow)) {
+      entries.push(['settings',button.querySelector('.workflow-name')?.textContent || button.textContent,'设置 配置 管理',button]);
+    }
+  }
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'wb-finder-trigger';
+  trigger.textContent = '找功能';
+  trigger.setAttribute('aria-haspopup','dialog');
+  heading.querySelector('[data-practice-create-case]')?.before(trigger);
+  if (!trigger.isConnected) heading.append(trigger);
+  trigger.onclick = () => {
+    const dialog = document.createElement('dialog');
+    dialog.className = 'wb-finder';
+    dialog.setAttribute('aria-label', '找功能');
+    dialog.innerHTML = '<header><h3>想做什么？</h3><button type="button">关闭</button></header>' +
+      '<input type="search" aria-label="搜索功能" placeholder="比如安装包、评审、闪退、提缺陷" autofocus><div></div>';
+    page.append(dialog);
+    const input = dialog.querySelector('input');
+    const list = dialog.querySelector('div');
+    dialog.querySelector('button').onclick = () => dialog.close();
+    dialog.onclose = () => dialog.remove();
+    function draw() {
+      list.replaceChildren();
+      const words = input.value.trim().toLowerCase().split(/\s+/);
+      for (const [view, name, hint, dest] of entries) {
+        if (!words.every(word => (name + ' ' + hint).toLowerCase().includes(word))) continue;
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.textContent = name;
+        const subtitle = document.createElement('small');
+        subtitle.textContent = {home:'我的工作台',requirements:'需求与发版',daily:'每日回归',history:'执行记录',issues:'失败与缺陷',reports:'测试报告',tools:'更多工具',settings:'平台设置'}[view];
+        option.append(subtitle);
+        option.onclick = () => {
+          dialog.close();
+          if (!page.isConnected) return;
+          if (typeof dest !== 'string') {
+            if (view === 'settings' && (dest.hidden || !canAccessWorkflow(dest.dataset.workflow))) return;
+            if (dest.isConnected) dest.click();
+            return;
+          }
+          if (page.dataset.reportView === 'open') page.querySelector('.wb-report-toggle')?.click();
+          page.dispatchEvent(new CustomEvent('workbench:section', {detail:view}));
+          const target = page.querySelector(dest);
+          if (!target) return;
+          if (dest === '.workbench-command input' && !target.value) {
+            target.value = '生成版本测试报告 ';
+            target.dispatchEvent(new Event('input'));
+          }
+          if (target.tagName !== 'INPUT') target.tabIndex = -1;
+          target.focus();
+          target.scrollIntoView({block:'center'});
+        };
+        list.append(option);
+      }
+      if (!list.childElementCount) list.textContent = '没有匹配的功能，试试更短的词。';
+    }
+    input.oninput = draw;
+    input.onkeydown = event => {
+      if (event.key === 'Enter' && !event.isComposing && list.childElementCount === 1) {
+        event.preventDefault();
+        list.firstElementChild.click();
+      }
+    };
+    draw();
+    dialog.showModal();
+  };
+}
+
+function mountWorkbenchNavigation(page) {
+  attachWorkbenchActions(page);
+  organizeWorkbenchHome(page);
+  const extraViews = window.WorkflowNavigation?.attach(page) || [];
+  window.WorkbenchDelivery?.attach(page);
+  const heading = page.querySelector('.ui-simple-heading');
+  const children = [...page.children].filter(node => node !== heading);
+  for (const node of children) {
+    if (node.dataset.workbenchAreas) continue;
+    if (node.matches('.ui-practice-tasks')) node.dataset.workbenchAreas = 'home';
+    else if (node.matches('[aria-label="最近真机测试结果"]')) node.dataset.workbenchAreas = 'home reports';
+    else if (node.matches('[data-requirement-design]')) node.dataset.workbenchAreas = 'requirements';
+    else node.dataset.workbenchAreas = 'tools';
+  }
+  const nav = document.createElement('nav');
+  nav.className = 'workbench-view-nav';
+  nav.setAttribute('aria-label', '工作台栏目');
+  heading.after(nav);
+  attachWorkbenchFinder(page, heading);
+  const views = new Map();
+  const groups = [['home','概览'], ['requirements','需求与发版'], ['daily','每日回归'], ['reports','测试报告'], ['tools','更多工具']];
+  function select(key) {
+    if (!views.has(key)) return;
+    page.scrollTop = 0;
+    page.dataset.workbenchView = key;
+    for (const [name, button] of views) {
+      if (!button) continue;
+      button.setAttribute('aria-pressed', String(name === key));
+      if (name === key) button.setAttribute('aria-current','page');
+      else button.removeAttribute('aria-current');
+    }
+    for (const node of children) node.hidden = !node.dataset.workbenchAreas.split(' ').includes(key);
+    page.dispatchEvent(new CustomEvent('workbench:section-selected', {detail: key}));
+    window.WorkflowNavigation?.sync();
+  }
+  for (const [key, title] of groups) {
+    if (key !== 'home' && !children.some(node => node.dataset.workbenchAreas.split(' ').includes(key))) continue;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = title;
+    if (key === 'home') button.setAttribute('aria-label','我的工作台');
+    button.onclick = () => {
+      if (key === 'home') {
+        if (page.dataset.reportView === 'open') page.querySelector('.wb-report-toggle')?.click();
+        else page.dispatchEvent(new Event('workbench:overview'));
+      }
+      select(key);
+    };
+    views.set(key, button);
+    nav.append(button);
+  }
+  for (const key of extraViews) if (!views.has(key)) views.set(key, null);
+  page.addEventListener('workbench:section', event => select(event.detail));
+  const url = new URLSearchParams(location.search);
+  const initial = location.hash.startsWith('#qa-story=') || url.has('requirement_command') ? 'home' : url.has('visual_compare') ? 'tools' : url.has('design_source') ? 'requirements' : url.get('workbench_view');
+  select(views.has(initial) ? initial : 'home');
+  window.WorkflowNavigation?.mounted(page);
+}
+
 function attachTaskWorkbench(page){
   const identity=uiSimpleIdentity(),epoch=uiSimpleEpoch;
   const current=()=>page.isConnected&&activeWorkflow==='ai_practice'&&identity===uiSimpleIdentity()&&epoch===uiSimpleEpoch&&canUseTaskWorkbench();
   const canOpen=key=>typeof canAccessWorkflow==='function'&&canAccessWorkflow(key);
   const cards=document.createElement('section');cards.className='ui-practice-tasks';cards.setAttribute('aria-label','选择测试任务');
-  cards.innerHTML='<article><h2>开始 UI 测试</h2><p>选择应用、用例和手机，可用于发版回归。</p><button type="button" data-practice-workflow="ui_start">选择用例和手机</button></article><article><h2>API 测试</h2><p>管理接口资产、用例、执行结果和基线。</p><span data-practice-api-slot></span></article><article><h2>我的测试</h2><p>查看自己发起的测试结果、步骤、截图和报告。</p><button type="button" data-practice-workflow="ui_reports">查看测试结果</button></article>';
+  const tools=document.createElement('nav');tools.className='ui-practice-quick-links';tools.setAttribute('aria-label','常用工具');
+  tools.innerHTML='<span>常用工具</span><button type="button" data-practice-workflow="ui_start">选择用例和手机</button><span data-practice-api-slot></span><button type="button" data-practice-workflow="ui_reports">查看测试结果</button>';
   if (canOpen('failure_analysis')) {
-    const investigation = document.createElement('article');
-    investigation.innerHTML = '<h2>调查失败</h2><p>查看失败步骤、原始证据和缺陷草稿。</p><button type="button" data-practice-workflow="failure_analysis">查看失败原因</button>';
-    cards.append(investigation);
+    const investigation = document.createElement('button');
+    investigation.type = 'button';
+    investigation.textContent = '查看失败原因';
+    investigation.dataset.practiceWorkflow = 'failure_analysis';
+    tools.append(investigation);
   }
-  page.append(cards);
+  tools.dataset.workbenchAreas='home';
+  const patrol=document.createElement('div');patrol.dataset.practicePatrol='';patrol.dataset.workbenchAreas='home';
+  page.append(cards,tools,patrol);
+  window.RegressionPatrol?.sync();
   window.WorkbenchProject?.attach(page, current);
-  for(const button of cards.querySelectorAll('[data-practice-workflow]')){const key=button.dataset.practiceWorkflow;button.disabled=!canOpen(key);if(button.disabled)button.title='当前账号无权使用或服务暂不可用';button.onclick=()=>{if(current()&&canOpen(key))activateWorkflow(key);};}
-  const apiSlot=cards.querySelector('[data-practice-api-slot]');
+  for(const button of tools.querySelectorAll('[data-practice-workflow]')){const key=button.dataset.practiceWorkflow;button.disabled=!canOpen(key);if(button.disabled)button.title='当前账号无权使用或服务暂不可用';button.onclick=()=>{if(current()&&canOpen(key))activateWorkflow(key);};}
+  const apiSlot=tools.querySelector('[data-practice-api-slot]');
   if(hasPermission('api.view')){const link=document.createElement('a');link.dataset.practiceApi='';link.href='/api-test/';link.textContent='打开 API 测试';link.onclick=event=>{if(!current()||!hasPermission('api.view'))event.preventDefault();};apiSlot.append(link);}
   else apiSlot.textContent='需要 API 查看权限，请联系管理员。';
   if(hasPermission('api.view'))attachPracticeAiResults(page,current);
@@ -632,7 +937,7 @@ function attachRequirementDesign(page,current){
       if(body){options.method='POST';options.body=JSON.stringify(body);}
       const response=await nativeFetch(url,options);
       if(!response.ok){
-        if((url===path+'/collection'||url===path+'/installed-qa')&&[400,409].includes(response.status)){
+        if([path+'/collection',path+'/installed-qa',path+'/page-loading-probe'].includes(url)&&[400,409].includes(response.status)){
           const issue=await response.json().catch(()=>({}));
           if(typeof issue.error==='string')throw Object.assign(Error(issue.error.slice(0,250)),{status:response.status,userMessage:true});
         }
@@ -899,13 +1204,63 @@ function attachRequirementDesign(page,current){
       }
     };
   }
+  function loadingProbe(row,run,material){
+    const ref=material?.requirement_ref;
+    if(!hasPermission('ui.execute')||run.status!=='completed'||ref?.app_id!=='com.kfb.model'||
+        ref.source!=='feishu-project:67a45d4c1b9ba3fa23a3ca0a'||ref.requirement_id!=='7169491764')return;
+    const section=document.createElement('section');row.append(section);
+    write(section,'h4','16 页加载测量');
+    const label=write(section,'label','QA 测试机 ');
+    const platform=document.createElement('select');label.append(platform);
+    for(const [os,name] of [['android','Android · OPPO Reno9'],['ios','iOS · iPhone 13']]){
+      write(platform,'option',name).value=os;
+    }
+    write(section,'p','逐页采集 500 毫秒加载证据。iOS 已安装 2.0.5 时，报告标记为对照。');
+    const button=write(section,'button','运行 16 页加载测量');button.type='button';button.dataset.loadingProbe='';
+    const message=write(section,'p','');message.setAttribute('role','status');
+    const active=()=>row.isConnected&&source===material&&live(serial);
+    button.onclick=async()=>{
+      if(button.disabled||!active())return;
+      const os=platform.value,key=['loading-probe',uiSimpleIdentity(),material.id,run.id,os].join(':');
+      let operation=sessionStorage.getItem(key);
+      if(!/^[a-f0-9]{32}$/.test(operation||'')){
+        operation=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,'0')).join('');
+        sessionStorage.setItem(key,operation);
+      }
+      button.disabled=platform.disabled=true;message.textContent='正在核对已安装版本并创建 QA 批次…';
+      try{
+        const {batch}=await request(path+'/page-loading-probe',{source_id:material.id,design_id:run.id,platform:os,operation_id:operation});
+        if(!active())return;
+        if(!/^uib_[0-9a-f]{32}$/.test(batch?.ui_batch_id)||batch.report_url!=='/task-manager.html?ui_batch='+batch.ui_batch_id)
+          throw Error('invalid batch');
+        sessionStorage.removeItem(key);
+        message.textContent=(batch.comparison_only?'已提交对照批次':'已提交需求验证批次')+' · '+batch.version_name+' ('+batch.version_code+') ';
+        const link=write(message,'a','查看本次运行与原始报告');link.href=batch.report_url;
+      }catch(error){
+        if(active()){
+          if([401,403].includes(error.status))failure(error,'');
+          else message.textContent=error.userMessage?error.message:'提交结果待确认，再次点击可核对同一批次。';
+        }
+      }finally{if(active())button.disabled=platform.disabled=false;}
+    };
+  }
   function renderRuns(runs){
     const snapshot=JSON.stringify(runs);
     if(snapshot===lastRuns)return;
     lastRuns=snapshot;runsBox.replaceChildren();
     if(!runs.length){write(runsBox,'p','此需求还没有生成记录。');return;}
     for(const [index,run] of runs.entries()){
-      const state=({completed:run.result?.cases?.some(c=>Object.values(c.scripts||{}).some(s=>s.ready))?'已生成可执行脚本':run.result?.checks?.partial?'草稿不完整 · 待人工复核':'已生成 · 待人工复核',running:'生成中',failed:'生成失败'})[run.status]||'状态待核验';
+      const audit=run.result?.evidence?.embedded_prd_audit;
+      const pending=audit?.source_review?.pending?.length||0;
+      const missing=audit?.uncovered_rule_ids?.length||0;
+      const deferred=Object.keys(audit?.source_review?.deferred||{}).length;
+      const ruleReviewPending=audit?.rule_review_completed===false||
+        (audit?.completed===false&&audit.rule_review_completed!==true&&audit.missing_rule_count>0);
+      const incomplete=deferred>0||ruleReviewPending||run.result?.checks?.partial||run.checks?.partial||audit?.completed===false||
+        audit?.source_review?.completed===false||pending>0||missing>0;
+      const ready=run.result?.cases?.some(c=>Object.values(c.scripts||{}).some(s=>s.ready));
+      const completed=incomplete?'草稿不完整 · 待人工复核':ready?'已生成可执行脚本':'已生成 · 待人工复核';
+      const state=({completed,running:'生成中',failed:'生成失败'})[run.status]||'状态待核验';
       const row=details(runsBox,state+' · '+uiPracticeTime(run.created*1000));
       row.open=index===0;
       write(row,'p','生成编号 '+run.id);
@@ -913,6 +1268,38 @@ function attachRequirementDesign(page,current){
       if(run.finished)write(row,'p','结束时间 '+uiPracticeTime(run.finished*1000));
       const result=run.result;
       if(result){
+        if(run.status==='completed'&&incomplete){
+          const gaps=[pending&&pending+' 处原文待复核',deferred&&deferred+' 处待确认',
+            missing&&missing+(ruleReviewPending?' 条规则待核对':' 条规则缺少用例')].filter(Boolean);
+          if(ruleReviewPending){
+            const reviewed=Array.isArray(audit.batch_progress)?audit.batch_progress.reduce((sum,b)=>sum+(Number.isSafeInteger(b?.reviewed)?b.reviewed:0),0):0;
+            const reason=(audit.rule_review_reason||audit.reason)==='model_timeout'?'覆盖核对超时':'覆盖核对未完成';
+            write(row,'p',reason+(reviewed?'，已核对 '+reviewed+' 条':'')+'。暂时无法判断哪些规则缺少用例。');
+          }
+          if(gaps.length)write(row,'p',gaps.join('，')+'。请查看下方的需求与遗漏。');
+          if(ready)write(row,'p','部分用例已有脚本，整份设计仍需复核。');
+        }
+        if(result.coverage){
+          const scope=result.coverage.requirements||[];
+          const linked=scope.filter(r=>r.case_ids.length);
+          write(row,'p','需求范围中 '+linked.length+' / '+scope.length+' 项已关联用例 · 本轮 '+result.cases.length+' 条设计');
+          if(result.coverage.page_case_ids?.length){
+            const ids=new Set(result.coverage.page_case_ids);
+            write(row,'p','逐页加载验证 '+ids.size+' 项 · 每页单独记录 · 待取得耗时和连续画面');
+            for(const [i,group] of result.coverage.page_batches.entries()){
+              const pages=details(row,'逐页验证 · 第 '+(i+1)+' 组（'+group.length+' 页）');
+              for(const id of group){
+                const item=result.cases.find(c=>c.id===id);
+                if(item)write(pages,'p',id+' · '+item.expected);
+              }
+            }
+          }
+          const matrix=details(row,'查看每项需求的用例与遗漏');
+          for(const entry of scope){
+            const hint=ruleReviewPending&&entry.audit_rule?'等待核对覆盖情况':'尚无对应用例';
+            write(matrix,'p',entry.source+' · '+entry.text+'　'+(entry.case_ids.join('、')||hint));
+          }
+        }
         const points=details(row,'测试点（'+result.points.length+'）');
         for(const point of result.points){
           write(points,'h4',point.id+' · '+point.title);write(points,'p','预期　'+point.expected);
@@ -921,6 +1308,17 @@ function attachRequirementDesign(page,current){
         const cases=details(row,'测试用例（'+result.cases.length+'）');
         for(const item of result.cases){
           write(cases,'h4',item.id+' · '+item.title);write(cases,'p','关联测试点　'+item.point_ids.join('、'));
+          if(item.review_note)write(cases,'p','待需求确认　'+item.review_note);
+          if(item.source_refs){
+            write(cases,'p','来源　'+item.source_refs.join('、'));
+            for(const ref of item.source_refs){
+              const frame=result.coverage?.figma?.[ref];
+              if(!frame)continue;
+              const link=write(cases,'a','查看 Figma '+ref+' · 节点 '+frame.node_id);
+              link.href='https://www.figma.com/design/'+encodeURIComponent(frame.file_key)+'?node-id='+encodeURIComponent(frame.node_id)+'&version-id='+encodeURIComponent(frame.version);
+              link.target='_blank';link.rel='noopener';
+            }
+          }
           for(const [platform,script] of Object.entries(item.scripts || {})){
             const label=platform==='ios'?'iOS':'Android';
             if(script.ready){
@@ -950,6 +1348,14 @@ function attachRequirementDesign(page,current){
         }
         const metadata=details(row,'模型与生成证据');
         const evidence=result.evidence||{};
+        if(Array.isArray(evidence.delivery_references) && evidence.delivery_references.length){
+          const prior=details(row,'生成时参考的历史经验 · '+evidence.delivery_references.length+' 条');
+          write(prior,'p','以下记录仅提示复核本期材料，覆盖结论以本次条款和实际用例为准。');
+          for(const item of evidence.delivery_references){
+            const type={design:'用例设计',qa:'测试报告',retest:'缺陷复测'}[item.kind]||'历史记录';
+            write(prior,'p','本期条款 '+item.source+' · '+type+' · 版本 '+item.version_id);
+          }
+        }
         write(metadata,'p','模型　'+(evidence.model||'未返回')+' · 请求模型　'+(evidence.requested_model||'未记录'));
         write(metadata,'p','请求编号　'+(evidence.request_id||'未返回'));
         if(Number.isFinite(evidence.elapsed_ms))write(metadata,'p','耗时　'+(evidence.elapsed_ms/1000).toFixed(1)+' 秒');
@@ -958,6 +1364,7 @@ function attachRequirementDesign(page,current){
       }
       const button=write(row,'button','下载证据 JSON');button.type='button';button.dataset.designExport='';
       const material=source;
+      loadingProbe(row,run,material);
       if(run.status==='completed'&&result?.cases?.length)standardExport(row,run,material);
       if(material?.requirement_ref?.source==='workbench' && result?.cases?.some(c=>Object.values(c.scripts||{}).some(s=>s.ready))){
         const trial=details(row,'用已安装的 QA 包验证脚本');
@@ -1038,6 +1445,8 @@ function attachRequirementDesign(page,current){
     selected=event.detail;
     if(panel.open)void load(selected);else panel.open=true;
   });
+  const directSource=new URLSearchParams(location.search).get('design_source');
+  if(hash(directSource)){selected=directSource;panel.open=true;queueMicrotask(()=>panel.scrollIntoView({block:'start'}));}
   select.onchange=()=>{if(hash(select.value))void load(select.value);};
   refresh.onclick=()=>void load(selected);
   generate.onclick=async()=>{
@@ -1373,43 +1782,46 @@ function attachUiCaseCreation(page){
   };
   if(imported){create.click();page.querySelector('[data-ui-case-source="text"]')?.click();}
 }
-async function loadUiBatchImage(path,kind,{signal}={}){
-  const epoch=uiSimpleEpoch,identity=uiSimpleIdentity();
-  if(!identity)throw new Error('请先登录后查看截图');
+async function loadUiBatchImage(path,kind,options){
   if(!['jpg','png'].includes(kind))throw new Error('截图格式无效');
-  const mime=kind==='jpg'?'image/jpeg':'image/png';
-  let url;try{url=new URL(path,window.location.origin);}catch(_){throw new Error('截图地址无效');}
-  if(url.origin!==window.location.origin||url.href!==url.origin+url.pathname||!/^\/ui-executions\/uib_[A-Za-z0-9_]+\/artifacts\/[a-f0-9]{64}$/.test(url.pathname))throw new Error('截图地址无效');
+  return loadUiBatchArtifact(path,kind==='jpg'?'image/jpeg':'image/png',options);
+}
+async function loadUiBatchArtifact(path,mime,{signal}={}){
+  const epoch=uiSimpleEpoch,identity=uiSimpleIdentity(),isReport=mime==='text/html';
+  const label=isReport?'报告':'截图';
+  if(!identity)throw new Error('请先登录后查看'+label);
+  let url;try{url=new URL(path,window.location.origin);}catch(_){throw new Error(label+'地址无效');}
+  if(url.origin!==window.location.origin||url.href!==url.origin+url.pathname||!/^\/ui-executions\/uib_[A-Za-z0-9_]+\/artifacts\/[a-f0-9]{64}$/.test(url.pathname))throw new Error(label+'地址无效');
   const controller=new AbortController(),abort=()=>controller.abort();
   const valid=()=>!controller.signal.aborted&&epoch===uiSimpleEpoch&&identity===uiSimpleIdentity();
-  const ensureCurrent=()=>{if(!valid()){abort();throw new DOMException('截图加载已取消','AbortError');}};
+  const ensureCurrent=()=>{if(!valid()){abort();throw new DOMException(label+'加载已取消','AbortError');}};
   if(signal?.aborted)abort();
   ensureCurrent();signal?.addEventListener('abort',abort,{once:true});uiSimplePictureRequests.add(controller);
-  let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;abort();},15000),limit=8*1024*1024;
+  let timedOut=false;const timeout=setTimeout(()=>{timedOut=true;abort();},isReport?60000:15000),limit=(isReport?64:8)*1024*1024;
   try{
-    const response=await nativeFetch('/api'+url.pathname,{headers:authHeaders(),signal:controller.signal,redirect:'error'});
+    const response=await nativeFetch('/api'+url.pathname,{headers:authHeaders(),signal:controller.signal,redirect:'error',cache:'no-store'});
     ensureCurrent();
-    if(!response.ok)throw Object.assign(new Error(response.status===403?'当前账号无权查看这张截图':`截图加载失败，请重试（${response.status}）`),{status:response.status});
-    if((response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase()!==mime)throw new Error('截图格式异常，请重试');
-    if(Number(response.headers.get('content-length'))>limit)throw new Error('截图过大，请下载后查看');
+    if(!response.ok)throw Object.assign(new Error(response.status===403?'当前账号无权查看'+label:`${label}加载失败，请重试（${response.status}）`),{status:response.status});
+    if((response.headers.get('content-type')||'').split(';')[0].trim().toLowerCase()!==mime)throw new Error(label+'格式异常，请重试');
+    if(Number(response.headers.get('content-length'))>limit)throw new Error(label+'过大，请下载后查看');
     let blob;
     if(response.body?.getReader){
       const reader=response.body.getReader(),chunks=[];let size=0;
       try{
         while(true){
           const {done,value}=await reader.read();ensureCurrent();if(done)break;
-          size+=value.byteLength;if(size>limit)throw new Error('截图过大，请下载后查看');chunks.push(value);
+          size+=value.byteLength;if(size>limit)throw new Error(label+'过大，请下载后查看');chunks.push(value);
         }
         blob=new Blob(chunks,{type:mime});
       }catch(error){await reader.cancel().catch(()=>{});throw error;}
       finally{reader.releaseLock();}
     }else blob=await response.blob();
     ensureCurrent();
-    if(blob.size>limit)throw new Error('截图过大，请下载后查看');
-    if(!blob.size)throw new Error('截图内容为空，请重试');
+    if(blob.size>limit)throw new Error(label+'过大，请下载后查看');
+    if(!blob.size)throw new Error(label+'内容为空，请重试');
     return blob;
   }catch(error){
-    if(timedOut)throw new Error('截图加载超时，请重试');
+    if(timedOut)throw new Error(label+'加载超时，请重试');
     ensureCurrent();abort();throw error;
   }finally{clearTimeout(timeout);signal?.removeEventListener('abort',abort);uiSimplePictureRequests.delete(controller);}
 }

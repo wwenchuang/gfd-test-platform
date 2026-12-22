@@ -73,3 +73,16 @@ def test_history_reads_yesterday_and_deduplicates_each_service_window(tmp_path, 
     assert rows[0]['window_end'] == yesterday and rows[0]['matches'] == {'http_5xx':2}
     with sqlite3.connect(root / 'history.sqlite3') as db:
         assert db.execute('SELECT COUNT(*) FROM windows').fetchone()[0] == 2
+
+
+def test_mobile_gap_is_counted_but_partial_window_is_not_presented_as_evidence(tmp_path, monkeypatch):
+    from test_server_log_monitor import MOBILE, monitor
+    from task_server.services import server_log_monitor_status as view
+    now = int(time.time()) // 300 * 300
+    monkeypatch.setattr(view, "STATE_PATH", tmp_path / "state.json")
+    for end, coverage in [(now - 300, "partial"), (now, "complete")]:
+        monitor.scan([MOBILE], tmp_path, end, observe_unit=lambda *_: dict(coverage=coverage, matches={"error": 1}),
+                     deliver=lambda _: "disabled")
+    rows, total, expected = view.overlapping_windows(now - 510, now - 1)
+    assert total == len(rows) == 1 and expected == 10
+    assert rows[0]["unit"] == MOBILE and rows[0]["window_end"] == now

@@ -1142,8 +1142,13 @@ function agentRunCardHtml(run, options = {}) {
   const cardMessage = agentRunCardMessage(run, lastStep, resultMeta);
   const selectable = Boolean(options.selectable && canDelete && run.runId);
   const checked = selectable && agentHistorySelection.has(run.runId);
+  const compact = Boolean(options.selectable);
+  const openActions = `
+    <button class="btn-sm" onclick="openAgentRunTrace(${jsArg(run.runId || '')})">查看轨迹</button>
+    ${resultMeta.hasReportResult ? `<button class="btn-sm primary" onclick="openAgentRunReport(${jsArg(run.runId || '')})">查看报告</button>` : ''}
+  `;
   return `
-    <div class="workflow-card agent-run-history-card ${escapeHtml(cardStatus)}">
+    <div class="workflow-card agent-run-history-card ${escapeHtml(cardStatus)}${compact ? ' agent-history-compact' : ''}">
       <div class="agent-run-card-head">
         <div class="agent-run-card-select">
           ${selectable ? `<input type="checkbox" aria-label="选择运行记录 ${escapeHtml(run.runId)}" ${checked ? 'checked' : ''} onchange="toggleAgentHistorySelection(${jsArg(run.runId)}, this.checked)">` : ''}
@@ -1151,7 +1156,8 @@ function agentRunCardHtml(run, options = {}) {
         </div>
         <span class="agent-run-card-time muted mono" title="${escapeHtml(agentRunDisplayTime(run))}">${escapeHtml(agentRunDisplayTime(run))}</span>
       </div>
-      <div class="agent-run-title">${escapeHtml(String(target).slice(0, 80))}</div>
+      <div class="agent-run-title" title="${escapeHtml(String(target))}">${escapeHtml(String(target).slice(0, 80))}</div>
+      ${compact ? `<div class="agent-history-open-actions">${openActions}</div><details class="agent-history-details" data-history-run="${escapeHtml(run.runId || '')}"><summary>运行详情与操作</summary>` : ''}
       ${agentRunResultSummaryHtml(run)}
       <div class="agent-run-progress"><div style="width:${Math.max(0, Math.min(100, progress))}%;background:${escapeHtml(agentRunProgressColor(run))};"></div></div>
       <div class="agent-run-meta">
@@ -1163,13 +1169,13 @@ function agentRunCardHtml(run, options = {}) {
       ${agentRiskDetailHtml(riskDetail, { compact: true })}
       ${confirmations.length ? `<div class="generate-hint warn">待确认 ${confirmations.length} 项：${escapeHtml(confirmations.map(item => item.title || item.type || '确认项').join('、'))}</div>` : ''}
       <div class="workflow-card-actions">
-        <button class="btn-sm" onclick="openAgentRunTrace(${jsArg(run.runId || '')})">查看轨迹</button>
-        ${resultMeta.hasReportResult ? `<button class="btn-sm primary" onclick="openAgentRunReport(${jsArg(run.runId || '')})">查看报告</button>` : ''}
+        ${compact ? '' : openActions}
         ${options.confirm && canOperateAgent() ? `<button class="btn-sm success" onclick="openAgentRunTrace(${jsArg(run.runId || '')}, 'dashboard')">处理确认</button>` : ''}
         ${canRetry ? `<button class="btn-sm" onclick="retryAgentRunById(${jsArg(run.runId || '')})">重试</button>` : ''}
         ${canCancel ? `<button class="btn-sm danger" onclick="cancelAgentRunById(${jsArg(run.runId || '')})">取消运行</button>` : ''}
         ${canDelete ? `<button class="btn-sm danger" onclick="deleteAgentRunById(${jsArg(run.runId || '')})">删除记录</button>` : ''}
       </div>
+      ${compact ? '</details>' : ''}
     </div>
   `;
 }
@@ -1196,7 +1202,7 @@ function agentRunErrorHtml(message = '读取 Agent 历史失败，请确认后�
     <div class="agent-run-summary">${escapeHtml(message)}</div>
     <div class="workflow-card-actions">
       <button class="btn-sm primary" onclick="loadAgentRunsHistory()">重试</button>
-      <button class="btn-sm" onclick="activateWorkflow('dashboard')">回Agent 工作台</button>
+      <button class="btn-sm" onclick="activateWorkflow('dashboard')">返回Agent 调试</button>
     </div>
   </div>`;
 }
@@ -1321,6 +1327,7 @@ function agentHistoryPager(total, page, pages) {
 function renderAgentHistoryPage(options = {}) {
   const area = document.getElementById('editor-area');
   if (!area) return;
+  const expanded = new Set([...area.querySelectorAll('[data-history-run][open]')].map(detail => detail.dataset.historyRun));
   const search = document.getElementById('agent-history-search');
   const searchSelection = search && document.activeElement === search
     ? { start: search.selectionStart, end: search.selectionEnd, direction: search.selectionDirection }
@@ -1350,10 +1357,10 @@ function renderAgentHistoryPage(options = {}) {
       <div class="workflow-hero">
         <div class="workflow-kicker">Agent 运行记录 · 运行轨迹 / 产物 / 失败诊断</div>
         <h2>Agent 运行记录</h2>
-        <p>这里集中查看最近 Agent 任务。点“查看轨迹”会打开 Agent 工作台，并显示该任务的状态、时间线和产物。</p>
+        <p>这里集中查看最近 Agent 任务。点“查看轨迹”会打开Agent 调试，并显示该任务的状态、时间线和产物。</p>
         <div class="workflow-card-actions">
           <button class="btn-sm primary" onclick="loadAgentRunsHistory()">刷新历史</button>
-          ${canOperateAgent() ? '<button class="btn-sm" onclick="activateWorkflow(\'dashboard\')">回Agent 工作台</button>' : ''}
+          ${canOperateAgent() ? '<button class="btn-sm" onclick="activateWorkflow(\'dashboard\')">返回Agent 调试</button>' : ''}
         </div>
       </div>
       ${canOperateAgent() ? '' : `<p class="identity-muted">${escapeHtml(agentAccessReason())}</p>`}
@@ -1379,12 +1386,13 @@ function renderAgentHistoryPage(options = {}) {
         <button class="btn-sm" onclick="clearAgentHistorySelection()" ${selectedCount ? '' : 'disabled'}>清空选择</button>
         <button class="btn-sm danger" onclick="deleteSelectedAgentRuns()" ${selectedCount ? '' : 'disabled'}>批量删除${selectedCount ? `（${selectedCount}）` : ''}</button>
       </div>
-      <div class="workflow-grid history-grid">
+      <div class="workflow-grid history-grid agent-history-list">
         ${historyHtml}
       </div>
       ${agentHistoryPager(filteredRuns.length, agentHistoryFilters.page, totalPages)}
     </div>
   `;
+  for (const detail of area.querySelectorAll('[data-history-run]')) detail.open = expanded.has(detail.dataset.historyRun);
   if (searchSelection) {
     const input = document.getElementById('agent-history-search');
     input?.focus({ preventScroll: true });
@@ -1428,7 +1436,7 @@ async function renderAgentConfirmPage(options = {}) {
         <p>Agent 只有在这里获得明确确认后，才会继续处理 YAML 草稿、平台级写操作、Sonic 套件或缺陷草稿；测试机业务风险不在这里阻断。</p>
         <div class="workflow-card-actions">
           <button class="btn-sm primary" onclick="renderAgentConfirmPage()">刷新确认项</button>
-          <button class="btn-sm" onclick="activateWorkflow('dashboard')">回Agent 工作台</button>
+          <button class="btn-sm" onclick="activateWorkflow('dashboard')">返回Agent 调试</button>
         </div>
       </div>
       <div class="workflow-grid history-grid">

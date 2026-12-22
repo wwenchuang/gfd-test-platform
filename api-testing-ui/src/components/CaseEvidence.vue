@@ -123,6 +123,7 @@ function toggleBlock(key: string): void {
         <button v-if="['FAILED','BROKEN'].includes(result.status)" data-testid="rerun-case" class="secondary-command" type="button" @click="emit('rerun', result)"><RotateCw :size="14" />仅重跑当前失败项</button>
       </div>
     </header>
+    <slot name="investigation" />
     <p v-if="!loading && cleanupEvidence === 'interrupted'" data-testid="cleanup-evidence-warning" class="field-warning" role="status">执行服务异常或中断，当前记录无法确认是否需要清理或清理是否完成；请同时查看主体与清理证据。</p>
     <p v-else-if="!loading && cleanupEvidence === 'cancelled'" data-testid="cleanup-evidence-warning" class="field-warning" role="status">执行已取消，当前记录无法确认是否需要清理或清理是否完成；请同时查看主体与清理证据。</p>
     <p v-else-if="!loading && cleanupEvidence === 'failed'" data-testid="cleanup-evidence-warning" class="field-warning" role="status">清理步骤未通过，请同时查看主体与清理步骤，核对本次数据。</p>

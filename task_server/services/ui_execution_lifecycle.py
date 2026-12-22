@@ -86,7 +86,21 @@ class UiExecutionLifecycle:
                 db.execute("UPDATE case_attempts SET status='blocked',block_code=?,block_message=? WHERE attempt_id=?", (code, message or blocker_message(code), attempt_id))
                 self._rollup(db, row['ui_batch_id'])
 
-    def reserve_attempt(self, attempt_id):
+    def finish_fixture_check(self, attempt_id, reasons, facts):
+        message = '预检阻塞，业务未执行：' + '；'.join(reasons)
+        with self._transaction() as db:
+            row = db.execute('SELECT * FROM case_attempts WHERE attempt_id=?', (attempt_id,)).fetchone()
+            if not row or row['status'] not in ('queued','blocked') or row['job_id']:
+                return
+            if db.execute('SELECT 1 FROM device_leases WHERE attempt_id=?',(attempt_id,)).fetchone():
+                return
+            result = dict(stderr=message, fixture_preflight=facts, business_executed=False)
+            db.execute('''UPDATE case_attempts SET status='failed',block_code='fixture_preflight',
+                          block_message=?,finished_ns=?,result_json=? WHERE attempt_id=?''',
+                       (message,time.time_ns(),json.dumps(result,ensure_ascii=False),attempt_id))
+            self._rollup(db,row['ui_batch_id'])
+
+    def reserve_attempt(self, attempt_id, fixture_preflight=None):
         with self._transaction() as db:
             row = db.execute('SELECT * FROM case_attempts WHERE attempt_id=?', (attempt_id,)).fetchone()
             if not row or row['status'] not in ('queued','blocked'):
@@ -96,6 +110,11 @@ class UiExecutionLifecycle:
                 return False
             if lease and lease['attempt_id'] != attempt_id:
                 return False
+            if not lease and fixture_preflight:
+                evidence = json.loads(row['result_json'] or '{}')
+                evidence['fixture_preflight'] = fixture_preflight
+                db.execute('UPDATE case_attempts SET result_json=? WHERE attempt_id=?',
+                           (json.dumps(evidence, ensure_ascii=False), attempt_id))
             if not lease:
                 db.execute('INSERT INTO device_leases VALUES(?,?,?,?,?,?,?)',
                            (row['platform'],row['runner_id'],row['device_id'],row['ui_batch_id'],attempt_id,'reserved',time.time_ns()))

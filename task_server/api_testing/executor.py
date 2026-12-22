@@ -27,6 +27,7 @@ from .services.case_service import CaseService
 from .services.environment_service import EnvironmentService
 from . import cleanup_binding
 from .response_time_warning import evaluate_response_time_warning
+from .validation import _item_value, _variables_in
 
 
 _SENSITIVE_NAME = re.compile(
@@ -198,6 +199,57 @@ class _HttpStepOutcome:
     error: str
     secrets: tuple
     raw_response: Optional[dict] = None
+    defaulted: frozenset = frozenset()
+
+
+class _CleanupInputs:
+    """A workflow output may authorize cleanup only after this run produced it."""
+
+    def __init__(self, case, row_values, dependency_overrides):
+        # A data row is a test input, not proof that this run owns a resource.
+        self.unverified = set(row_values)
+        for dep in getattr(case, "dependencies", ()):
+            self.unverified.update(dep.get("exports", ()))
+        for name, value in (dependency_overrides or {}).items():
+            if value not in (None, "", [], {}):
+                self.unverified.discard(name)
+        self.invalidate(case.extractions)
+        for stage in ("setup_steps", "cleanup_steps"):
+            for step in case.processing.get(stage, ()):
+                self.invalidate(step.get("extractions", ()))
+        # Copies and encoded values taken before execution remain old even when
+        # a later response supplies a fresh value under the source name.
+        for action in case.processing.get("pre", ()):
+            if action.get("source") in self.unverified and "target" in action:
+                self.unverified.add(action["target"])
+
+    def invalidate(self, extractions):
+        for item in extractions:
+            self.unverified.add(_item_value(item, "target"))
+
+    def accept(self, outcome):
+        for name, value in outcome.extracted.items():
+            if name not in outcome.defaulted and value not in (None, "", [], {}):
+                self.unverified.discard(name)
+
+    def missing(self, step, variables):
+        # required_variables is optional. Also check templates before the
+        # environment resolver can fill a missing output from a previous run.
+        names = _variables_in(step["request"]) | set(step.get("required_variables", ()))
+        for assertion in step.get("assertions", ()):
+            if _item_value(assertion, "enabled", True):
+                names.update(_variables_in(_item_value(assertion, "expected")))
+                names.update(_variables_in(_item_value(assertion, "path")))
+        for extraction in step.get("extractions", ()):
+            names.update(_variables_in(_item_value(extraction, "path")))
+        if step.get("only_if_variable"):
+            names.add(step["only_if_variable"])
+        queue = list(names)
+        while queue:
+            nested = _variables_in(variables.get(queue.pop())) - names
+            names.update(nested)
+            queue.extend(nested)
+        return self.unverified.intersection(names)
 
 
 @dataclass(frozen=True, repr=False)
@@ -324,6 +376,7 @@ class HttpExecutor:
         dependency_overrides=None,
         cancellation_check=None,
         phase_callback=None,
+        joint_read_only=False,
     ):
         started = time.monotonic()
         cancel = cancellation_check or self.cancellation_check
@@ -336,6 +389,9 @@ class HttpExecutor:
         secrets = ()
         try:
             case = self.case_service.get_version(case_version_id)
+            if joint_read_only:
+                from ..services.requirement_api_joint import readonly_assertions
+                readonly_assertions(case, SimpleNamespace(method=case.request["method"], path=case.request["path"]))
             self._validate_schema_definitions(case.assertions)
             for stage in ("setup_steps", "cleanup_steps"):
                 for step in case.processing.get(stage, []):
@@ -360,12 +416,16 @@ class HttpExecutor:
             setup_steps = tuple(case.processing.get("setup_steps", []))
             cleanup_steps = tuple(case.processing.get("cleanup_steps", []))
             has_workflow = bool(setup_steps or cleanup_steps)
+            cleanup_inputs = (_CleanupInputs(case, row_values, dependency_overrides)
+                              if cleanup_steps and not binding else None)
             setup_failure = None
             all_secrets = []
 
             for index, step in enumerate(setup_steps):
                 if not step.get("enabled", True):
                     continue
+                if cleanup_inputs:
+                    cleanup_inputs.invalidate(step.get("extractions", ()))
                 if self._skip_conditional_step(callback, trace, "setup", index, step, variables):
                     continue
                 missing = self._missing_step_variables(step, variables)
@@ -399,9 +459,13 @@ class HttpExecutor:
                 if outcome.status != "PASSED":
                     setup_failure = outcome
                     break
+                if cleanup_inputs:
+                    cleanup_inputs.accept(outcome)
                 variables.update(copy.deepcopy(outcome.extracted))
 
             main_outcome = None
+            if cleanup_inputs:
+                cleanup_inputs.invalidate(case.extractions)
             if setup_failure is None:
                 main_outcome = self._execute_http_step(
                     case.request,
@@ -413,9 +477,14 @@ class HttpExecutor:
                     callback,
                     trace,
                     record_main_phases=True,
+                    joint_read_only=joint_read_only,
                     binding_context=source_context if binding else None,
                 )
                 all_secrets.extend(main_outcome.secrets)
+                if cleanup_inputs:
+                    # A failed business assertion can still return a newly
+                    # created task ID. Only actual response values qualify.
+                    cleanup_inputs.accept(main_outcome)
                 variables.update(copy.deepcopy(main_outcome.extracted))
                 extracted = copy.deepcopy(main_outcome.extracted)
                 self._apply_processing(case.processing.get("post", []), extracted)
@@ -450,9 +519,12 @@ class HttpExecutor:
                         {"type": "json_path", "path": "$.code", "operator": "equals", "expected": 0},
                         {"type": "json_path", "path": cleanup_binding.DETAIL_FIELD, "operator": "equals", "expected": value},
                     ]
+                missing = self._missing_step_variables(step, variables)
+                if cleanup_inputs:
+                    missing = sorted(set(missing) | cleanup_inputs.missing(step, variables))
+                    cleanup_inputs.invalidate(step.get("extractions", ()))
                 if self._skip_conditional_step(callback, trace, "cleanup", index, step, variables):
                     continue
-                missing = self._missing_step_variables(step, variables)
                 if missing:
                     self._emit_skipped_step(
                         callback, trace, "cleanup", index, step, missing
@@ -484,6 +556,8 @@ class HttpExecutor:
                 all_secrets.extend(step_secrets)
                 if outcome.status == "PASSED":
                     variables.update(copy.deepcopy(outcome.extracted))
+                    if cleanup_inputs:
+                        cleanup_inputs.accept(outcome)
                 if outcome.status != "PASSED" and cleanup_problem is None:
                     cleanup_problem = outcome
 
@@ -699,6 +773,7 @@ class HttpExecutor:
         *,
         record_main_phases,
         binding_context=None,
+        joint_read_only=False,
     ):
         request_view = {}
         response_view = {}
@@ -789,6 +864,10 @@ class HttpExecutor:
                     callback, trace, "request", {"request": request_view}
                 )
             request_options = {}
+            if joint_read_only:
+                from ..services.requirement_api_joint import require_readonly_request
+                require_readonly_request({**rendered, "headers": headers}, request["path"])
+                request_options["follow_redirects"] = False
             if binding_context is not None:
                 expected_path = cleanup_binding.LIST_PATH if record_main_phases else cleanup_binding.DETAIL_PATH
                 context = cleanup_binding.checked_context(base_url, url, expected_path, headers)
@@ -894,11 +973,9 @@ class HttpExecutor:
             else:
                 status, category = "PASSED", ""
             if status != "PASSED":
+                defaulted = frozenset()
                 if extraction_views:
-                    extracted = self._extract_available_values(
-                        extraction_views,
-                        response,
-                    )
+                    extracted, defaulted = self._extract_response_values(extraction_views, response, partial=True)
                     if record_main_phases and extracted:
                         self._emit_phase(
                             callback,
@@ -920,9 +997,11 @@ class HttpExecutor:
                     ),
                     response_secrets,
                     raw_response,
+                    defaulted,
                 )
+            defaulted = frozenset()
             if extraction_views:
-                extracted = extract_values(extraction_views, response)
+                extracted, defaulted = self._extract_response_values(extraction_views, response)
                 if record_main_phases:
                     self._emit_phase(
                         callback,
@@ -940,6 +1019,7 @@ class HttpExecutor:
                 "",
                 response_secrets,
                 raw_response,
+                defaulted,
             )
         except Exception as exc:
             status, category, error = self._exception_details(exc)
@@ -955,14 +1035,28 @@ class HttpExecutor:
             )
 
     @staticmethod
-    def _extract_available_values(extractions, response):
+    def _extract_response_values(extractions, response, *, partial=False):
+        # Keep optional defaults for normal variable rendering, but distinguish
+        # a fallback from an identical value returned by the server.
+        if not partial and all(item.required for item in extractions):
+            return extract_values(extractions, response), frozenset()
         values = {}
+        defaulted = set()
         for extraction in extractions:
+            strict = copy.copy(extraction)
+            strict.required = True
             try:
-                values.update(extract_values((extraction,), response))
-            except (JsonPathError, KeyError, AssertionDefinitionError):
-                continue
-        return values
+                values.update(extract_values((strict,), response))
+            except (JsonPathError, KeyError):
+                if not extraction.required:
+                    values[extraction.target] = copy.deepcopy(extraction.default)
+                    defaulted.add(extraction.target)
+                elif not partial:
+                    raise
+            except AssertionDefinitionError:
+                if not partial:
+                    raise
+        return values, frozenset(defaulted)
 
     @staticmethod
     def _response_failure_message(response, assertion_results, category):

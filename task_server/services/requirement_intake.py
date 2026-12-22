@@ -8,6 +8,7 @@ import re
 import time
 
 from . import requirement_design, ui_execution_service as execution
+from .feishu_wiki_acceptance import MAX_MATERIAL_CLAUSES
 from .operation_attribution import current_actor
 from .ui_execution_contract import AccessDenied, require_ui_actor
 from .ui_execution_store import UiExecutionStore, default_db_path
@@ -35,7 +36,14 @@ def _event(body):
         raise ValueError('请提供来源、事件编号、应用、需求编号、版本、标题及验收条件')
     event = {k: _identifier(body[k]) for k in (*IDS, 'event_id')}
     clauses = body['acceptance_criteria']
-    if not isinstance(clauses, list) or not 1 <= len(clauses) <= 20:
+    # Only the reserved Feishu integration can use the reader's full capacity.
+    # submit() rejects this namespace for workbench input before persisting an event.
+    if re.fullmatch(r'feishu-project:[A-Za-z0-9_-]{1,80}', event['source']):
+        if not isinstance(clauses, list) or not clauses:
+            raise ValueError('prd_document_empty')
+        if len(clauses) > MAX_MATERIAL_CLAUSES:
+            raise ValueError('prd_document_size_limit')
+    elif not isinstance(clauses, list) or not 1 <= len(clauses) <= 20:
         raise ValueError('请提供 1 至 20 条验收条件')
     event['acceptance_criteria'] = [requirement_design._text(clause, 900) for clause in clauses]
     event['title'] = requirement_design._text(body['title'], 160)

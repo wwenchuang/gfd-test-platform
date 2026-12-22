@@ -1,7 +1,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-const {JSDOM}=require('../api-testing-ui/node_modules/jsdom');
+const {JSDOM}=require(require.resolve('jsdom',{paths:[require('node:path').resolve(__dirname,'../api-testing-ui')]}));
 const wait=()=>new Promise(setImmediate);
 const mockPracticeFetch=w=>{const handler=w.apiRequest;w.nativeFetch=async(path,options)=>({ok:true,status:200,json:async()=>({ok:true,data:await handler(path.slice(4),options)})});};
 const mockCatalogFetch=(w,artifact)=>{w.nativeFetch=async(path,options={})=>{if(!path.startsWith('/api/ui-executions/web-check')||path.includes('/artifact'))return artifact(path,options);try{const value=await w.apiRequest(path.slice(4),{...options,body:options.body?JSON.parse(options.body):undefined});return {ok:true,status:200,json:async()=>value};}catch(error){return {ok:false,status:error.status||500};}};};
@@ -160,7 +160,11 @@ test('legacy evidence rejects same-account scope changes and clears on denied re
 });
 function fixture(t){
  const dom=new JSDOM('<div id="app"><details data-ui-advanced open></details><main id="editor-area"></main></div>',{url:'http://localhost/task-manager.html',runScripts:'dangerously',pretendToBeVisual:true});t.after(()=>dom.window.close());
- const w=dom.window,calls=[];w.currentAccessProfile={user_id:'u1',scope:{ui_apps:'*'}};w.activeWorkflow='dashboard';w.currentFile=null;
+ const w=dom.window,calls=[];
+ const permissions=fs.readFileSync('js/auth.js','utf8');
+ w.eval(permissions.slice(permissions.indexOf('function canOperateAgent('),permissions.indexOf('function applyRestrictedActionControls(')));
+ w.canAccessWorkflow=()=>false;
+ w.currentAccessProfile={user_id:'u1',scope:{ui_apps:'*'}};w.activeWorkflow='dashboard';w.currentFile=null;
  w.apiRequest=async()=>({ok:true,enabled:true});w.hasPermission=()=>true;w.applyAccessNavigation=()=>{};w.toggleLibrary=()=>{};
  w.activateWorkflow=key=>{w.activeWorkflow=key;calls.push(key);};w.nativeFetch=async()=>({ok:true,headers:{get:()=> 'image/png'},blob:async()=>new w.Blob(['png'],{type:'image/png'})});w.Headers=Headers;w.sessionStorage.setItem('sessionToken','fixture-session-token');
  const utils=fs.readFileSync('js/utils.js','utf8');w.eval(utils.slice(utils.indexOf('function sessionToken()'),utils.indexOf('const WORKFLOW_SECTIONS')));
@@ -171,7 +175,7 @@ function fixture(t){
 }
 test('practice workspace exposes real testing tasks without weekly plans or fake defect submission',async t=>{
  const {w,calls}=fixture(t);const requests=[];w.canAccessWorkflow=()=>true;w.apiRequest=async(path,options={})=>{requests.push([path,options.method||'GET']);return {ok:true,enabled:true,results:[]};};await w.initUiSimpleAvailability({navigate:false});w.activeWorkflow='ai_practice';w.showAiPractice();
- const page=w.document.querySelector('[data-practice-workbench]');assert.ok(page);assert.match(page.textContent,/开始 UI 测试/);assert.match(page.textContent,/API 测试/);assert.match(page.textContent,/我的测试/);assert.doesNotMatch(page.textContent,/第\s*[一二三123]\s*周|W0[123]|提单|提交缺陷/);assert.equal(page.querySelector('[data-practice-week]'),null);
+ const page=w.document.querySelector('[data-practice-workbench]');assert.ok(page);assert.equal(page.querySelector('[data-practice-workflow="ui_start"]').textContent,'选择用例和手机');assert.match(page.textContent,/API 测试/);assert.equal(page.querySelector('[data-practice-workflow="ui_reports"]').textContent,'查看测试结果');assert.doesNotMatch(page.textContent,/第\s*[一二三123]\s*周|W0[123]|提单|提交缺陷/);assert.equal(page.querySelector('[data-practice-week]'),null);
  assert.equal(page.querySelector('[data-practice-api]').getAttribute('href'),'/api-test/');assert.ok(page.querySelector('[data-week2-real]'));assert.ok(page.querySelector('[data-week2-snapshot]'));assert.ok(page.querySelector('[data-week-probe]'));assert.ok(page.querySelector('[data-week-smoke]'));assert.equal(requests.filter(([path,method])=>path.startsWith('/platform/')&&method==='POST').length,0);
  page.querySelector('[data-practice-workflow="ui_start"]').click();assert.ok(calls.includes('ui_start'));
 });
@@ -1463,6 +1467,45 @@ test('requirement design can import the first source and labels partial output h
  w.nativeFetch=async()=>week7Json(populated?week7Data(week7Id,[{id:'partial-1',status:'completed',created:1730000000,result:{points:[],cases:[],questions:['如何返回？'],checks:{partial:true},evidence:{}}}]):{ok:true,source:null,sources:[],runs:[]});
  const panel=await openWeek7(w);assert.match(panel.textContent,/尚无需求材料/);assert.equal(panel.querySelector('form').closest('details').hidden,false);assert.equal(panel.querySelector('[data-design-generate]').disabled,true);
  populated=true;panel.querySelector('[data-design-refresh]').click();await wait();await wait();assert.match(panel.textContent,/草稿不完整/);
+});
+test('requirement design shows audit gaps before any ready script on the same draft',async t=>{
+ const {w}=fixture(t);
+ const result={points:[],cases:[{id:'C1',title:'入口',point_ids:[],steps:['打开详情页'],expected:'可查看列表',scripts:{android:{ready:true,score:99,yaml_content:'mock'}}}],
+  checks:{partial:true},evidence:{embedded_prd_audit:{completed:false,source_review:{completed:false,pending:Array(23).fill({})},uncovered_rule_ids:['P6-1','P12-1']}}};
+ w.nativeFetch=async()=>week7Json(week7Data(week7Id,[{id:'private-draft',status:'completed',created:1730000000,result}]));
+ const panel=await openWeek7(w);
+ const heading=()=>[...panel.querySelectorAll('summary')].find(s=>s.parentNode.textContent.includes('生成编号 private-draft')&&s.textContent.includes(' · 20'))?.textContent;
+ assert.match(heading(),/草稿不完整/);
+ assert.match(panel.textContent,/23 处原文待复核/);
+ assert.match(panel.textContent,/2 条规则缺少用例/);
+ assert.match(panel.textContent,/Android 可执行脚本/);
+ result.checks.partial=false;
+ panel.querySelector('[data-design-refresh]').click();await wait();await wait();
+ assert.match(heading(),/草稿不完整/);
+ result.evidence.embedded_prd_audit={completed:true,source_review:{completed:true,pending:[]},uncovered_rule_ids:[]};
+ panel.querySelector('[data-design-refresh]').click();await wait();await wait();
+ assert.match(heading(),/已生成可执行脚本/);
+ assert.doesNotMatch(panel.textContent,/原文待复核/);
+});
+test('requirement design distinguishes a missing audit from proven coverage gaps',async t=>{
+ const {w}=fixture(t);
+ const audit={completed:false,missing_rule_count:332,source_review:{completed:false,pending:Array(245).fill('P1'),deferred:{'P1.1':'app','P1.2':'app'}},
+  rule_count:332,uncovered_rule_ids:Array(332).fill('P1-1')};
+ const result={points:[],cases:[],checks:{partial:true},evidence:{embedded_prd_audit:audit},
+  coverage:{requirements:[{source:'P1',text:'异常提示',audit_rule:'P1-1',case_ids:[]}]}};
+ w.nativeFetch=async()=>week7Json(week7Data(week7Id,[{id:'unverified',status:'completed',created:1730000000,result}]));
+ const panel=await openWeek7(w);
+ assert.match(panel.textContent,/332 条规则待核对/);
+ assert.match(panel.textContent,/245 处原文待复核/);
+ assert.match(panel.textContent,/2 处待确认/);
+ assert.doesNotMatch(panel.textContent,/332 条规则缺少用例|尚无对应用例/);
+ audit.rule_review_completed=false;
+ audit.rule_review_reason='model_timeout';
+ audit.batch_progress=[{reviewed:48}];
+ panel.querySelector('[data-design-refresh]').click();await wait();await wait();
+ assert.match(panel.textContent,/覆盖核对超时/);
+ assert.match(panel.textContent,/已核对 48 条/);
+ assert.doesNotMatch(panel.textContent,/332 条规则缺少用例/);
 });
 test('requirement design ignores late results and clears rendered source on same-user permission narrowing',async t=>{
  const {w}=fixture(t);let finish;

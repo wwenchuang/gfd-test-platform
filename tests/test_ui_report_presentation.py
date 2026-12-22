@@ -168,3 +168,16 @@ def test_repeated_attempt_on_one_frozen_phone_does_not_invent_another_device():
     view=presentation.build_presentation(data)
     assert all(row['target_label']=='苹果系统' for row in view['coverage'])
     assert '设备 1' not in presentation.render_markdown(view)
+
+
+def test_mobile_special_and_restore_never_issue_a_release_verdict():
+    for phase, label in [('restore','环境恢复'),('smoke','专项冒烟'),('remaining','专项后续用例')]:
+        data = snapshot()
+        data['special_phase'] = phase
+        view = presentation.build_presentation(data)
+        assert label in view['title']
+        assert '发布测试报告' not in view['title']
+        assert '满足本次发布' not in presentation.render_markdown(view)
+        assert '通过' in view['conclusion']
+        assert '发布结论' in view['conclusion']
+    assert '发布测试报告' in presentation.build_presentation(snapshot())['title']

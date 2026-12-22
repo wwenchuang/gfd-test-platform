@@ -40,7 +40,10 @@ class BuildGroups(unittest.TestCase):
             build = groups.parse(p, m)
             self.assertEqual(build['version'], '2.0.6')
             self.assertNotIn('test-private', str(build))
-            self.assertIsNone(groups.parse(p, message(p,'2.0.6',hd=True)))
+            if p == 'android':
+                self.assertEqual(groups.parse(p, message(p,'2.0.6',hd=True))['edition'], 'tablet')
+            else:
+                self.assertIsNone(groups.parse(p, message(p,'2.0.6',hd=True)))
             self.assertIsNone(groups.parse(p,{**m,'chat_id':'another'}))
             self.assertIsNone(groups.parse(p,{**m,'sender':{'id':'untrusted','sender_type':'app'}}))
 

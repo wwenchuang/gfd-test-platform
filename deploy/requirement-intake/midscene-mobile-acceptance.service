@@ -1,0 +1,17 @@
+[Unit]
+Description=Advance mobile QA acceptance from Feishu build notices
+After=midscene-mobile-builds.service midscene-task.service
+ConditionPathExists=/etc/midscene-feishu-project/mobile-acceptance.json
+
+[Service]
+Type=oneshot
+User=midscene
+Group=midscene
+WorkingDirectory=/opt/midscene-task-platform
+Environment=MIDSCENE_ENV_FILE=/opt/midscene.env
+EnvironmentFile=/etc/midscene-feishu-requirements.env
+Environment=MIDSCENE_MOBILE_ACCEPTANCE_CONFIG=/etc/midscene-feishu-project/mobile-acceptance.json
+ExecStart=/opt/midscene-task-platform/.venv/bin/python -m task_server.services.mobile_notice_acceptance
+PrivateTmp=true
+UMask=0077
+NoNewPrivileges=true

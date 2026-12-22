@@ -1,0 +1,28 @@
+[Unit]
+Description=Midscene QA web acceptance worker
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=midscene
+Group=midscene
+WorkingDirectory=/opt/midscene-task-platform
+Environment=MIDSCENE_ENV_FILE=/opt/midscene.env
+Environment=MIDSCENE_WEB_ACCEPTANCE_CONFIG=/etc/midscene/web-acceptance.json
+Environment=PLAYWRIGHT_BROWSERS_PATH=/opt/midscene-browsers
+ExecStart=/opt/midscene-task-platform/.venv/bin/python -m task_server.services.web_acceptance_worker
+Restart=on-failure
+RestartSec=20
+KillMode=control-group
+TimeoutStopSec=15
+PrivateTmp=true
+NoNewPrivileges=true
+UMask=0077
+CPUQuota=100%
+MemoryMax=1G
+TasksMax=180
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

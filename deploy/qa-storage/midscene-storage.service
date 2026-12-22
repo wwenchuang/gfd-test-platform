@@ -1,0 +1,27 @@
+[Unit]
+Description=Inventory QA storage and expire verified release packages
+After=midscene-task.service midscene-ui-report-retention.service
+ConditionPathIsDirectory=/opt/midscene-auth
+
+[Service]
+Type=oneshot
+User=root
+Group=root
+StateDirectory=midscene-storage
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/usr/bin/python3 -IB /usr/local/lib/midscene-storage/storage_guard.py apply
+TimeoutStartSec=6min
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryHigh=96M
+MemoryMax=160M
+TasksMax=16
+NoNewPrivileges=true
+ProtectSystem=full
+ReadOnlyPaths=/opt/midscene-auth -/var/backups -/var/lib/docker
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_UNIX

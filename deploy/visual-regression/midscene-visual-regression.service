@@ -1,0 +1,21 @@
+[Unit]
+Description=Review archived mobile screenshots against approved visual baselines
+After=midscene-task.service
+
+[Service]
+Type=oneshot
+User=midscene
+Group=midscene
+WorkingDirectory=/opt/midscene-task-platform
+Environment=MIDSCENE_ENV_FILE=/opt/midscene.env
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/opt/midscene-task-platform/.venv/bin/python -m task_server.services.visual_regression_worker
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=25%
+MemoryHigh=256M
+MemoryMax=384M
+TimeoutStartSec=75
+UMask=0077
+PrivateTmp=true
+NoNewPrivileges=true

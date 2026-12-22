@@ -74,6 +74,7 @@ export function executionTypeLabel(executionOrType: ExecutionView | string): str
   const value = typeof executionOrType === 'string'
     ? executionOrType
     : executionOrType.execution_type
+  if (typeof executionOrType !== 'string' && executionSourceScope(executionOrType) === 'debug') return EXECUTION_TYPE_LABELS.debug
   if (typeof executionOrType !== 'string' && executionOrType.execution_source === 'scheduled_job') {
     return executionOrType.task_name || '定时任务'
   }
@@ -89,7 +90,7 @@ export function executionDisplayName(execution: ExecutionView): string {
 }
 
 export function executionSourceScope(execution: ExecutionView): ExecutionSourceScope {
-  return execution.execution_type === 'debug' ? 'debug' : 'formal'
+  return execution.execution_type === 'debug' || execution.execution_source === 'online_debug' ? 'debug' : 'formal'
 }
 
 export function executionTriggerLabel(execution: ExecutionView): string {

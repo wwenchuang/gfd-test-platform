@@ -57,6 +57,7 @@ async function fixture(t, permissions, firstScheduleDevices) {
     return route.fulfill({json:{ok:true,items:[],apps:[],groups:[],devices:[]}});
   });
   await page.goto('http://workbench.test/');
+  await page.getByRole('navigation',{name:'平台导航'}).getByRole('button',{name:'更多工具',exact:true}).click();
   const nav=page.getByRole('button',{name:'定时任务',exact:true});
   await nav.click();
   return {page,posts};

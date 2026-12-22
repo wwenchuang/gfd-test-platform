@@ -1,4 +1,5 @@
 /* API workbench shares the platform's graphite and mint palette. */
+@media (prefers-color-scheme: dark) {
 :root {
   color-scheme: dark;
   color: #eaf1f5;
@@ -17,6 +18,7 @@
   --success: #83ebcb;
 }
 
+}
 .app-shell { grid-template-columns: 188px minmax(0, 1fr); }
 .side-rail {
   width: 188px;
@@ -129,6 +131,7 @@
 #app .main-content :is(button, a, input, select, textarea, summary):focus-visible,
 .side-rail :is(button, a):focus-visible { outline: 2px solid #83ebcb; outline-offset: 2px; }
 
+@media (prefers-color-scheme: dark) {
 /* Shared surfaces and controls. Existing status colors are handled below. */
 body, #app { background: #10171d; color: #eaf1f5; }
 #app .main-content :is(input, select, textarea) {
@@ -573,6 +576,7 @@ body, #app { background: #10171d; color: #eaf1f5; }
   .monitoring-selection [role=alert], .report-exports [role=alert],
   .facts-error) { color: #ff9aaa; }
 
+}
 @media (max-width: 1240px) {
   .design-workspace { grid-template-columns: 230px minmax(0, 1fr); }
   .workbench-shell-focused .design-workspace { grid-template-columns: minmax(260px, 340px) minmax(0, 1fr); }
@@ -622,4 +626,92 @@ body, #app { background: #10171d; color: #eaf1f5; }
   .report-hero, .report-detail-hero { min-height: 0; }
   .report-history-card { min-height: 0; }
   .management-summary-grid > div { min-height: 48px; }
+}
+
+/* Keep the same navigation and related-page shortcuts across all API screens. */
+@media (min-width:921px) {
+  .app-shell { grid-template-columns: 202px minmax(0,1fr); }
+  .side-rail { position:sticky;top:0;align-self:start;width:202px;max-height:100dvh;min-height:100dvh;overflow-y:auto;scrollbar-width:thin; }
+}
+.side-rail { background:#14233d;border-color:#283c5a;scrollbar-color:#455c7c transparent; }
+.rail-brand-row .brand {
+  width:auto;display:inline-flex;gap:9px;align-items:center;padding:0 9px;border:0;
+  background:transparent;color:#f2f6ff;font-size:14px;font-weight:600;text-decoration:none;margin:0 0 12px;
+}
+.rail-brand-row .brand:hover { background:#253d63; }
+.rail-section-label { font-size:12px;color:#a9bfdd;padding-left:12px; }
+.rail-link { font-size:14px;min-height:38px;color:#e2ebfa;gap:11px;border-radius:8px; }
+.rail-link svg { color:#bfd1ee; }
+.rail-link:hover { background:#233b60; }
+.rail-link.router-link-exact-active { background:#294b81;box-shadow:inset 3px 0 #74dece;border-color:transparent;color:white; }
+.rail-link.router-link-exact-active svg { color:white; }
+.api-route-bar,.api-route-bar nav,.api-route-bar a { display:flex;align-items:center;gap:10px;flex-wrap:wrap; }
+.api-route-bar { padding:8px clamp(16px,1.65vw,30px);justify-content:space-between;min-height:46px;font-size:13px;
+  background:var(--surface);border-bottom:1px solid var(--line);color:var(--muted); }
+.api-route-bar span { padding:0 7px; }
+.api-route-bar a { gap:5px;min-height:32px;text-decoration:none;color:var(--blue);font-weight:600;padding:2px 7px;border-radius:6px; }
+.api-route-bar a:hover { text-decoration:underline; }
+.api-route-bar a:focus-visible { outline:2px solid currentColor; }
+@media (max-width:920px) {
+  .api-route-bar { padding:2px 12px;min-height:40px; }
+  .api-route-bar > div {display:none}
+  .api-route-bar nav {gap:5px}
+  .mobile-app-bar {background:#14233d;color:white}
+  .mobile-app-bar a,.mobile-app-bar button {color:#e1ecff}
+  .rail-link {min-height:42px}
+}
+@media (prefers-color-scheme:light) {
+  :root {--blue:#2858c7;--ink:#1c2d47;--canvas:#f4f6fa;--muted:#556781;--line:#dfe5ee}
+  #app .main-content .eyebrow {color:#2668a4}
+  #app .main-content .page-subtitle {color:var(--muted)}
+  #app .main-content :is(.panel,.context-bar,.management-detail-head,.report-stat-grid,.page-toolbar) {color:var(--ink)}
+  #app .main-content :is(.panel,.context-bar,.scope-sidebar,.report-workbench,.task-list-panel) {border-radius:12px;box-shadow:none;border-color:var(--line)}
+  #app .main-content .page-toolbar h1 {font-size:22px;letter-spacing:0}
+}
+
+@media (prefers-color-scheme: light) {
+  #app .main-content .context-summary strong { color:var(--ink); }
+  #app .main-content :is(.secondary-command:not(.danger),.debug-command,.icon-command) {
+    color:#2355b2;background:white;border-color:#cdd8e7;
+  }
+  #app .main-content :is(.secondary-command:not(.danger),.debug-command,.icon-command):enabled:hover,
+  #app .main-content a.secondary-command:hover {background:#eff5ff;border-color:#8eaee9;}
+  #app .main-content .primary-command {background:#2858c7;color:white;border-color:#2858c7;}
+  #app .main-content .primary-command:enabled:hover {background:#2049a7;}
+  #app .main-content :is(button,a,input,select,textarea,summary):focus-visible {outline-color:#3263cd;}
+  #app .main-content .mobile-workbench-tabs {background:#fff;border-color:var(--line);}
+  #app .main-content .mobile-workbench-tabs button {color:var(--muted);}
+  #app .main-content .mobile-workbench-tabs button.active {color:#214ea5;background:#e9f1ff;border-color:#c6daff;}
+}
+@media (prefers-color-scheme: light) {
+  #app .main-content {background:var(--canvas);}
+}
+/* Leave the selected case and the close action visible on short devices. */
+@media (max-width:620px) and (max-height:360px) {
+  #app .execution-detail-drawer .execution-detail-identifiers summary {font-size:12px;line-height:18px}
+  #app .execution-detail-drawer .case-evidence > header {flex-direction:row;align-items:flex-start;gap:6px}
+  #app .execution-detail-drawer .case-evidence > header > div:first-child {font-size:13px;line-height:16px;min-width:0;overflow-wrap:anywhere}
+  #app .execution-detail-drawer .case-evidence > header > div:last-child {flex-shrink:0;flex-wrap:nowrap}
+  #app .execution-detail-drawer .case-evidence > header button {white-space:nowrap;font-size:12px;gap:3px;min-height:30px;padding-inline:5px}
+}
+
+/* The case list's own light-list switch is independent of the operating system. */
+@media (prefers-color-scheme: light) {
+  #app .main-content .case-list-panel:has(.case-list-theme):not(.case-list-light) .case-list-group > h3 {
+    background:#162132;color:#eaf1f5;border-color:#314464;
+  }
+  #app .main-content .case-list-panel:not(.case-list-light) .case-list-group-toggle,
+  #app .main-content .case-list-panel:not(.case-list-light) .case-list-group-toggle b {color:inherit}
+  #app .main-content .case-list-panel:has(.case-list-theme):not(.case-list-light) .case-list-group-toggle:hover {
+    background:#203451;color:#dceaff;
+  }
+  #app .main-content .load-schedules > header {
+    background:#16243d;color:white;border-radius:10px;padding:14px 18px;
+  }
+  #app .main-content .load-schedules > header h1 {color:#f7faff}
+  #app .main-content .load-schedules > header p {color:#acbdc8;}
+}
+@media (max-width:920px) {
+  /* Keep the backdrop's hit area stable even if the user reopens the menu immediately. */
+  .side-rail {transition:none}
 }

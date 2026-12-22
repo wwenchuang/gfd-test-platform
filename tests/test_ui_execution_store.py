@@ -212,3 +212,17 @@ def test_list_summary_counts_attempts_and_missing_metadata_honestly(tmp_path):
     assert len(row['devices']) == 1
     assert row['devices'][0]['app_version'] == ''
     assert row['duration_seconds'] is None
+
+
+def test_duplicate_release_retry_uses_same_attempt_even_with_concurrent_polls(tmp_path):
+    from task_server.services.ui_execution_store import UiExecutionStore
+    store = UiExecutionStore(tmp_path/'retry.sqlite3')
+    batch = store.create_batch(prepared())
+    attempt = batch['case_attempts'][0]
+    def retry(_):
+        return store.append_case_attempt(batch['ui_batch_id'],attempt['case_id'],attempt['case_revision'],
+                                         attempt,attempt['compiled_case'],expected_dispatch_key=attempt['dispatch_key'])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(retry,range(4)))
+    assert {r['attempt_no'] for r in results} == {2}
+    assert len(store.get_batch(batch['ui_batch_id'])['case_attempts']) == 2

@@ -7,6 +7,7 @@ import hashlib
 import hmac
 import json
 import re
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -14,7 +15,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from .ui_execution_store import UiExecutionStore, _json
+from .ui_execution_store import UiExecutionStore, _json, verified_report_snapshot
 from .ui_report_presentation import build_presentation, render_markdown
 import yaml
 
@@ -189,6 +190,12 @@ def _expectations(source):
     return result
 
 
+def _special_phase(key):
+    # These queue keys identify a narrower scope only. Never grant release approval.
+    match = re.fullmatch(r'mobile-special-[a-f0-9]{32}-(smoke|remaining|restore)', key or '')
+    return match[1] if match else None
+
+
 def _snapshot(batch,db):
     snapshots = {s['snapshot_id']:s for s in batch['snapshots']}
     attempts = []
@@ -207,6 +214,8 @@ def _snapshot(batch,db):
             'app_name':app_name,'selection':batch['selection'],'attempts':attempts,'counts':counts,
             'artifacts':_evidence(db,batch['ui_batch_id']),
             'cumulative_bugs':None,'cumulative_bugs_note':'历史累计缺陷未纳入本批结论。'}
+    if phase := _special_phase(batch.get('idempotency_key')):
+        snapshot['special_phase'] = phase
     snapshot['presentation'] = build_presentation(snapshot)
     snapshot['summary'] = snapshot['presentation']['summary']
     return snapshot
@@ -307,8 +316,12 @@ def _report(db,batch_id,revision=None):
     if not row:
         if explicit_revision: raise FileNotFoundError('report_not_found')
         return {'status':'not_requested','ui_batch_id':batch_id,'report_revision':None,'snapshot':None}
+    snapshot = verified_report_snapshot(row, batch_id)
+    if not snapshot:
+        return {'status':'failed', 'ui_batch_id':batch_id, 'report_revision':None,
+                'snapshot':None, 'error':'report_snapshot_unverified'}
     return {'ui_batch_id':batch_id,'report_revision':row['report_revision'],'status':row['status'],
-            'error':row['error'],'snapshot':json.loads(row['snapshot_json'])}
+            'error':row['error'],'snapshot':snapshot}
 
 
 def get_ui_batch_report(actor,batch_id,revision=None):
@@ -316,7 +329,14 @@ def get_ui_batch_report(actor,batch_id,revision=None):
     db = _connect()
     try:
         result = _report(db,batch_id,revision)
-        if not revision: result['status'] = batch['report_status']
+        if revision is None:
+            if (batch.get('report_error') or (batch['report_status'] == 'ready' and (
+                    result['status'] != 'ready' or not batch.get('report_revision')
+                    or batch['report_revision'] != result.get('report_revision')))):
+                return {'status':'failed', 'ui_batch_id':batch_id, 'report_revision':None,
+                        'snapshot':None, 'error':'report_snapshot_unverified'}
+            if batch['report_status'] != 'ready':
+                result['status'] = batch['report_status']
         if result.get('snapshot'):
             from .ui_screenshot_names import can_rename, named_evidence
             pinned = {(i.get('attempt_id'),i['artifact_id']) for i in result['snapshot'].get('artifacts',[])}
@@ -359,9 +379,9 @@ def request_ui_batch_report(actor,batch_id,request=None):
             # Preserve frozen execution selection, owner and measured versions.
             # A readable legacy report is reused, never rewritten by migration.
             db.execute("""UPDATE batches SET report_requested_ns=?,report_request_json=?,
-                report_status=CASE WHEN report_status='ready' THEN 'ready' ELSE 'pending' END,
-                delivery_status=? WHERE ui_batch_id=?""",
-                (now,_json(intent),'pending' if notifications['enabled'] else 'not_requested',batch_id))
+                report_status=?,delivery_status=? WHERE ui_batch_id=?""",
+                (now,_json(intent),'ready' if current['report_status']=='ready' else 'pending',
+                 'pending' if notifications['enabled'] else 'not_requested',batch_id))
         elif current['report_status'] == 'failed':
             db.execute("UPDATE batches SET report_status='pending' WHERE ui_batch_id=?",(batch_id,))
         db.execute('COMMIT')
@@ -392,13 +412,26 @@ def get_ui_batch_summary(actor,batch_id):
 
 
 def cleanup_ui_report_chunks(limit=16):
-    """At most 16 expired 1-MiB pieces per tick; live uploads keep their rows."""
-    db = _connect()
+    """Yield to uploads and retry expired chunks on the next report tick."""
+    cutoff = time.time_ns() - 24 * 3600 * 10**9
+    count = max(1, min(int(limit), 16))
+    db = None
     try:
+        db = _connect()
+        # This is a private cleanup connection. Leave upload/build timeouts alone.
+        db.execute('PRAGMA busy_timeout=50')
+        if not db.execute('SELECT 1 FROM ui_report_chunks WHERE created_ns<? LIMIT 1', (cutoff,)).fetchone():
+            return
+        # Recheck expiry at deletion time in case an upload replaced a part.
         db.execute('DELETE FROM ui_report_chunks WHERE rowid IN (SELECT rowid FROM ui_report_chunks WHERE created_ns<? ORDER BY created_ns LIMIT ?)',
-                   (time.time_ns()-24*3600*10**9,max(1,min(int(limit),16))))
+                   (cutoff, count))
+    except sqlite3.OperationalError as error:
+        # The low byte of an extended result code is its primary SQLite code.
+        if (getattr(error, 'sqlite_errorcode', 0) & 0xff) not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise
     finally:
-        db.close()
+        if db is not None:
+            db.close()
 
 
 def tick_ui_report_worker():

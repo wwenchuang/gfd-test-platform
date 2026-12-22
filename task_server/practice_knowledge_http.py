@@ -116,7 +116,14 @@ def register_routes(route_get, route_post):
             question = body['question']
             if not isinstance(question, str) or not 1 <= len(question.strip()) <= 500 or body['method'] not in METHODS:
                 raise ValueError('请输入 1 至 500 字的问题并选择检索方式')
-            return {'result': _search(question.strip(), allowed_apps=[body['app_id']], method=body['method'])}
+            result = _search(question.strip(), allowed_apps=[body['app_id']], method=body['method'])
+            try:
+                from .delivery_knowledge_http import related
+                deliveries = related(body['app_id'], question.strip())
+            except Exception:
+                # Existing curated search stays available when private evidence is inaccessible.
+                deliveries = []
+            return {'result': result, 'deliveries': deliveries}
         _serve(handler, query, authorize=_apps)
 
     @route_get(BASE+'/evaluation')

@@ -37,11 +37,18 @@ def receive(path, body, cfg, marker):
         from .feishu_build_plan import build_context
         return build_context(dev,body.get('requirement_id'))
     elif path=='/hooks/qa/build':
-        _verify(body.get('token'),'MIDSCENE_QA_PACKAGING_TOKEN')
-        if ready.get('build_source')!='packaging_hook':
-            raise PermissionError()
-        from .feishu_build_plan import record_build
-        record_build(ready,body.get('build'))
+        if 'h5_release' in body:
+            _verify(body.get('token'),'MIDSCENE_QA_H5_RELEASE_TOKEN')
+            if body.get('project_key')!=dev['project_key'] or 'build' in body:
+                raise PermissionError()
+            from .h5_defect_retest import record
+            record(dev['project_key'],body['h5_release'])
+        else:
+            _verify(body.get('token'),'MIDSCENE_QA_PACKAGING_TOKEN')
+            if ready.get('build_source')!='packaging_hook':
+                raise PermissionError()
+            from .feishu_build_plan import record_build
+            record_build(ready,body.get('build'))
     elif path=='/hooks/qa/feishu-project':
         header, payload = body.get('header'),body.get('payload')
         if not isinstance(header,dict) or not isinstance(payload,dict):

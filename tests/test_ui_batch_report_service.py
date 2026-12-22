@@ -262,3 +262,11 @@ def test_replay_matches_image_bytes_without_assuming_upload_order(dispatch_env):
         images=[a for a in reports.get_ui_batch_evidence(None,bid)['artifacts'] if a['kind']=='jpg']
         assert images[0]['display_name'].endswith('点击「设备列表」后')
         assert images[1]['display_name'].endswith('点击「设备列表」前')
+
+
+def test_mobile_special_phase_is_recognized_only_for_the_exact_queue_key():
+    from task_server.services import ui_batch_report_service as reports
+    for phase in ('smoke', 'remaining', 'restore'):
+        assert reports._special_phase('mobile-special-' + 'a'*32 + '-' + phase) == phase
+    for key in ('mobile-special-unknown-restore', 'ios-nightly-2026-12-14-smoke', '', None):
+        assert not reports._special_phase(key)

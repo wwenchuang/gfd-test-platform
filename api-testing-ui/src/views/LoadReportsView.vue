@@ -3,6 +3,7 @@ import LoadFailureSamples from '../components/LoadFailureSamples.vue'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Bell, ChevronDown, History, RefreshCw } from 'lucide-vue-next'
 import { useRoute, useRouter } from 'vue-router'
+import { canStopRun, hasLiveLoad, preferredReport } from '../utils/loadRunState'
 import LoadAiAnalysis from '../components/LoadAiAnalysis.vue'
 import LoadMetricChart from '../components/LoadMetricChart.vue'
 import LoadBottleneckEvidence from '../components/LoadBottleneckEvidence.vue'
@@ -35,6 +36,18 @@ const canNotify = apiTestingHasPermission('platform.notify')
 const selectedRun = computed(() => store.runs.find(item => item.id === runId.value) || null)
 const monitoring = computed(() => report.value?.monitoring || selectedRun.value?.summary?.monitoring as Record<string, unknown> | undefined)
 const terminal = computed(() => selectedRun.value ? ['finished', 'failed', 'cancelled'].includes(selectedRun.value.state) : false)
+const preflightNote = computed(() => {
+  const run = selectedRun.value
+  if (!run) return ''
+  if (run.state === 'draft') return '这是待检查的草稿，尚未启动压测。'
+  if (run.state === 'preflighting') return '正在检查单条业务链路，尚未启动压测。'
+  if (run.state === 'queued') return '预检已通过，尚未启动压测。请在压测执行页确认后启动。'
+  const preflight = objectValue(run.summary?.preflight)
+  if (run.state === 'failed' && !run.started_at && preflight.passed === false) {
+    return '预检未通过，尚未启动压测。' + String(preflight.message || '请先核对场景和执行环境。')
+  }
+  return ''
+})
 const hasRequests = computed(() => Number(report.value?.transport.requests || 0) > 0)
 const percentileLabels = [
   { key: 'p50_ms', name: 'P50 · 中位耗时', description: '50% 的请求不超过此值' },
@@ -205,7 +218,7 @@ onMounted(async () => {
   const requestedRunId = String(route.query.run_id || '')
   const requestedRun = store.runs.find(item => item.id === requestedRunId)
   applicationFilter.value = requestedRun?.project_id || context.projectId
-  runId.value = requestedRunId || matchingRuns.value[0]?.id || ''
+  runId.value = requestedRunId || preferredReport(matchingRuns.value)
   scheduleLiveRefresh()
 })
 onBeforeUnmount(() => { disposed = true; openGeneration += 1; store.disconnectRunEvents(); if (liveTimer) clearTimeout(liveTimer) })
@@ -213,7 +226,7 @@ watch(runId, async (next, previous) => { if (next !== previous) await openRun() 
 watch([runQuery, runState], () => { historyLimit.value = 8 })
 watch(applicationFilter, next => {
   historyLimit.value = 8
-  if (next && selectedRun.value?.project_id !== next) selectRun(matchingRuns.value[0]?.id || '', false)
+  if (next && selectedRun.value?.project_id !== next) selectRun(preferredReport(matchingRuns.value), false)
 })
 watch(() => route.query.run_id, next => {
   const requested = String(next || '')
@@ -240,8 +253,9 @@ async function openRun(): Promise<void> {
   try {
     const run = await store.loadRun(runId.value)
     if (generation !== openGeneration) return
+    if (run.id !== runId.value) throw new Error('执行编号不一致，请刷新后重试。')
     if (['finished', 'failed', 'cancelled'].includes(run.state)) await loadReport()
-    else await store.connectRunEvents(run.id)
+    else if (hasLiveLoad(run)) await store.connectRunEvents(run.id)
   } finally { if (generation === openGeneration) loading.value = false }
 }
 function selectRun(nextRunId: string, closeHistory = true): void {
@@ -273,7 +287,7 @@ function scheduleLiveRefresh(): void {
   }, 3000)
 }
 async function loadReport(): Promise<void> {
-  if (!runId.value) return
+  if (!runId.value || preflightNote.value) return
   const selectedId = runId.value
   const generation = openGeneration
   const diagnosisGeneration = analysisGeneration
@@ -303,7 +317,7 @@ async function notify(): Promise<void> {
   feedback.value = await store.notifyReport(runId.value)
 }
 async function stop(): Promise<void> {
-  if (!selectedRun.value) return
+  if (!selectedRun.value || !canStopRun(selectedRun.value) || !apiTestingHasPermission('api.loadtest.execute')) return
   await store.stopRun(selectedRun.value.id)
   feedback.value = '停止请求已提交，正在等待节点保存已完成证据。'
 }
@@ -378,7 +392,8 @@ function hasAgentError(agent: Record<string, unknown>): boolean {
     <p v-if="loading" class="state-message">正在读取执行证据…</p>
     <p v-else-if="!selectedRun" class="management-empty">当前项目还没有压测执行。</p>
     <template v-else>
-      <LoadRunConsole v-if="!terminal" :run="selectedRun" :events="store.runEvents" :connection-state="store.runConnectionState" @stop="stop" />
+      <p v-if="preflightNote" class="state-message" role="status">{{ preflightNote }}</p>
+      <LoadRunConsole v-else-if="!terminal" :run="selectedRun" :events="store.runEvents" :connection-state="store.runConnectionState" @stop="stop" />
       <LoadResourceMonitoring v-if="!terminal && monitoring" :monitoring="monitoring" />
       <template v-if="report">
         <LoadReportExports :run-id="runId" :ready="terminal && (!monitoring || monitoring.terminal === true)" />

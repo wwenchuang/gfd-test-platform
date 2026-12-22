@@ -4504,17 +4504,28 @@ AGENT_TOOL_HANDLERS = {
 # Agent Step Tool Functions (real service integration)
 # ---------------------------------------------------------------------------
 
-def _agent_plan_text_list(value, limit=12):
+def _agent_plan_text_list(value, limit=None):
+    """Plan data is complete by default. Only presentation summaries request a limit."""
     values = value if isinstance(value, list) else ([value] if value not in (None, "") else [])
     result = []
+    seen = set()
     for item in values:
         text = re.sub(r"^\s*\d+[.、)）]\s*", "", str(item or "")).strip()
-        if not text or text in result:
+        if not text or text in seen:
             continue
+        seen.add(text)
         result.append(text[:180])
-        if len(result) >= limit:
+        if limit is not None and len(result) >= limit:
             break
     return result
+
+
+def _agent_flow_checks(flow):
+    return list(dict.fromkeys(
+        item
+        for key in ("checks", "assertions", "expected", "expected_result")
+        for item in _agent_plan_text_list(flow.get(key))
+    ))
 
 
 def _agent_plan_requirement_text(run):
@@ -4537,8 +4548,8 @@ def _agent_plan_constraint_flows(constraint):
     constraint = constraint if isinstance(constraint, dict) else {}
     flows = [item for item in (constraint.get("businessFlows") or []) if isinstance(item, dict)]
     if flows:
-        return flows[:8]
-    flat = _agent_plan_text_list(constraint.get("businessFlow"), limit=12)
+        return flows
+    flat = _agent_plan_text_list(constraint.get("businessFlow"))
     if not flat:
         return []
     return [{"id": "FLOW-001", "name": "业务流程候选", "branch": "", "steps": flat}]
@@ -4577,6 +4588,11 @@ def _agent_plan_constraint_branch_match(flow, constraint_flows):
     for evidence in evidence_groups:
         text = _normalize_business_flow_text(json.dumps(evidence, ensure_ascii=False))
         matches = [branch for branch in candidates if _agent_plan_branch_present(branch, text)]
+        # A mention of "入口10" does not also refer to "入口1".
+        if len(matches) > 1:
+            longest = max(matches, key=len)
+            residual = text.replace(longest, "")
+            matches = [name for name in matches if name == longest or _agent_plan_branch_present(name, residual)]
         if len(matches) == 1:
             return matches[0]
     return ""
@@ -4627,23 +4643,44 @@ def _agent_plan_flow_out_of_source_scope(flow, matched_branch, constraint_flows,
     return any(term in flow_text for term in _AGENT_PHOTO_SUBSPEC_TERMS)
 
 
+def _agent_source_contract_slot(flow, candidates):
+    """Disambiguate same-page states using source evidence, never row order."""
+    if len(candidates) == 1:
+        return candidates[0][0]
+    possible = {index for index, _ in candidates}
+    for field in ("preconditions", "checks", "steps"):
+        values = set(flow.get(field) or [])
+        if not values:
+            continue
+        matches = set()
+        for index, source in candidates:
+            terms = _agent_flow_checks(source) if field == "checks" else _agent_plan_text_list(source.get(field))
+            if terms and set(terms).issubset(values):
+                matches.add(index)
+        if matches:
+            possible.intersection_update(matches)
+    refs = set(flow.get("requirementRefs") or [])
+    referenced = {index for index, source in candidates if str(source.get("id") or "") in refs}
+    if referenced:
+        possible.intersection_update(referenced)
+    return next(iter(possible)) if len(possible) == 1 else None
+
+
 def _agent_recover_missing_source_contract_flows(flows, required_flows):
     """Append source-contract branches that AI omitted without fabricating a full plan."""
     if not flows or not required_flows:
         return [], []
-    combined = _normalize_business_flow_text(json.dumps(flows, ensure_ascii=False))
+    covered = {item["_sourceSlot"] for item in flows}
     recovered = []
     recovery_notes = []
     existing_ids = {str(item.get("id") or "") for item in flows if isinstance(item, dict)}
     next_index = len(flows) + 1
-    for required in required_flows:
-        if not isinstance(required, dict):
-            continue
+    for slot, required in enumerate(required_flows):
         branch = str(required.get("branch") or required.get("name") or "").strip()
-        if not branch or _agent_plan_branch_present(branch, combined):
+        if not branch or slot in covered:
             continue
-        steps = _agent_plan_text_list(required.get("steps"), limit=10)
-        checks = _agent_plan_text_list(required.get("checks"), limit=8)
+        steps = _agent_plan_text_list(required.get("steps"))
+        checks = _agent_flow_checks(required)
         if not steps or not checks:
             continue
         flow_id = str(required.get("id") or f"FLOW-{next_index:03d}")[:40]
@@ -4652,12 +4689,13 @@ def _agent_recover_missing_source_contract_flows(flows, required_flows):
             flow_id = f"FLOW-{next_index:03d}"
         existing_ids.add(flow_id)
         recovered_flow = {
+            "_sourceSlot": slot,
             "id": flow_id,
             "name": str(required.get("name") or f"{branch}业务验收")[:100],
             "branch": branch[:80],
             "branchSource": "source_requirement_contract",
             "contractBranchRecovery": True,
-            "preconditions": _agent_plan_text_list(required.get("preconditions"), limit=6),
+            "preconditions": _agent_plan_text_list(required.get("preconditions")),
             "steps": steps,
             "checks": checks,
             "requirementRefs": [str(required.get("id") or branch)[:80]],
@@ -4669,7 +4707,6 @@ def _agent_recover_missing_source_contract_flows(flows, required_flows):
             "branch": branch,
             "reason": "ai_omitted_explicit_source_branch",
         })
-        combined = _normalize_business_flow_text(json.dumps(flows + recovered, ensure_ascii=False))
     return recovered, recovery_notes
 
 
@@ -4698,91 +4735,45 @@ def _agent_source_contract_flow_score(flow):
 
 
 def _agent_prioritize_source_contract_flows(flows, required_flows):
-    """Keep one primary flow per source branch so AI extensions cannot consume YAML budget."""
-    if not flows or not required_flows:
+    """Keep one primary plan per explicit contract row, including same-page states."""
+    if len(required_flows) < 2:
         return flows, []
-    required_branches = []
-    for item in required_flows:
-        if not isinstance(item, dict):
-            continue
-        branch = str(item.get("branch") or item.get("name") or "").strip()
-        if branch and branch not in required_branches:
-            required_branches.append(branch)
-    if len(required_branches) < 2:
-        return flows, []
-
-    by_branch = {branch: [] for branch in required_branches}
-    passthrough = []
-    for index, flow in enumerate(flows):
-        if not isinstance(flow, dict):
-            continue
-        branch = str(flow.get("branch") or flow.get("name") or "").strip()
-        if branch in by_branch:
-            by_branch[branch].append((index, flow))
-        else:
-            passthrough.append(flow)
+    by_slot = [[] for _ in required_flows]
+    for flow in flows:
+        by_slot[flow["_sourceSlot"]].append(flow)
 
     ordered = []
     dropped = []
-    for branch in required_branches:
-        candidates = by_branch.get(branch) or []
+    for candidates in by_slot:
         if not candidates:
             continue
-        best_index, best_flow = max(
-            candidates,
-            key=lambda pair: (_agent_source_contract_flow_score(pair[1]), -pair[0]),
-        )
+        best_flow = max(candidates, key=_agent_source_contract_flow_score)
         ordered.append(best_flow)
-        for index, flow in candidates:
-            if index == best_index:
+        for flow in candidates:
+            if flow is best_flow:
                 continue
             dropped.append({
                 "id": flow.get("id"),
                 "name": flow.get("name"),
-                "branch": branch,
+                "branch": flow.get("branch"),
                 "reason": "duplicate_source_contract_branch",
             })
-    return ordered + passthrough, dropped
+    return ordered, dropped
 
 
 def _agent_merge_required_acceptance_into_flows(flows, required_flows):
-    if not flows or not required_flows:
-        return flows
-    required_by_branch = {}
-    for item in required_flows:
-        if not isinstance(item, dict):
-            continue
-        branch = str(item.get("branch") or item.get("name") or "").strip()
-        if branch and branch not in required_by_branch:
-            required_by_branch[branch] = item
-    if not required_by_branch:
-        return flows
-
     merged = []
     for flow in flows:
-        if not isinstance(flow, dict):
-            continue
-        branch = str(flow.get("branch") or flow.get("name") or "").strip()
-        required = required_by_branch.get(branch)
-        if not required:
-            merged.append(flow)
-            continue
-        next_flow = copy.deepcopy(flow)
-        checks = _agent_plan_text_list(next_flow.get("checks") or next_flow.get("assertions"), limit=12)
-        for check in _agent_plan_text_list(required.get("checks") or required.get("assertions"), limit=12):
-            if check and check not in checks:
-                checks.append(check)
-        next_flow["checks"] = checks[:12]
-        req_refs = _agent_plan_text_list(next_flow.get("requirementRefs") or next_flow.get("requirement_refs"), limit=12)
-        for ref in _agent_plan_text_list(required.get("requirementRefs") or required.get("requirement_refs") or required.get("id"), limit=6):
-            if ref and ref not in req_refs:
-                req_refs.append(ref)
-        next_flow["requirementRefs"] = req_refs[:12]
-        if checks != _agent_plan_text_list(flow.get("checks") or flow.get("assertions"), limit=12):
-            evidence = _agent_plan_text_list(next_flow.get("evidence"), limit=8)
-            if "source_requirement_acceptance_contract" not in evidence:
-                evidence.append("source_requirement_acceptance_contract")
-            next_flow["evidence"] = evidence[:8]
+        next_flow = dict(flow)
+        required = required_flows[next_flow.pop("_sourceSlot")]
+        conditions = _agent_plan_text_list(required.get("preconditions"))
+        next_flow["preconditions"] = list(dict.fromkeys(flow["preconditions"] + conditions))
+        checks = _agent_flow_checks(flow)
+        next_flow["checks"] = list(dict.fromkeys(checks + _agent_flow_checks(required)))
+        refs = _agent_plan_text_list(required.get("requirementRefs") or required.get("requirement_refs") or required.get("id"))
+        next_flow["requirementRefs"] = list(dict.fromkeys(flow["requirementRefs"] + refs))
+        if checks != next_flow["checks"]:
+            next_flow["evidence"] = list(dict.fromkeys(flow["evidence"] + ["source_requirement_acceptance_contract"]))
         merged.append(next_flow)
     return merged
 
@@ -4859,11 +4850,15 @@ def _normalize_agent_business_plan(value, run, constraint):
     dropped_out_of_scope = []
     required_flows = _agent_plan_constraint_flows(constraint)
     source_contract = _agent_plan_has_source_contract(constraint, required_flows)
-    for index, item in enumerate(raw_flows[:8], start=1):
+    by_branch = {}
+    for slot, required in enumerate(required_flows):
+        branch = str(required.get("branch") or required.get("name") or "").strip()
+        by_branch.setdefault(branch, []).append((slot, required))
+    for index, item in enumerate(raw_flows, start=1):
         if not isinstance(item, dict):
             continue
-        steps = _agent_plan_text_list(item.get("steps") or item.get("flow"), limit=10)
-        checks = _agent_plan_text_list(item.get("checks") or item.get("assertions"), limit=6)
+        steps = _agent_plan_text_list(item.get("steps") or item.get("flow"))
+        checks = _agent_flow_checks(item)
         name = str(item.get("name") or item.get("branch") or f"业务分支 {index}").strip()
         if len(steps) < 2:
             issues.append(f"{name} 缺少完整业务步骤")
@@ -4873,10 +4868,10 @@ def _normalize_agent_business_plan(value, run, constraint):
             "id": str(item.get("id") or f"FLOW-{index:03d}")[:40],
             "name": name[:100],
             "branch": str(item.get("branch") or name)[:80],
-            "preconditions": _agent_plan_text_list(item.get("preconditions"), limit=6),
+            "preconditions": _agent_plan_text_list(item.get("preconditions")),
             "steps": steps,
             "checks": checks,
-            "requirementRefs": _agent_plan_text_list(item.get("requirementRefs") or item.get("requirement_refs"), limit=8),
+            "requirementRefs": _agent_plan_text_list(item.get("requirementRefs") or item.get("requirement_refs")),
             "evidence": _agent_plan_text_list(item.get("evidence"), limit=6),
         }
         matched_branch = _agent_plan_constraint_branch_match(normalized_flow, required_flows)
@@ -4904,6 +4899,12 @@ def _normalize_agent_business_plan(value, run, constraint):
                     "reason": "source_contract_does_not_include_photo_subspec",
                 })
                 continue
+        if source_contract:
+            slot = _agent_source_contract_slot(normalized_flow, by_branch[matched_branch])
+            if slot is None:
+                issues.append(f"{name} 未能区分同一入口的不同需求状态")
+                continue
+            normalized_flow["_sourceSlot"] = slot
         flows.append(normalized_flow)
     if not flows:
         issues.append("AI 计划没有业务分支")
@@ -4916,17 +4917,22 @@ def _normalize_agent_business_plan(value, run, constraint):
         flows.extend(recovered_flows)
     if source_contract:
         flows, duplicate_notes = _agent_prioritize_source_contract_flows(flows, required_flows)
+        covered_slots = {flow["_sourceSlot"] for flow in flows}
+        for slot, required in enumerate(required_flows):
+            if slot not in covered_slots:
+                label = required.get("branch") or required.get("name") or required.get("id")
+                issues.append(f"缺少需求业务分支：{label}，请补充对应状态的路径和验收点")
         flows = _agent_merge_required_acceptance_into_flows(flows, required_flows)
         dropped_out_of_scope.extend(duplicate_notes)
 
-    combined = _normalize_business_flow_text(json.dumps(flows, ensure_ascii=False))
-    missing_branches = []
-    for item in required_flows:
-        branch = str(item.get("branch") or item.get("name") or "").strip()
-        if branch and not _agent_plan_branch_present(branch, combined):
-            missing_branches.append(branch)
-    if missing_branches:
-        issues.append("缺少需求业务分支：" + "、".join(missing_branches))
+    elif required_flows:
+        combined = _normalize_business_flow_text(json.dumps(flows, ensure_ascii=False))
+        missing_branches = [
+            branch for branch in by_branch
+            if branch and not _agent_plan_branch_present(branch, combined)
+        ]
+        if missing_branches:
+            issues.append("缺少需求业务分支：" + "、".join(missing_branches))
     if flows and all(set(item.get("steps") or []).issubset(set(AGENT_DEFAULT_BUSINESS_FLOW)) for item in flows):
         issues.append("计划仍是平台通用生命周期，没有展开真实业务步骤")
     if issues:
@@ -4939,7 +4945,7 @@ def _normalize_agent_business_plan(value, run, constraint):
         "fallbackUsed": False,
         "objective": str(value.get("objective") or value.get("goal") or run.get("target") or "")[:300],
         "businessFlows": flows,
-        "coverage": [item for item in (value.get("coverage") or []) if isinstance(item, dict)][:20],
+        "coverage": [item for item in (value.get("coverage") or []) if isinstance(item, dict)],
         "assumptions": _agent_plan_text_list(value.get("assumptions"), limit=10),
         "unknowns": _agent_plan_text_list(value.get("unknowns"), limit=10),
         "executionStrategy": value.get("executionStrategy") if isinstance(value.get("executionStrategy"), dict) else {},
@@ -4956,7 +4962,7 @@ def _agent_plan_path_steps(value):
         values = value
     else:
         values = re.split(r"\s*(?:->|→|=>|＞|>)\s*", str(value or ""))
-    return _agent_plan_text_list(values, limit=10)
+    return _agent_plan_text_list(values)
 
 
 def _agent_mm_plan_failure_reasons(payload):
@@ -5084,7 +5090,7 @@ def _agent_business_plan_from_mindmap(run, mindmap_result, requirement_candidate
     visual_attempted = visual_status["attempted"]
     visual_grounded = visual_status["grounded"]
     flows = []
-    for index, scenario in enumerate(scenarios[:8], start=1):
+    for index, scenario in enumerate(scenarios, start=1):
         case = _agent_mm_case_for_scenario(cases, scenario)
         branch = str(
             scenario.get("feature")
@@ -5093,7 +5099,7 @@ def _agent_business_plan_from_mindmap(run, mindmap_result, requirement_candidate
             or scenario.get("requirementPoint")
             or ""
         ).strip()
-        steps = _agent_plan_text_list(scenario.get("steps"), limit=10)
+        steps = _agent_plan_text_list(scenario.get("steps"))
         if len(steps) < 2:
             steps = _agent_plan_path_steps(
                 scenario.get("business_path")
@@ -5102,21 +5108,15 @@ def _agent_business_plan_from_mindmap(run, mindmap_result, requirement_candidate
                 or case.get("businessPath")
             )
         if len(steps) < 2:
-            steps = _agent_plan_text_list(case.get("steps"), limit=10)
-        checks = _agent_plan_text_list(
-            scenario.get("assertions")
-            or scenario.get("expected")
-            or scenario.get("expected_result")
-            or case.get("assertions")
-            or case.get("expected_result"),
-            limit=8,
-        )
+            steps = _agent_plan_text_list(case.get("steps"))
+        checks = _agent_flow_checks(scenario) or _agent_flow_checks(case)
         requirement_refs = _agent_plan_text_list(
-            scenario.get("requirement_point")
+            scenario.get("requirementRefs")
+            or scenario.get("requirement_refs")
+            or scenario.get("requirement_point")
             or scenario.get("requirementPoint")
             or case.get("requirement_point")
-            or case.get("coverage"),
-            limit=6,
+            or case.get("coverage")
         )
         evidence = ["requirement_analyzer", "scenario_designer"]
         if review.get("yaml_reference_examples"):
@@ -5128,8 +5128,7 @@ def _agent_business_plan_from_mindmap(run, mindmap_result, requirement_candidate
             "name": str(scenario.get("scenario") or scenario.get("name") or branch or f"业务分支 {index}"),
             "branch": branch,
             "preconditions": _agent_plan_text_list(
-                scenario.get("preconditions") or case.get("preconditions"),
-                limit=6,
+                scenario.get("preconditions") or case.get("preconditions")
             ),
             "steps": steps,
             "checks": checks,
@@ -5232,12 +5231,12 @@ def _agent_plan_timeout_fallback(run, source_context, requirement_candidates, re
     if not required_flows:
         return None, ["PLAN AI 超时且没有可用的源需求业务入口合同，不能降级生成"]
     fallback_flows = []
-    for index, item in enumerate(required_flows[:8], start=1):
+    for index, item in enumerate(required_flows, start=1):
         if not isinstance(item, dict):
             continue
         branch = str(item.get("branch") or item.get("name") or f"业务入口 {index}").strip()
-        steps = _agent_plan_text_list(item.get("steps") or item.get("flow"), limit=10)
-        checks = _agent_plan_text_list(item.get("checks") or item.get("assertions"), limit=8)
+        steps = _agent_plan_text_list(item.get("steps") or item.get("flow"))
+        checks = _agent_flow_checks(item)
         if len(steps) < 2:
             steps = ["进入首页", f"进入{branch}"]
         if not checks:
@@ -5246,10 +5245,10 @@ def _agent_plan_timeout_fallback(run, source_context, requirement_candidates, re
             "id": str(item.get("id") or f"FLOW-{index:03d}")[:40],
             "name": str(item.get("name") or f"{branch}-源需求合同降级验收")[:100],
             "branch": branch[:80],
-            "preconditions": _agent_plan_text_list(item.get("preconditions"), limit=6),
+            "preconditions": _agent_plan_text_list(item.get("preconditions")),
             "steps": steps,
             "checks": checks,
-            "requirementRefs": _agent_plan_text_list(item.get("requirementRefs") or item.get("requirement_refs"), limit=8),
+            "requirementRefs": _agent_plan_text_list(item.get("requirementRefs") or item.get("requirement_refs")),
             "evidence": ["source_requirement_contract", "plan_timeout_degraded"],
         })
     normalized_plan, issues = _normalize_agent_business_plan({
@@ -9255,9 +9254,9 @@ def _requirement_new_entry_label(value):
 
 def _requirement_entry_branches(value, target_label=""):
     """Extract sibling business branches from explicit requirement lists."""
-    text = _normalize_business_flow_text(value)
+    text = "\n".join(_normalize_business_flow_text(line) for line in str(value or "").splitlines())
     branches = []
-    for match in re.finditer(r"(?:业务)?入口[^：:。；\n]{0,24}[：:]\s*([^。；\n]{2,160})", text):
+    for match in re.finditer(r"(?:业务)?入口[^：:。;；\n]{0,24}[：:]\s*([^。;；\n]{2,})", text):
         section = str(match.group(1) or "")
         for raw in re.split(r"\s*(?:、|，|,|；|;|以及|和|及|与)\s*", section):
             candidate = str(raw or "").strip(" -:：()（）[]【】")
@@ -9269,9 +9268,7 @@ def _requirement_entry_branches(value, target_label=""):
                 continue
             if candidate not in branches:
                 branches.append(candidate)
-        if branches:
-            break
-    return branches[:8]
+    return branches
 
 
 def _fallback_business_flows_from_text(value):
@@ -9335,16 +9332,20 @@ def _compact_business_flow_constraint(constraint):
         "candidateOnly": bool(constraint.get("candidateOnly", False)),
         "source": str(constraint.get("source") or "default"),
         "relationship": str(constraint.get("relationship") or "unknown"),
-        "businessFlow": [str(item) for item in flow[:8] if str(item or "").strip()],
+        "businessFlow": [str(item) for item in flow if str(item or "").strip()],
         "businessFlows": [
             {
                 "id": str(item.get("id") or f"FLOW-{index:03d}"),
                 "name": str(item.get("name") or item.get("branch") or f"业务分支 {index}"),
                 "branch": str(item.get("branch") or ""),
-                "steps": _agent_plan_text_list(item.get("steps"), limit=10),
-                "checks": _agent_plan_text_list(item.get("checks"), limit=8),
+                "steps": _agent_plan_text_list(item.get("steps")),
+                "checks": _agent_flow_checks(item),
+                **({"preconditions": _agent_plan_text_list(item["preconditions"])} if item.get("preconditions") else {}),
+                **({"expected": item["expected"]} if item.get("expected") else {}),
+                **({"requirementRefs": _agent_plan_text_list(item.get("requirementRefs") or item.get("requirement_refs"))}
+                   if item.get("requirementRefs") or item.get("requirement_refs") else {}),
             }
-            for index, item in enumerate(flows[:8], start=1)
+            for index, item in enumerate(flows, start=1)
         ],
     }
 
@@ -9393,11 +9394,11 @@ def _ensure_business_flow_constraint(run):
     ])
     fallback_flows = _fallback_business_flows_from_text(fallback_source_text)
     if ai_plan_flows:
-        business_flows = ai_plan_flows[:8]
-        business_flow = _agent_plan_text_list(business_flows[0].get("steps"), limit=12) if len(business_flows) == 1 else []
+        business_flows = ai_plan_flows
+        business_flow = _agent_plan_text_list(business_flows[0].get("steps")) if len(business_flows) == 1 else []
         business_flow_text = "\n".join(
             f"{index}. {item.get('name') or item.get('branch') or item.get('id')}："
-            f"{' -> '.join(_agent_plan_text_list(item.get('steps'), limit=10))}"
+            f"{' -> '.join(_agent_plan_text_list(item.get('steps')))}"
             for index, item in enumerate(business_flows, start=1)
         )
         constraint = {
@@ -9416,7 +9417,7 @@ def _ensure_business_flow_constraint(run):
             ],
         }
     else:
-        business_flows = fallback_flows[:8]
+        business_flows = fallback_flows
         business_flow_text = (
             "需求候选分支（待 AI 判断关系与路径）：" +
             "、".join(str(item.get("branch") or item.get("name") or "") for item in business_flows)
@@ -9441,7 +9442,7 @@ def _ensure_business_flow_constraint(run):
     if prompt_ctx.get("promptCenter"):
         artifacts["promptCenter"] = prompt_ctx.get("promptCenter")
     if business_ctx:
-        business_ctx["business_flow"] = list(constraint.get("businessFlow") or [])[:12]
+        business_ctx["business_flow"] = list(constraint.get("businessFlow") or [])
         business_ctx["business_flow_text"] = constraint.get("businessFlowText") or ""
         business_ctx["business_flow_source"] = constraint.get("source") or ""
         run["businessContext"] = business_ctx

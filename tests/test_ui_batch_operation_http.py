@@ -21,6 +21,8 @@ SECRET = 'PRIVATE_CONTENT_TOKEN_SENTINEL'
     ('GET', '/api/ui-executions/' + BATCH + '/report', 'ui_batch_report_service', 'get_ui_batch_report', {'ui_batch_id': BATCH, 'status': 'pending'}, None, 'report_view', BATCH, 'accepted'),
     ('POST', '/api/ui-executions/' + BATCH + '/report', 'ui_batch_report_service', 'request_ui_batch_report', {'ui_batch_id': BATCH, 'status': 'pending'}, {}, 'report_generate', BATCH, 'accepted'),
     ('GET', '/api/ui-executions/' + BATCH + '/report/download', 'ui_batch_report_service', 'download_ui_batch_report', (SECRET.encode(), 'text/html', 'private.html'), None, 'report_download', BATCH, 'success'),
+    ('GET', '/api/ui-executions/' + BATCH + '/project-defects', 'feishu_project_defects', 'report_defects', {'status': 'ready'}, None, 'defect_view', BATCH, 'success'),
+    ('POST', '/api/ui-executions/' + BATCH + '/project-defects', 'feishu_project_defects', 'confirm_report_defect', {'status': 'submitted'}, {'actual': SECRET}, 'defect_submit', BATCH, 'success'),
     ('GET', '/api/ui-executions/' + BATCH + '/summary', 'ui_batch_report_service', 'get_ui_batch_summary', {'status': 'ready', 'summary': SECRET}, None, 'summary', BATCH, 'success'),
     ('GET', '/api/ui-executions/' + BATCH + '/artifacts/' + DIGEST, 'ui_batch_report_service', 'read_ui_artifact', (SECRET.encode(), 'image/png', 'private.png'), None, 'artifact_download', BATCH, 'success'),
     ('GET', '/api/ui-executions/' + BATCH + '/deliveries', 'ui_batch_notification_service', 'get_batch_deliveries', {'items': [], 'delivery_status': 'pending'}, None, 'notification_status', BATCH, 'success'),

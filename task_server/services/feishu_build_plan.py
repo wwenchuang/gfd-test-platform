@@ -66,7 +66,59 @@ def build_context(cfg,item):
     return dict(project_key=cfg['project_key'],requirement_id=item,revision=row['revision'],source_id=row['design_source'])
 
 
-def current_builds(cfg,event):
+def resume_recorded_qa(cfg, item_id, observed_build=None):
+    """On material outage, reconcile only build phases this scope already started."""
+    owner, app, project = cfg['user_id'], cfg['app_id'], cfg['project_key']
+    with intake._db() as db:
+        scopes = db.execute("""SELECT revision, design_source FROM requirement_stage_progress
+            WHERE owner=? AND source=? AND app_id=? AND requirement_id=? AND stage LIKE 'qa_build_smoke.%'
+            AND design_source!='' ORDER BY changed DESC""", (owner, 'feishu-project:' + project, app, item_id)).fetchall()
+    resumed = {}
+    for row in scopes:
+        sid, revision = row['design_source'], row['revision']
+        if cfg.get('build_source') == 'packaging_hook':
+            with requirement_design._db() as db:
+                _inbox(db)
+                rows = db.execute("""SELECT material FROM feishu_qa_builds
+                    WHERE owner=? AND app_id=? AND project=? AND item=? AND revision=?
+                    ORDER BY json_extract(material,'$.build_sequence') DESC""",
+                    (owner, app, project, item_id, revision))
+                candidates = [json.loads(build['material']) for build in rows]
+                for value in candidates:
+                    value.pop('build_sequence', None)
+        else:
+            candidates = [json.loads(observed_build) if isinstance(observed_build, str) and len(observed_build) < 4096
+                          else observed_build] if observed_build else []
+        for value in candidates:
+            if (not isinstance(value, dict) or value.get('platform') in resumed or
+                    value.get('source_id') != sid or value.get('revision') != revision):
+                continue
+            try:
+                _check_build(cfg, value)
+            except ValueError:
+                continue
+            build_revision = hashlib.sha256(intake._json(value).encode()).hexdigest()
+            smoke_revision = hashlib.sha256(f'{build_revision}/smoke'.encode()).hexdigest()
+            with intake._db() as db:
+                started = db.execute("""SELECT 1 FROM requirement_build_context
+                    WHERE owner=? AND app_id=? AND revision=?""", (owner, app, smoke_revision)).fetchone()
+                if not started:
+                    continue
+                _, source = requirement_design._source(db, owner, sid)
+            reference = source.get('requirement_ref') or {}
+            if reference != dict(source='feishu-project:' + project, app_id=app, requirement_id=item_id, revision=revision):
+                continue
+            event_id = item_id + '.' + hashlib.sha256(revision.encode()).hexdigest()
+            event = intake._event(dict(reference, title=source['title'], event_id=event_id,
+                                      acceptance_criteria=[clause['text'] for clause in source['clauses']]))
+            result = submit_build(cfg, event, None, value, current_source=sid)
+            intake.record_stage(event, 'qa_build_smoke.' + value['platform'], result)
+            resumed[value['platform']] = result['status']
+    return tuple(resumed.values())
+
+
+def current_builds(cfg, event, sequences=None):
+    """Keep optional display sequences outside the frozen build and its idempotency hash."""
     with requirement_design._db() as db:
         _inbox(db)
         rows=db.execute("""SELECT material FROM feishu_qa_builds WHERE owner=? AND app_id=? AND
@@ -75,9 +127,43 @@ def current_builds(cfg,event):
         found={}
         for row in rows:
             data=json.loads(row['material'])
-            data.pop('build_sequence',None)
-            found.setdefault(data['platform'],data)
+            platform = data['platform']
+            if platform in found:
+                continue
+            sequence = data.pop('build_sequence', None)
+            if sequences is not None and type(sequence) is int and sequence > 0:
+                sequences[platform] = dict(build_id=data['build_id'], sequence=sequence)
+            found[platform] = data
     return list(found.values())
+
+
+def specified_build(cfg, event, source_id, selection):
+    # IDs and sequence numbers are verified against the persisted packaging inbox.
+    with requirement_design._db() as db:
+        _inbox(db)
+        rows = db.execute('''SELECT material FROM feishu_qa_builds WHERE owner=? AND app_id=?
+                             AND project=? AND item=? AND revision=?''',
+                          (cfg['user_id'], cfg['app_id'], cfg['project_key'],
+                           event['requirement_id'], event['revision'])).fetchall()
+    matches = []
+    for row in rows:
+        value = json.loads(row['material'])
+        sequence = value.pop('build_sequence')
+        target = selection.get('platform')
+        if target and value['platform'] != target:
+            continue
+        if value['source_id'] != source_id:
+            continue
+        if ('sequence' in selection and sequence == selection['sequence']
+                or 'id' in selection and value['build_id'] == selection['id']):
+            _check_build(cfg, value)
+            matches.append((value, sequence))
+    if len(matches) > 1:
+        return 'specified_build_ambiguous', None, None
+    if not matches:
+        return 'specified_build_missing', None, None
+    value, sequence = matches[0]
+    return 'ready', value, sequence
 
 
 def _frozen_plan(cfg,event,sid,platform,revision,design,build,*,use_bindings=True):
@@ -126,10 +212,27 @@ def _smoke_gate(batch,request):
     if (len(attempts)!=len(expected) or {(a['case_id'],a['case_revision']) for a in attempts}!=expected
             or any(a['status'] not in ('passed','failed') for a in attempts)):
         return 'smoke_blocked'
+    if any(c['case_id'].endswith(('-overlay-smoke-android','-overlay-smoke-ios')) for c in request['cases']):
+        from .mobile_release_replay import _receipt
+        proof = _receipt(batch)
+        from .mobile_release_replay import valid_smoke_history
+        history = sorted(batch['case_attempts'], key=lambda a:a['attempt_no'])
+        if len(history) > 1:
+            if not valid_smoke_history(history):
+                return 'smoke_blocked'
+            final_receipt = _receipt({'case_attempts':[history[-1]]})
+            if not final_receipt or final_receipt != proof or proof.get('job_id') not in {a.get('job_id') for a in history}:
+                return 'smoke_blocked'
+            attempts = [history[-1]]
+        build = request.get('expected_build') or {}
+        if (not proof or proof.get('verified') is not True or proof.get('mode') != 'upgrade'
+                or (proof.get('message_id'),proof.get('package'),proof.get('version'),proof.get('code')) !=
+                (build.get('build_id'),build.get('package'),build.get('version_name'),build.get('version_code'))):
+            return 'smoke_blocked'
     return 'continue' if 2*sum(a['status']=='passed' for a in attempts)>=len(expected) else 'smoke_blocked'
 
 
-def submit_build(cfg, event, link, value, *, current_source=None):
+def submit_build(cfg, event, link, value, *, current_source=None, hold_remaining=False):
     if not value:
         return {'status':'awaiting_qa_build'}
     if isinstance(value,str) and len(value) < 4096:
@@ -145,14 +248,20 @@ def submit_build(cfg, event, link, value, *, current_source=None):
     sid = current_source or development.store_source(cfg,event,link)
     if value['source_id'] != sid:
         return {'status':'design_changed_since_build'}
+    revision = hashlib.sha256(intake._json(value).encode()).hexdigest()
     with requirement_design._db() as db:
-        design = development.last_design(db,cfg['user_id'],sid)
+        # Older design receipts can only resume the exact plan frozen before a Skill upgrade.
+        has_plans = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feishu_qa_plans'").fetchone()
+        frozen = has_plans and db.execute(
+            'SELECT 1 FROM feishu_qa_plans WHERE owner=? AND app=? AND revision=?',
+            (cfg['user_id'], cfg['app_id'], revision)).fetchone()
+        design = development.last_design(db,cfg['user_id'],sid,allow_legacy=bool(frozen))
     if not design or design['status'] != 'completed' or not json.loads(design['result']).get('cases'):
         return {'status':'awaiting_design'}
-    return submit_design(cfg,event,sid,platform,value,json.loads(design['result']),origin='integration')
+    return submit_design(cfg,event,sid,platform,value,json.loads(design['result']),origin='integration', hold_remaining=hold_remaining)
 
 
-def submit_design(cfg,event,sid,platform,value,design,*,origin):
+def submit_design(cfg,event,sid,platform,value,design,*,origin,hold_remaining=False):
     # Pin reviewed cases to this exact design, never to a broad scenario fallback.
     revision = hashlib.sha256(intake._json(value).encode()).hexdigest()
     build = {k:value[k] for k in ('package','version_name','version_code','environment','build_id')}
@@ -175,10 +284,25 @@ def submit_design(cfg,event,sid,platform,value,design,*,origin):
         finally:
             requirement_scripts.active_assets.reset(token)
     smoke = submit_phase('smoke',request['cases'])
-    if not plan['remaining'] or smoke['status']!='submitted':
+    if (not plan['remaining'] and not hold_remaining) or smoke['status']!='submitted':
         return smoke
     batch = intake.execution.get_ui_batch(intake.current_actor(),smoke['batches'][0]['ui_batch_id'])
     gate = _smoke_gate(batch,request)
     if gate!='continue':
         return {**smoke,'status':gate}
+    if hold_remaining:
+        if batch['status'] != 'passed':
+            return {**smoke, 'status':'smoke_blocked'}
+        return {**smoke, 'status':'smoke_passed'}
+    if not plan['remaining']:
+        return smoke
+    if origin == 'integration':
+        from . import requirement_joint_guard as guard
+        if guard.held(cfg,event['requirement_id'],dict(build,platform=platform)):
+            # An existing remaining batch still belongs to its original worker.
+            previous = hashlib.sha256(f'{revision}/remaining'.encode()).hexdigest()
+            existing = intake.read(event['source'],event['requirement_id']+'.'+previous)
+            if existing and any(row.get('ui_batch_id') for row in existing.get('batches', ())):
+                return existing
+            return {**smoke,'status':'joint_api_blocked'}
     return submit_phase('remaining',plan['remaining'])

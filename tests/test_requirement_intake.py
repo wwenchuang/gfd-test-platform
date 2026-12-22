@@ -244,6 +244,17 @@ def test_unmapped_receipt_becomes_private_text_only_source_without_dispatch(inpu
         assert len(content) == 1 and set(manifest) == {'P1'}
 
 
+def verified_prd_fixture(monkeypatch, row, clauses, *, field_name='ac'):
+    from task_server.services import feishu_wiki_acceptance, workbench_design_materials
+
+    row['fields'] = [field for field in row['fields'] if field['field_key'] != field_name]
+    row['fields'].append({'field_key': field_name, 'field_value': 'https://tenant.feishu.cn/wiki/Fixture'})
+    monkeypatch.setattr(feishu_wiki_acceptance, 'read_wiki_clauses', lambda _: list(clauses))
+    monkeypatch.setattr(feishu_wiki_acceptance, 'read_wiki_material',
+                        lambda _: feishu_wiki_acceptance.DocumentMaterial(list(clauses)))
+    monkeypatch.setattr(workbench_design_materials, 'approved_prd_only', lambda *a: True)
+
+
 def test_development_sync_creates_versioned_design_without_dispatch(inputs, monkeypatch):
     from task_server.services import feishu_requirement_sync as sync
     from task_server.services import ui_execution_service
@@ -252,6 +263,8 @@ def test_development_sync_creates_versioned_design_without_dispatch(inputs, monk
                search_group={'search_params':[{'param_key':'node','value':'dev'}]})
     row = dict(project_key='P', work_item_type_key='story', name='套件专区', id=19,
                fields=[dict(field_key='ac', field_value='可打开套件详情')])
+    clauses = ['可打开套件详情']
+    verified_prd_fixture(monkeypatch, row, clauses)
     seen = []
     monkeypatch.setattr(requirement_design,'authorized',lambda *_: True)
     def generate(source,directory):
@@ -263,7 +276,7 @@ def test_development_sync_creates_versioned_design_without_dispatch(inputs, monk
         return sync.sync(cfg,post=lambda *args: {'data':[row]})
     assert poll()['counts'] == {'design_completed':1}
     assert poll()['counts'] == {'design_completed':1} and len(seen)==1
-    row['fields'][0]['field_value'] += '及说明'
+    clauses[0] += '及说明'
     assert poll()['counts'] == {'design_completed':1} and len(seen)==2
     assert seen[0]['requirement_ref']['requirement_id']=='19'
     with actor_context(ACTORS['a']):
@@ -445,7 +458,8 @@ def test_transfer_gate_reconciles_frozen_remaining_after_runner_receipt(inputs,m
              mode='qa_build_smoke',qa_packages={'ios':'com.kfb.3d'},build_source='packaging_hook')
     if generated:
         cfg['generated_targets']={'ios':{k:TARGET[k] for k in ('device_id','runner_id')}}
-    row=dict(project_key='P',work_item_type_key='story',id=19,name='套件',fields=[dict(field_key='ac',field_value='打开套件')])
+    row=dict(project_key='P',work_item_type_key='story',id=19,name='套件',fields=[])
+    verified_prd_fixture(monkeypatch, row, ['打开套件'])
     def poll():
         return sync.sync(cfg,post=lambda *args:{'data':[row]})['counts']
     dev={**cfg,'mode':'development_design'}
@@ -521,6 +535,7 @@ def test_lifecycle_rich_text_and_revocation_of_unreadable_material(inputs, monke
     row = dict(project_key='P', work_item_type_key='story', name='拼图', id=19,
                fields=[dict(field_key='ac',field_value={'doc':'encoded'},
                             field_value_mark_down={'markdown':'可打开入口\n可上传照片'})])
+    verified_prd_fixture(monkeypatch, row, ['可打开入口', '可上传照片'])
     bodies = []
     def api(path, body):
         bodies.append(body)
@@ -535,7 +550,7 @@ def test_lifecycle_rich_text_and_revocation_of_unreadable_material(inputs, monke
     assert sync.sync(cfg,post=api)['errors'][0]['code'] == 'item_scope_mismatch'
     assert plans.build_context(cfg,'19') == context
     row['project_key'] = 'P'
-    assert sync.sync(cfg,post=api)['errors'][0]['code'] == 'acceptance_text_required'
+    assert sync.sync(cfg,post=api)['errors'][0]['code'] == 'prd_document_required'
     with pytest.raises(ValueError,match='design_not_ready'):
         plans.build_context(cfg,'19')
 
@@ -549,6 +564,7 @@ def test_same_search_requires_separate_authoritative_nodes(inputs,monkeypatch):
     qa={**cfg,'mode':'qa_build_smoke','current_node_ids':['qa'],'qa_packages':{'android':'qa.app'},
         'build_source':'packaging_hook'}
     one = dict(project_key='P',work_item_type_key='story',name='拼图',id=19,fields=[dict(field_key='ac',field_value='可打开拼图')])
+    verified_prd_fixture(monkeypatch, one, ['可打开拼图'])
     search_row = {**one,'current_nodes':[{'id':'dev'}]}
     detail = {**one, 'current_nodes':[{'id':'production'}]}
     calls = []
@@ -566,6 +582,8 @@ def test_same_search_requires_separate_authoritative_nodes(inputs,monkeypatch):
     assert sync.sync(cfg,post=api)['counts']=={'design_completed':1}
     assert plans.build_context(cfg,'19')['requirement_id']=='19'
     detail['fields']=[{'field_key':'ac','field_value':{},'field_value_markdown':{'markdown':'查看拼图样式'}}]
+    assert sync.sync(cfg,post=api)['errors'][0]['code']=='prd_document_required'
+    verified_prd_fixture(monkeypatch, detail, ['查看拼图样式'])
     assert sync.sync(cfg,post=api)['counts']=={'design_completed':1}
     detail['current_nodes'].append({'id':'qa'})
     assert sync.sync(cfg,post=api,excluded_nodes=['qa'])['errors'][0]['code']=='project_lifecycle_nodes_ambiguous'
@@ -633,7 +651,11 @@ def test_title_scope_uses_detail_before_prd_and_revokes_renamed_story(inputs,mon
         return {'data':[detail if path.endswith('/query') else search]}
     monkeypatch.setattr(requirement_design,'authorized',lambda *_:True)
     monkeypatch.setattr(requirement_design_model,'generate',lambda *_:{'cases':[{'id':'C1'}]})
+    from task_server.services import workbench_design_materials
+    monkeypatch.setattr(workbench_design_materials, 'approved_prd_only', lambda *a: True)
     monkeypatch.setattr(feishu_wiki_acceptance,'read_wiki_clauses',lambda link:prds.append(link) or ['查看拼图'])
+    monkeypatch.setattr(feishu_wiki_acceptance, 'read_wiki_material',
+                        lambda link: prds.append(link) or feishu_wiki_acceptance.DocumentMaterial(['查看拼图']))
     assert sync.sync(cfg,post=api)['counts']=={'design_completed':1}
     assert len(prds)==1 and plans.build_context(cfg,'19')['requirement_id']=='19'
     search['name']='【APP】旧标题'
@@ -692,3 +714,24 @@ def test_canvas_binding_requires_a_scoped_file_and_distinct_nodes():
     for change in ({'file_key':'HD'}, {'layer_id':'3:2'}, {'frame_id':'wrong'}, {'layer_name':' '}):
         with pytest.raises(ValueError, match='invalid_figma_canvas_frame'):
             sync._config(dict(cfg, figma_canvas_frame={**binding, **change}))
+
+
+def test_oversized_figma_artboard_is_rendered_at_bounded_scale(monkeypatch):
+    from task_server.services import feishu_development_design as d
+    from task_server.services import week1_probe
+    rendered = []
+
+    def api(path, query):
+        if path.endswith('/nodes'):
+            return {'version':'in-review','nodes':{'1:2':{'document':{
+                'id':'1:2','absoluteRenderBounds':{'width':3756,'height':4113},
+            }}}}
+        rendered.append(query)
+        return {'images':{'1:2':'https://example.com/render'}}
+
+    monkeypatch.setattr(d.knowledge_service, 'figma_api_json', api)
+    monkeypatch.setattr(d.knowledge_service, '_urlopen_bytes', lambda *a,**kw: week1_probe.FIXTURE.read_bytes())
+    meta, _ = d._prototype({'figma_files':['Mobile']}, 'https://www.figma.com/design/Mobile/name?node-id=1-2')
+    scale = float(rendered[0]['scale'])
+    assert meta['version'] == 'in-review'
+    assert 3756 * 4113 * scale ** 2 <= 8_000_000

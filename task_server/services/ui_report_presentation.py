@@ -2,6 +2,8 @@
 import re
 from datetime import datetime, timedelta, timezone
 
+from .ui_business_outcome import is_preflight_blocked
+
 ZONE = timezone(timedelta(hours=8))
 RESULTS = {'passed': '通过', 'success': '通过', 'failed': '未通过', 'timeout': '超时',
            'cancelled': '已取消', 'interrupted': '执行中断', 'blocked': '未执行',
@@ -27,11 +29,14 @@ def _name(value, fallback):
 def build_presentation(snapshot):
     attempts = snapshot.get('attempts') or []
     app = _name(snapshot.get('app_name'), '应用').replace('测试报告', '').strip() or '应用'
-    title = app + (' ' if app != '应用' else '') + '发布测试报告'
+    scope = {'smoke': '专项冒烟', 'remaining': '专项后续用例', 'restore': '环境恢复'}.get(snapshot.get('special_phase'))
+    title = app + (' ' if app != '应用' else '') + (scope + '报告' if scope else '发布测试报告')
     cases = {a['case_id'] for a in attempts}
-    executed = {a['case_id'] for a in attempts if a.get('started_ns')}
-    passed = sum(a.get('status') in ('passed', 'success') for a in attempts)
-    failed = sum(a.get('status') in ('failed', 'timeout') for a in attempts)
+    business = [a for a in attempts if not is_preflight_blocked(a) and a.get('started_ns')]
+    blocked = sum(is_preflight_blocked(a) for a in attempts)
+    executed = {a['case_id'] for a in business}
+    passed = sum(a.get('status') in ('passed', 'success') for a in business)
+    failed = sum(a.get('status') in ('failed', 'timeout') for a in business)
     incomplete = len(attempts) - passed - failed
     if failed:
         outcome, conclusion = 'failed', '本次测试未通过。请处理未通过项并复测后，再确认发布条件。'
@@ -39,6 +44,11 @@ def build_presentation(snapshot):
         outcome, conclusion = 'passed', '本次测试通过，所测范围满足本次发布验证要求。'
     else:
         outcome, conclusion = 'incomplete', '本次测试未完成，尚不能形成通过结论。请补齐未完成项。'
+    if scope:
+        verdict = {'passed': '通过', 'failed': '未通过', 'incomplete': '未完成'}[outcome]
+        conclusion = f'{scope}{verdict}。本报告仅记录{scope}结果，不能作为整版发布结论。'
+    if blocked:
+        conclusion = f'预检受阻 {blocked} 次，业务执行 {len(executed)} 条。' + conclusion
     owner = str(snapshot.get('owner_display_name') or '未记录')
     coverage, environments, concerns, test_versions = [], [], [], []
     targets_by_platform, target_order = {}, {}
@@ -53,6 +63,8 @@ def build_presentation(snapshot):
         scenario = str(meta.get('goal') or name + '（未填写独立场景说明）')
         expected = str(meta.get('expected') or '；'.join(attempt.get('expectations') or []) or '未填写')
         result = RESULTS.get(attempt.get('status'), '状态待确认') if attempt.get('started_ns') else '未执行'
+        if is_preflight_blocked(attempt):
+            result = '预检阻塞，业务未执行'
         attempt_no = int(attempt.get('attempt_no') or 1)
         platform = {'ios': '苹果系统', 'android': '安卓系统'}.get(attempt.get('platform'), '系统未记录')
         phone = str(device.get('label') or device.get('model') or '测试手机')
@@ -83,6 +95,12 @@ def build_presentation(snapshot):
             allowed=('已核验当前环境为'+label,'切换后已关闭并重启 App，回读环境为'+label)
             proof=next((line for line in lines if line in allowed),'未取得真机核验回执')
             environment+='；所选环境 '+('预发布环境（H5）' if desired=='h5_pre' else label+'环境')+'；'+proof
+        fixture = (attempt.get('result') or {}).get('fixture_preflight') or {}
+        if fixture.get('current_name'):
+            models = [f"{model['name']}（{model['components']} 个组件）" for model in
+                      fixture.get('samples', {}).values() if model.get('name') and model.get('components') is not None]
+            notes = [fixture['current_name'], fixture.get('station_status'), *models, fixture.get('first_visit')]
+            scenario += '。真机前置检查 · ' + ' · '.join(filter(None, notes))
         key = target_key(attempt)
         target_order.setdefault(key, len(target_order) + 1)
         targets_by_platform.setdefault(platform, set()).add(key)
@@ -108,13 +126,13 @@ def build_presentation(snapshot):
             if not re.search(r'[\u4e00-\u9fff]', reason):
                 reason = '未开始执行，本场景尚未验证。' if not attempt.get('started_ns') else '请在平台查看本次执行证据，确认原因后复测。'
             concerns.append(f"{row['case_name']}（{row['target_label']}）：{row['result']}。{reason}")
-    summary = f'{title}：测试版本 {"；".join(test_versions) or "未获取"}。{owner}执行 {len(cases)} 条用例，共 {len(attempts)} 次验证；通过 {passed} 项，未通过 {failed} 项，未完成 {incomplete} 项。{conclusion}'
+    summary = f'{title}：测试版本 {"；".join(test_versions) or "未获取"}。{owner}执行 {len(executed)} 条用例，共 {len(attempts)} 次尝试；通过 {passed} 项，未通过 {failed} 项，未完成 {incomplete} 项。{conclusion}'
     return {'schema_version': 1, 'title': title, 'owner': owner, 'time_range': f"{date(snapshot.get('started_ns'))} 至 {date(snapshot.get('finished_ns'))}（北京时间）",
             'test_versions': test_versions,
             'conclusion_icon': {'passed':'✅', 'failed':'❌', 'incomplete':'⏳'}[outcome],
             'conclusion_status': outcome, 'conclusion': conclusion, 'summary': summary,
             'case_count': len(cases), 'executed_cases': len(executed), 'attempt_count': len(attempts),
-            'passed_count': passed, 'failed_count': failed, 'incomplete_count': incomplete,
+            'blocked_count': blocked, 'passed_count': passed, 'failed_count': failed, 'incomplete_count': incomplete,
             'coverage': coverage, 'environments': environments, 'concerns': concerns,
             'is_rerun': bool((snapshot.get('selection') or {}).get('rerun_of'))}
 

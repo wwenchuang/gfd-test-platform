@@ -17,7 +17,7 @@ function fixture(t,override){
  const dom=new JSDOM('<main></main>',{url:'http://platform.test',runScripts:'dangerously',pretendToBeVisual:true});t.after(()=>dom.window.close());
  const w=dom.window, calls=[]; let identity='user-a', devices=[DEVICE];
  const request=async(path,options={})=>{calls.push({path,options});if(override){const r=override(path,options);if(r!==undefined)return r;}
- if(path.startsWith('/ui-executions/catalog'))return {ok:true,apps:[{app_id:'app.a',name:'应用甲'}],modules:['导航'],items:[CASE],groups:[],total:1,next_cursor:null};
+ if(path.startsWith('/ui-executions/catalog'))return {ok:true,apps:[{app_id:'app.a',name:'应用甲'}],modules:['导航'],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},groups:[],total:1,next_cursor:null};
  if(path.startsWith('/ui-executions/devices'))return {ok:true,devices};
  if(path==='/ui-executions/preflight')return {ok:true,ready:true,blockers:[]};
  if(path==='/ui-executions'&&options.method==='POST')return {ok:true,batch:{ui_batch_id:'uib_new',status:'queued',case_attempts:[]}};
@@ -252,7 +252,7 @@ test('switching applications removes old cases while loading and after failure',
  const f=fixture(t,path=>{
   if(!path.startsWith('/ui-executions/catalog'))return;
   if(path.includes('app_id=app.b'))return new Promise((_,reject)=>{rejectCatalog=reject;});
-  return {ok:true,apps,modules:['导航'],items:[CASE],groups:[],total:1};
+  return {ok:true,apps,modules:['导航'],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},groups:[],total:1};
  });
  await select(t,f);const old=f.node.querySelector('[data-case-id]');
  const app=f.node.querySelector('[name="ui-app"]');app.value='app.b';app.dispatchEvent(new f.w.Event('change'));
@@ -435,14 +435,14 @@ test('selected cases stay named and removable when a search hides their rows',as
 });
 
 test('ordinary execution has no notification toggle and never opts into report delivery',async t=>{
- const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],total:1}:undefined);
+ const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},total:1}:undefined);
  await select(t,f);assert.equal(f.node.querySelector('[data-ui-notify-options]').hidden,true);assert.equal(f.node.querySelector('[data-ui-release]').checked,false);
  f.node.querySelector('[data-ui-start]').click();await wait();await wait();
  assert.equal(f.calls.find(c=>c.path==='/ui-executions'&&c.options.method==='POST').options.body.notifications.enabled,false);
  assert.equal(f.calls.find(c=>c.path==='/ui-executions'&&c.options.method==='POST').options.body.release_report.enabled,false);
 });
 for(const notify of [false,true])test(`release purpose opts into generation and notification only when separately selected (${notify})`,async t=>{
- const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],total:1}:undefined);
+ const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},total:1}:undefined);
  await select(t,f);const release=f.node.querySelector('[data-ui-release]');release.click();await wait();
  assert.equal(f.node.querySelector('[data-ui-notify-options]').hidden,false);assert.match(f.node.textContent,/专属群/);assert.match(f.node.textContent,/结束后自动生成/);
  const toggle=f.node.querySelector('[data-ui-notify]');assert.equal(toggle.checked,false);if(notify)toggle.click();
@@ -450,19 +450,19 @@ for(const notify of [false,true])test(`release purpose opts into generation and 
  for(const req of f.calls.filter(c=>c.path==='/ui-executions/preflight'||c.path==='/ui-executions')){assert.equal(req.options.body.release_report.enabled,true);assert.equal(req.options.body.notifications.enabled,notify);}
 });
 test('turning off release purpose clears notification and selecting it again stays opted out',async t=>{
- const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],total:1}:undefined);await select(t,f);
+ const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},total:1}:undefined);await select(t,f);
  const release=f.node.querySelector('[data-ui-release]'),notify=f.node.querySelector('[data-ui-notify]');release.click();notify.click();assert.equal(notify.checked,true);release.click();
  assert.equal(notify.checked,false);assert.equal(f.node.querySelector('[data-ui-notify-options]').hidden,true);release.click();assert.equal(notify.checked,false);
  release.click();f.node.querySelector('[data-ui-start]').click();await wait();await wait();const body=creationPosts(f)[0].options.body;assert.equal(body.release_report.enabled,false);assert.equal(body.notifications.enabled,false);
 });
 test('release generation remains available without notification permission and rechecks a revoked permission',async t=>{
- let allowed=true;const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],total:1}:undefined);await select(t,f,{canNotify:()=>allowed});
+ let allowed=true;const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},total:1}:undefined);await select(t,f,{canNotify:()=>allowed});
  f.node.querySelector('[data-ui-release]').click();f.node.querySelector('[data-ui-notify]').click();allowed=false;
  f.node.querySelector('[data-ui-start]').click();await wait();await wait();const body=creationPosts(f)[0].options.body;assert.equal(body.release_report.enabled,true);assert.equal(body.notifications.enabled,false);
 });
 test('uncertain release submission restores its frozen purpose and notification for an idempotent retry',async t=>{
  let fail=true;const f=fixture(t,(path,o)=>{
-  if(path.startsWith('/ui-executions/catalog'))return {ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],total:1};
+  if(path.startsWith('/ui-executions/catalog'))return {ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},total:1};
   if(path==='/ui-executions'&&o.method==='POST'&&fail)throw new Error('网络暂时断开');
  });await select(t,f);f.node.querySelector('[data-ui-release]').click();f.node.querySelector('[data-ui-notify]').click();f.node.querySelector('[data-ui-start]').click();await wait();await wait();
  const original=creationPosts(f)[0];f.mount();await wait();assert.equal(f.node.querySelector('[data-ui-release]').checked,true);assert.equal(f.node.querySelector('[data-ui-notify]').checked,true);assert.equal(f.node.querySelector('[data-ui-form]').disabled,true);
@@ -515,7 +515,7 @@ test('manual recovery uses exact payload, refreshes conflict, and suppresses acc
 
 
 test('no notification permission still allows ordinary execution without notification controls',async t=>{
- const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],total:1}:undefined);
+ const f=fixture(t,path=>path.startsWith('/ui-executions/catalog')?{ok:true,apps:[{app_id:'app.a',name:'应用甲',notification_channel:{ready:true,target_label:'专属群'}}],modules:[],items:[CASE],compatible_cases:{[CASE.case_id]:CASE.revision},total:1}:undefined);
  f.mount('start',{canNotify:()=>false});await wait();const app=f.node.querySelector('[name="ui-app"]');app.value='app.a';app.dispatchEvent(new f.w.Event('change'));await wait();
  f.node.querySelector('[data-case-id]').click();f.node.querySelector('[data-device-key]').click();await wait();
  assert.equal(f.node.querySelector('[data-ui-notify-options]').hidden,true);assert.equal(f.node.querySelector('[data-ui-release]').checked,false);
@@ -799,4 +799,22 @@ test('closing a revisionless UI execution link abandons the exact retained inten
  f.w.UiBatchReport={mount:(node,value)=>{options=value;return {refresh:()=>{},dispose:()=>{}};}};
  f.mount('reports',{download:()=>{},reportIntent:{batchId:'uib_link',revision:''},onReportClose:value=>closed.push(value)});await wait();
  options.onClose();assert.deepEqual(JSON.parse(JSON.stringify(closed)),[{batchId:'uib_link',revision:''}]);
+});
+
+test('test history presents aligned columns and keeps both records while inspecting one',async t=>{
+ const rows=['first','second'].map((id,index)=>({ui_batch_id:'uib_'+id,case_names:['回归 '+id],
+   report_status:'not_requested',status:index?'passed':'failed',counts:{passed:1,failed:index?0:1}}));
+ const f=fixture(t,path=>path.startsWith('/ui-executions?')?{ok:true,items:rows}:undefined);
+ f.mount('reports');await wait();
+ const columns=f.node.querySelector('[data-ui-history-columns]');
+ assert.ok(columns);assert.match(columns.textContent,/运行状态/);assert.match(columns.textContent,/设备与版本/);
+ const list=[...f.node.querySelectorAll('.ui-simple-report-row')];
+ assert.equal(list.length,2);
+ list[0].click();await wait();
+ assert.equal(list[0].getAttribute('aria-current'),'true');
+ assert.equal(f.node.querySelectorAll('.ui-simple-report-row').length,2);
+ const back=f.node.querySelector('[data-ui-history-back]');assert.ok(back);
+ back.click();await wait();
+ assert.equal(f.node.querySelector('[data-ui-batch]').hidden,true);
+ assert.equal(f.w.document.activeElement,list[0]);
 });

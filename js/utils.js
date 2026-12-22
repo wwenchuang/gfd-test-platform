@@ -130,8 +130,8 @@ const WORKFLOW_SECTIONS = {
   account: { index: '', title: '个人账号', subtitle: '个人账号', help: '', cards: [], checklist: [] },
   dashboard: {
     index: '0',
-    title: 'Agent 工作台',
-    subtitle: '全自动 Agent 测试工作台',
+    title: 'Agent 调试',
+    subtitle: '测试工作台',
     help: '输入测试目标后，Agent 自动完成用例选择、YAML 生成、Sonic 执行、失败分析、修复重跑和报告沉淀。',
     cards: [],
     checklist: ['输入测试目标，选择范围和模式', '启动后右侧查看进度和确认节点', '测试机业务风险只提醒，平台级操作才确认']
@@ -194,7 +194,7 @@ const WORKFLOW_SECTIONS = {
     help: 'Agent 会按测试目标自动规划、生成用例和 YAML、校验、Runner 执行、分析失败并生成修复草稿；测试机业务风险只提醒，平台级操作才确认。',
     cards: [
       { title: '启动全自动 Agent', text: '输入测试目标后，Agent 自动规划用例、生成 YAML、执行、分析失败、生成修复草稿并按风险策略等待确认。', actions: [
-        { label: '打开Agent 工作台', cls: 'primary', fn: 'showAgentWorkbench()' }
+        { label: '打开Agent 调试', cls: 'primary', fn: 'showAgentWorkbench()' }
       ]},
       { title: '查看运行轨迹', text: '每一步都会记录状态、耗时、输入输出摘要、产物和等待确认节点，便于排查全自动链路。', actions: [
         { label: '刷新 Agent 状态', fn: 'refreshAgentRuns(true)' }

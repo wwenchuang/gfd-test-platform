@@ -4,6 +4,8 @@ window.RegressionPatrol = (() => {
   const results = panel.querySelector('[data-patrol-results]');
   const refresh = panel.querySelector('button');
   const count = panel.querySelector('[data-patrol-count]');
+  const anchor = document.createComment('regression patrol location');
+  panel.before(anchor);
   const states = {missed: '未按时启动', running: '执行中', completed: '执行完成', pending: '待执行',
     failed: '执行失败', overdue: '执行进度超时', disabled: '已停用'};
   const investigations = {queued: '排队中', running: '调查中', completed: '已完成', limited: '证据有限',
@@ -116,6 +118,9 @@ window.RegressionPatrol = (() => {
 
   function sync() {
     const key = context();
+    const slot = key && activeWorkflow === 'ai_practice' ? document.querySelector('[data-practice-patrol]') : null;
+    if (slot && panel.parentElement !== slot) slot.append(panel);
+    else if (!slot && panel.parentElement !== anchor.parentElement) anchor.after(panel);
     if (key === displayedContext) return;
     reset();
     if (!key) return;
@@ -125,5 +130,13 @@ window.RegressionPatrol = (() => {
   }
 
   refresh.onclick = load;
-  return {sync, reset};
+  function open() {
+    sync();
+    if (!displayedContext) return;
+    const title = panel.querySelector('h2');
+    title.tabIndex = -1;
+    title.focus({preventScroll: true});
+    panel.scrollIntoView({block: 'start'});
+  }
+  return {sync, reset, open};
 })();

@@ -63,9 +63,10 @@ window.UiPracticeKnowledge = (() => {
       }
     }
   }
-  function attach(page, permitted) {
-    const panel = detail(page, '测试知识检索');
+  function attach(page, permitted, context = null) {
+    const panel = detail(page, context ? '查找这个应用的历史资料' : '测试知识检索');
     panel.className = 'ui-case-source-picker ui-practice-panel ui-requirement-design';
+    if (context) panel.classList.add('trace-knowledge');
     const notice = add(panel, 'p');
     notice.setAttribute('role', 'status');
     const content = add(panel, 'div');
@@ -106,6 +107,14 @@ window.UiPracticeKnowledge = (() => {
       }
     }
     function render(apps, version) {
+      if (context) {
+        apps = apps.filter(app => app.id === context.app);
+        if (apps.length !== 1) {
+          notice.textContent = '本应用暂无可检索的资料，或你没有访问权限。';
+          return;
+        }
+        add(content, 'p', '历史资料仅供排查。请根据本次执行证据判断失败原因。');
+      }
       const form = add(content, 'form');
       const actions = add(form, 'div');
       actions.className = 'ui-practice-ai-controls';
@@ -114,6 +123,10 @@ window.UiPracticeKnowledge = (() => {
       const method = add(add(actions, 'label', '检索方式'), 'select');
       for (const [key, value] of Object.entries(methods)) add(method, 'option', value).value = key;
       const question = add(add(form, 'label', '测试问题'), 'textarea');
+      if (context) {
+        method.value = 'vector';
+        question.value = context.title.slice(0, 500);
+      }
       question.required = true;
       question.maxLength = 500;
       question.rows = 2;
@@ -142,6 +155,7 @@ window.UiPracticeKnowledge = (() => {
           const data = await request('/search', {app_id:app.value, method:method.value, question:question.value.trim()}, version);
           if (current(version) && id === searchId) {
             showResult(answer, data.result);
+            window.DeliveryKnowledge?.citations(answer,data.deliveries);
             notice.textContent = '';
           }
         } catch (err) {
@@ -150,6 +164,7 @@ window.UiPracticeKnowledge = (() => {
           if (current(version) && id === searchId) submit.disabled = false;
         }
       };
+      if (context) return;
       const evaluation = detail(content, '查看检索评估与人工审查');
       const report = add(evaluation, 'div');
       let reportId = 0;

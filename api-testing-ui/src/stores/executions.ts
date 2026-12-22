@@ -74,6 +74,7 @@ export const useExecutionsStore = defineStore('api-executions', {
       const response = await apiClient.get<{ execution: ExecutionView }>(
         `/api/api-testing/v1/executions/${executionId}`,
       )
+      if (response.data.execution.id !== executionId) throw new Error('执行编号不一致，请刷新后重试。')
       const previous = this.active?.id === executionId
         ? this.active
         : this.executions.find(item => item.id === executionId)
@@ -106,6 +107,7 @@ export const useExecutionsStore = defineStore('api-executions', {
           `/api/api-testing/v1/executions/${executionId}/cases/${executionCaseId}`,
         )
         const result = response.data.case_result
+        if (result.execution_case_id !== executionCaseId) throw new Error('返回的用例编号不一致，请刷新后重试。')
         if (!this.archivedExecutionIds.has(executionId)) {
           if (this.active?.id === executionId) this.active = replaceExecutionCase(this.active, result)
           const index = this.executions.findIndex(item => item.id === executionId)

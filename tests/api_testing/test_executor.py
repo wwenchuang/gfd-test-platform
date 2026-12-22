@@ -578,19 +578,7 @@ def _workflow_processing(*, setup_steps=None, cleanup_steps=None):
     }
 
 
-class _CleanupOwnershipRisk(AssertionError):
-    """The local fixture observed a cleanup using a previous run's value."""
-
-
-def _assert_no_stale_cleanup(handler):
-    cleanups = [call for call in handler.workflow_calls if call[1] == "/workflow/cancel"]
-    if cleanups:
-        # A different failure must fail the test, not be hidden as the known risk.
-        assert cleanups == [("POST", "/workflow/cancel", {"target": "another-run"})]
-        raise _CleanupOwnershipRisk("cleanup sent an identifier from a previous run")
-
-
-@pytest.mark.parametrize("guarded", [True, pytest.param(False, marks=pytest.mark.xfail(strict=True, raises=_CleanupOwnershipRisk, reason="legacy cleanup can reuse an old alias"))])
+@pytest.mark.parametrize("guarded", [True, False])
 @pytest.mark.parametrize(("action", "initial"), [
     ("copy_variable", "another-run"),
     ("json_encode", "another-run"),
@@ -610,18 +598,10 @@ def test_cleanup_rejects_stale_resource_derived_before_a_lost_response(target_se
     if guarded:
         assert handler.workflow_calls == []
         return
-    assert handler.workflow_calls[0][1] == "/disconnect"
-    if action == "json_encode":
-        # Encoding preserves the same stale identifier as a JSON string.
-        cleanups = [call for call in handler.workflow_calls if call[1] == "/workflow/cancel"]
-        if cleanups:
-            assert cleanups == [("POST", "/workflow/cancel", {"target": '"another-run"'})]
-            raise _CleanupOwnershipRisk("cleanup sent an encoded previous-run identifier")
-    else:
-        _assert_no_stale_cleanup(handler)
+    assert [call[1] for call in handler.workflow_calls] == ["/disconnect"]
 
 
-@pytest.mark.parametrize("guarded", [True, pytest.param(False, marks=pytest.mark.xfail(strict=True, raises=_CleanupOwnershipRisk, reason="legacy cleanup can reuse an old data row"))])
+@pytest.mark.parametrize("guarded", [True, False])
 def test_cleanup_rejects_data_row_id_after_optional_dependency_fails(target_server, guarded):
     _, handler = target_server
     handler.workflow_calls = []
@@ -643,9 +623,8 @@ def test_cleanup_rejects_data_row_id_after_optional_dependency_fails(target_serv
         assert result.status == "BROKEN"
         assert handler.workflow_calls == []
         return
-    assert result.status == "PASSED"
-    assert handler.workflow_calls[0][1] == "/ok"
-    _assert_no_stale_cleanup(handler)
+    assert (result.status, result.failure_category) == ("FAILED", "cleanup")
+    assert [call[1] for call in handler.workflow_calls] == ["/ok"]
 
 
 def _code_assertion(expected=0):
@@ -2107,3 +2086,84 @@ def test_response_lookup_preview_never_sends_steps(target_server):
         _executor(target_server,case).preview_setup_steps("env",[_workflow_step("写","POST","/workflow/cancel")],0,
             processing_pre=case.processing["pre"])
     assert handler.workflow_calls==[]
+
+
+@pytest.mark.parametrize("source", ["default", "environment", "nested", "untrusted_dependency", "transitive_alias"])
+def test_cleanup_requires_current_extraction_even_without_required_variables(target_server, source):
+    _, handler = target_server
+    handler.workflow_calls = []
+    extraction = _extraction("resourceSn", "json_path", "$.missing", required=False)
+    extraction.default = "another-run" if source == "default" else None
+    target = {"nested": "indirect", "transitive_alias": "encoded"}.get(source, "resourceSn")
+    cleanup = _workflow_step("清理", "POST", "/workflow/cancel", body={"target": "{{" + target + "}}"})
+    independent = _workflow_step("独立收尾", "GET", "/workflow/static-cleanup")
+    processing = _workflow_processing(cleanup_steps=[cleanup, independent])
+    overrides = {}
+    if source == "nested":
+        overrides["indirect"] = "{{resourceSn}}"
+    if source == "transitive_alias":
+        overrides["resourceSn"] = "another-run"
+        processing["pre"] = [{"action": "copy_variable", "source": "resourceSn", "target": "alias"},
+                             {"action": "json_encode", "source": "alias", "target": "encoded"}]
+    case = _case(extractions=[extraction], processing=processing)
+    if source == "untrusted_dependency":
+        case.extractions = []
+        case.dependencies = [{"case_version_id": "previous", "required": False, "exports": ["resourceSn"]}]
+    result = _executor(target_server, case, values={"resourceSn": "another-run"}).execute_case("v", "env", overrides)
+    assert (result.status, result.failure_category) == ("FAILED", "cleanup")
+    assert [call[1] for call in handler.workflow_calls] == ["/ok", "/workflow/static-cleanup"]
+
+
+@pytest.mark.parametrize("source", ["dependency", "main", "setup", "cleanup"])
+def test_fresh_output_replaces_old_data_row_for_cleanup(target_server, source):
+    _, handler = target_server
+    handler.workflow_calls = []
+    row = SimpleNamespace(enabled=True, values={"resourceSn": "another-run"})
+    cleanup = _workflow_step("清理", "POST", "/workflow/cancel", body={"target": "{{resourceSn}}"})
+    read = _workflow_step("获取编号", "GET", "/workflow/setup",
+                          extractions=[_json_extraction("resourceSn", "$.data.resourceSn")])
+    case = _case("/workflow/setup", data_rows=[row], processing=_workflow_processing(
+        setup_steps=[read] if source == "setup" else [],
+        cleanup_steps=[read, cleanup] if source == "cleanup" else [cleanup]))
+    if source == "main":
+        extraction = _extraction("resourceSn", "json_path", "$.data.resourceSn", required=False)
+        extraction.default = "resource-1"
+        case.extractions = [extraction]
+    if source == "dependency":
+        case.dependencies = [{"case_version_id": "previous", "required": True, "exports": ["resourceSn"]}]
+    deps = {"resourceSn": "resource-1"} if source == "dependency" else {}
+    result = _executor(target_server, case).execute_case("v", "env", {}, dependency_overrides=deps)
+    assert result.status == "PASSED"
+    assert handler.workflow_calls[-1] == ("POST", "/workflow/cancel", {"target": "resource-1"})
+
+
+@pytest.mark.parametrize("stage", ["setup", "cleanup"])
+def test_failed_recheck_invalidates_earlier_same_name_but_keeps_independent_cleanup(target_server, stage):
+    _, handler = target_server
+    handler.workflow_calls = []
+    capture = [_json_extraction("verified", "$.data.resourceSn")]
+    read = _workflow_step("本轮首次查询", "GET", "/workflow/setup", extractions=capture)
+    check = _workflow_step("重新核对归属", "GET", "/workflow/ownership-mismatch",
+                           assertions=[dict(type="json_path", operator="equals", path="$.data.resourceSn",
+                                            expected="resource-1")], extractions=capture)
+    cleanup = _workflow_step("按复核结果清理", "POST", "/workflow/cancel", body={"target": "{{verified}}"})
+    independent = _workflow_step("独立收尾", "GET", "/workflow/static-cleanup")
+    processing = _workflow_processing(setup_steps=[read, check] if stage == "setup" else [read],
+                                      cleanup_steps=([check] if stage == "cleanup" else []) + [cleanup, independent])
+    result = _executor(target_server, _case(processing=processing)).execute_case("v", "env", {})
+    assert (result.status, result.failure_category) == ("FAILED", stage)
+    assert [call[1] for call in handler.workflow_calls] == ["/workflow/setup"] + (
+        ["/ok"] if stage == "cleanup" else []) + ["/workflow/ownership-mismatch", "/workflow/static-cleanup"]
+
+
+def test_disabled_assertion_cannot_block_unrelated_cleanup(target_server):
+    _, handler = target_server
+    handler.workflow_calls = []
+    disabled = _code_assertion("{{unused}}")
+    disabled["enabled"] = False
+    cleanup = _workflow_step("独立收尾", "GET", "/workflow/static-cleanup", assertions=[disabled])
+    case = _case(extractions=[_extraction("unused", "json_path", "$.missing", required=False)],
+                 processing=_workflow_processing(cleanup_steps=[cleanup]))
+    result = _executor(target_server, case).execute_case("v", "env", {})
+    assert result.status == "PASSED"
+    assert [call[1] for call in handler.workflow_calls] == ["/ok", "/workflow/static-cleanup"]

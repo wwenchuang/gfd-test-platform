@@ -1,5 +1,7 @@
 """Stable machine codes and concise user-facing blockers for the UI batch workflow."""
 BLOCKER_MESSAGES = {
+    'loading_probe_runner_required': '所选执行器尚未支持逐页加载测量，请更新后重新领取。',
+    'loading_probe_scope_invalid': '加载测量的设备、版本或 QA 环境与冻结记录不一致。',
     'print_recovery_unsupported': '请更新执行器以支持本次打印任务的有限取消重试；当前不会下发打印。',
     'print_recovery_invalid': '打印恢复步骤不完整或参数超限，请检查确认打印与取消的配对。',
     'dynamic_object_unsupported': '请更新执行器以支持每次重新选取测试对象；当前不会执行删除。',
@@ -21,6 +23,7 @@ BLOCKER_MESSAGES = {
     'runner_execution_disabled': '所选执行器当前仅支持预览，尚未启用执行。',
     'runner_capability_missing': '所选执行器不支持用例需要的操作。',
     'target_required': '请选择明确的执行器和手机。',
+    'device_offline': 'Sonic 显示手机离线，请检查设备连接和 Sonic Agent。',
     'device_not_found': '所选手机未连接到指定执行器。',
     'device_not_ready': '所选手机尚未就绪，请检查连接、解锁和控制服务。',
     'case_platform_mismatch': '所选用例属于其他手机系统，请重新选择对应版本。',

@@ -93,7 +93,7 @@ async function main() {
     else {
       const count = (await page.locator('[data-ui-case-count]').innerText()).trim();
       const title = (await page.locator('[data-ui-mode="library"] h1').innerText()).trim();
-      if (title !== '用例库' || count !== `${state.catalog.total} 条匹配基线 · 每个应用先显示 3 条`) {
+      if (!['UI 用例库', '用例库'].includes(title) || count !== `${state.catalog.total} 条匹配基线 · 每个应用先显示 3 条`) {
         result.status='failed';result.error_kind='business';
       } else if (workflow) {
         Object.assign(result, await workflows.checkWorkflow({scenario,page,state,catalogQueries,deviceQueries}));
@@ -119,7 +119,7 @@ async function main() {
       } else if(scenario==='ui_catalog_count'){
         result.status='passed';result.error_kind=null;result.total=state.catalog.total;
       } else {
-        const params=(app,query)=>'?'+new URLSearchParams({app_id:app,module:'',query,scope:'published',limit:'20'}).toString();
+        const params=(app,query)=>'?'+new URLSearchParams({app_id:app,module:'',query,feature:'',selection:'1',scope:'published',limit:'20'}).toString();
         const waitCatalog=query=>page.waitForResponse(response=>{const url=new URL(response.url());return url.origin===origin&&url.pathname==='/api/ui-executions/catalog'&&url.search===query;},{timeout:15000});
         const target=scenario==='ui_catalog_filter'?catalogTarget(state.catalog):null;
         if(scenario==='ui_catalog_filter'&&!target){result.error_kind='environment';}

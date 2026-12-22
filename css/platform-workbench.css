@@ -136,3 +136,31 @@ button[aria-busy="true"]:not(.btn-loading)::before,.ui-busy-inline[aria-busy="tr
 .ui-task-progress small{display:block;color:#9eafb9;line-height:1.6;}
 @media(max-width:600px){.ui-task-progress{padding:14px;}.ui-task-progress ol{grid-template-columns:repeat(2,minmax(0,1fr));}}
 @media(prefers-reduced-motion:reduce){button[aria-busy="true"]::before,.ui-busy-inline[aria-busy="true"]::before,.ui-loading-region[aria-busy="true"]:empty::before,.btn-spinner,.loading-spinner{animation:none!important;}}
+
+.workflow-grid.agent-history-list { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.agent-history-list .agent-history-compact {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(158px, 1fr) minmax(0, auto);
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px 12px;
+  border-radius: 0;
+  border-bottom: 0;
+  box-shadow: none;
+}
+.agent-history-list .agent-history-compact:first-child { border-radius: 8px 8px 0 0; }
+.agent-history-list .agent-history-compact:last-child { border-bottom: 1px solid #30434d; border-radius: 0 0 8px 8px; }
+.agent-history-list .agent-history-compact:only-child { border-radius: 8px; }
+.agent-history-list .agent-history-compact::before { display: none; }
+.agent-history-compact .agent-run-title { grid-column: 1; grid-row: 1; color: #ebf1f3; font-weight: 650; }
+.agent-history-compact .agent-run-card-head { grid-column: 2; grid-row: 1; align-items: center; }
+.agent-history-open-actions { display: flex; flex-wrap: wrap; justify-content: end; gap: 5px; }
+.agent-history-details { grid-column: 1 / -1; min-width: 0; }
+.agent-history-details > summary { padding: 4px 0; color: #afd0db; font-size: .8rem; cursor: pointer; }
+.agent-history-details[open] { padding-top: 5px; border-top: 1px solid #30434d; }
+.agent-history-details[open] > :is(.agent-run-meta,.agent-run-summary,.workflow-card-actions) { margin-top: 8px; }
+@media(max-width: 720px) {
+  .agent-history-list .agent-history-compact { grid-template-columns: minmax(0,1fr); }
+  .agent-history-compact .agent-run-card-head { grid-column: 1; grid-row: 2; }
+  .agent-history-open-actions { justify-content: start; }
+}

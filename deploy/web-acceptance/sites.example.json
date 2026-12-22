@@ -1,0 +1,36 @@
+{
+  "origins": ["https://catalog-qa.example.invalid"],
+  "sites": [{
+    "id": "catalog-demo",
+    "title": "模型库查询",
+    "app_id": "example-qa-app",
+    "project": "example-project",
+    "requirement_id": "101",
+    "version_id": "205",
+    "build_id": "web-87",
+    "origin": "https://catalog-qa.example.invalid",
+    "paths": ["/catalog", "/static/catalog.js", "/static/catalog.css"],
+    "cases": [
+      {
+        "id": "home",
+        "title": "模型库列表入口",
+        "phase": "smoke",
+        "path": "/catalog",
+        "steps": [
+          {"action":"assert_text", "target":"catalog-title", "value":"模型库"}
+        ]
+      },
+      {
+        "id": "search",
+        "title": "按名称筛选模型",
+        "phase": "regression",
+        "path": "/catalog",
+        "steps": [
+          {"action":"fill", "target":"catalog-search", "value":"样例"},
+          {"action":"click", "target":"search-button"},
+          {"action":"assert_text", "target":"result-title", "value":"样例模型"}
+        ]
+      }
+    ]
+  }]
+}

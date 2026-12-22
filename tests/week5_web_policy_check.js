@@ -111,3 +111,29 @@ test('paging exposes only a cursor bound to the last returned case and never cha
     assert.throws(()=>browserData(api,{...data,next_cursor:Buffer.from(raw).toString('base64url')},'app','ui_catalog_paging'),/invalid_cursor|JSON|Unexpected/);
   }
 });
+
+test('device guard keeps a boolean environment capability and drops other app metadata', () => {
+  const {browserData}=require('../task_server/fixtures/week5_web/workflows');
+  const apps=[true,false,'yes',undefined].map((v,i)=>({
+    app_id:String(i),name:'测试应用',production_environment_check:v,notification_channel:{target_label:'private'}
+  }));
+  const result=browserData('/api/ui-executions/catalog',{ok:true,apps,items:[],groups:[]},'','ui_start_unready');
+  assert.deepEqual(result.apps,[
+    {app_id:'0',name:'测试应用',production_environment_check:true},
+    {app_id:'1',name:'测试应用',production_environment_check:false},
+    {app_id:'2',name:'测试应用'},
+    {app_id:'3',name:'测试应用'}
+  ]);
+});
+
+test('a disabled production check cannot produce a passing device precheck', async () => {
+  const {checkWorkflow}=require('../task_server/fixtures/week5_web/workflows');
+  const state={
+    auth:{profile:{permissions:['ui.execute']}},
+    catalog:{apps:[{app_id:'com.kfb.model',production_environment_check:false}],groups:[]}
+  };
+  for (const scenario of ['ui_start_empty_guard','ui_start_unready']) {
+    const result=await checkWorkflow({scenario,state});
+    assert.deepEqual(result,{status:'blocked',error_kind:'environment'});
+  }
+});

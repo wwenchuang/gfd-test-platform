@@ -141,6 +141,10 @@ def test_http_read_parallel_save_and_readback(operation_server, identity_db, set
     monkeypatch.setattr(sonic_service, 'sonic_list_device_statuses', lambda **kwargs: {
         '__source__': {'available': True}, 'phone': {'usage_status': 'idle'}})
     manual = {'version': saved['version'], 'request_id': 'http-manual'}
+    # The saved production target must not run through a Runner unable to check the environment.
+    blocked, response = http_request(server, 'POST', url+'/ios/run', token, manual)
+    assert blocked == 409 and json.loads(response)['code'] == 'preflight_blocked'
+    runner_service.list_runners()['mac']['capabilities']['mobile_environment_check'] = 1
     with ThreadPoolExecutor(max_workers=2) as pool:
         starts = list(pool.map(lambda _: http_request(server, 'POST', url+'/ios/run', token, manual), range(2)))
     assert [code for code, _ in starts] == [200, 200], starts
@@ -212,3 +216,156 @@ def test_new_run_uses_new_publication_and_preserves_deferred_rows(setup, monkeyp
     assert snapshot['cases'][0]['revision'] == revision
     assert snapshot['cases'][1] == saved['cases'][1]
     assert json.loads((path/'ios.json').read_text()) == {k:v for k,v in saved.items() if k != 'next_run_at'}
+
+
+def test_schedule_reads_only_latest_formal_run_and_links_its_failed_attempt(setup, monkeypatch):
+    path, _, _, rows = setup
+    schedules.seed_schedule('android', '05:00', dict(TARGET, platform='android'), rows[:1])
+    history = path/'state'
+    history.mkdir()
+    monkeypatch.setitem(schedules.clock.LEGACY_STATE, 'android', history)
+    monkeypatch.setitem(schedules.clock.LEGACY_STATE, 'ios', path/'empty')
+    day = '2026-11-29'
+    good = 'uib_'+'1'*32
+    wrong = 'uib_'+'2'*32
+    receipt = dict(date=day, owner_id='tester', final=True, status='finished_with_failures',
+                   operate_at=day+'T05:00:00+08:00', finished_at=day+'T06:00:00+08:00',
+                   batches={'smoke': good, 'remaining': wrong},
+                   outcomes={'smoke': {'active': 'failed'}, 'remaining': {'old-case': 'failed'},
+                             'previews': {'model-preview': 'passed'}, 'remaining_2': {'another-case': 'passed'}})
+    (history/f'{day}.json').write_text(json.dumps(receipt))
+    (history/'2026-11-28.json').write_text(json.dumps(dict(receipt, date='2026-11-28', status='passed')))
+    (history/'manual-newer.json').write_text(json.dumps(dict(receipt, date='2026-11-30', manual_run_id='manual-newer')))
+    seen = []
+
+    def lookup(actor, identifier):
+        seen.append(identifier)
+        return dict(ui_batch_id=identifier, owner_user_id='tester', app_id=APP,
+                    idempotency_key='daily-3d-'+day+('-smoke' if identifier == good else '-manual'),
+                    snapshots=[dict(case_id='active', metadata={'task_name': '历史冻结的用例名'})],
+                    case_attempts=[dict(case_id='active', attempt_id='original-attempt', attempt_no=1,
+                                        status='failed', platform='android', finished_ns=1795900800000000000)])
+
+    monkeypatch.setattr('task_server.services.ui_execution_service.get_ui_batch', lookup)
+    android, ios = schedules.list_schedules()
+    assert 'last_run' not in ios
+    latest = android['last_run']
+    assert latest['date'] == day and latest['state'] == 'failed'
+    assert latest['counts'] == {'failed': 2, 'passed': 2}
+    assert latest['batches'] == [{'label': '冒烟', 'batch_id': good}]
+    assert latest['failures'] == [
+        {'name': '历史冻结的用例名', 'status': 'failed', 'batch_id': good, 'attempt_id': 'original-attempt'},
+        {'name': 'old-case', 'status': 'failed'},
+    ]
+    assert seen == [good, wrong]
+    assert android['recent_runs'] == [
+        {'date': day, 'state': 'failed'},
+        {'date': '2026-11-28', 'state': 'passed'},
+    ]
+    assert schedules.schedule_run('android', day)['failures'][0]['attempt_id'] == 'original-attempt'
+    (history/f'{day}.json').write_text(json.dumps(dict(receipt, owner_id='someone-else')))
+    assert schedules.list_schedules()[0]['last_run'] == {'state': 'restricted'}
+    assert schedules.list_schedules()[0]['recent_runs'] == [{'date': '2026-11-28', 'state': 'passed'}]
+    with pytest.raises(schedules.ScheduleError, match='schedule_run_unavailable'):
+        schedules.schedule_run('android', day)
+    with pytest.raises(schedules.ScheduleError):
+        schedules.schedule_run('android', '../2026-11-28')
+
+
+def test_ios_preflight_block_is_visible_without_a_report_or_pass_count(setup, monkeypatch):
+    path, _, _, rows = setup
+    schedules.seed_schedule('android', '05:00', dict(TARGET, platform='android'), rows[:1])
+    history = path/'state'
+    history.mkdir()
+    monkeypatch.setitem(schedules.clock.LEGACY_STATE, 'ios', history)
+    monkeypatch.setitem(schedules.clock.LEGACY_STATE, 'android', path/'empty')
+    day = '2026-11-29'
+    (history/f'{day}.json').write_text(json.dumps(dict(date=day, owner_id='tester',
+        final=True, status='iPhone 或用例预检未通过', batches={}, outcomes={})))
+    latest = schedules.list_schedules()[1]['last_run']
+    assert latest['state'] == 'blocked' and latest['counts'] == {}
+    assert not latest['batches'] and not latest['failures']
+
+
+@pytest.mark.parametrize('mode', ['blocked', 'mixed', 'wrong-owner', 'too-late', 'live'])
+def test_ios_guards_reconcile_only_exact_formal_attempts(setup, monkeypatch, mode):
+    path, _, _, rows = setup
+    schedules.seed_schedule('android', '05:00', dict(TARGET, platform='android'), rows[:1])
+    history = path/'state'
+    history.mkdir()
+    monkeypatch.setitem(schedules.clock.LEGACY_STATE, 'ios', history)
+    monkeypatch.setitem(schedules.clock.LEGACY_STATE, 'android', path/'empty')
+    day, bid = '2026-11-29', 'uib_'+'a'*32
+    record = dict(date=day, owner_id='tester', final=mode != 'live', status='冒烟未达继续条件',
+                  finished_at=day+'T23:00:00+08:00' if mode != 'live' else '',
+                  batches={'冒烟': bid}, outcomes={'冒烟': {str(i):'failed' for i in range(3)}})
+    (history/f'{day}.json').write_text(json.dumps(record))
+    attempts = [dict(attempt_id=f'a{i}', attempt_no=1, case_id=str(i), platform='ios',
+                     finished_ns=2000000000000000000 if mode == 'too-late' else 1795900800000000000,
+                     started_ns=1, status='failed', result=r)
+                for i, r in enumerate([{'business_executed': False},
+                  {'stderr':'环境预检阻塞：iPhone 前台应用不匹配。业务冒烟未执行。'},
+                  {'business_executed':mode == 'mixed'}])]
+    batch = dict(ui_batch_id=bid, app_id=APP, owner_user_id='other' if mode == 'wrong-owner' else 'tester',
+                 idempotency_key=f'ios-nightly-{day}-smoke', snapshots=[], case_attempts=attempts)
+    monkeypatch.setattr('task_server.services.ui_execution_service.get_ui_batch', lambda *_:batch)
+    ios = schedules.list_schedules()[1]
+    run = ios['last_run']
+    assert run == schedules.schedule_run('ios', day)
+    assert ios['recent_runs'][0]['state'] == run['state']
+    if mode in ('wrong-owner', 'too-late'):
+        assert run['counts'] == {'failed': 3}
+        assert all('attempt_id' not in f for f in run['failures'])
+        return
+    assert run['failures'][0]['raw_status'] == 'failed'
+    assert run['failures'][0]['status'] == 'blocked'
+    assert run['failures'][0]['attempt_id'] == 'a0'
+    if mode == 'mixed':
+        assert run['counts'] == {'failed':1, 'blocked':2}
+        assert run['state'] == 'stopped' and '业务执行 0' not in run['reason']
+    elif mode == 'live':
+        assert run['state'] == 'running' and '未启动' not in run['reason']
+    else:
+        assert run['state'] == 'blocked' and run['counts'] == {'blocked':3}
+        assert '预检受阻 3 次' in run['reason'] and '业务执行 0 条' in run['reason']
+        assert '回归未启动' in run['reason']
+
+
+@pytest.mark.parametrize('variant', ['missing-switches', 'with-steps', 'executed', 'unrelated', 'mixed'])
+def test_nightly_preflight_does_not_count_as_business_failure_or_leak_runner_output(monkeypatch, variant):
+    from task_server.services import ui_schedule_results as daily
+    bid, day = 'uib_'+'e'*32, '2026-12-14'
+    why = 'iOS 登录前未能回读正式环境：缺少测试或 H5 预发开关记录，需在 App 内复核环境'
+    attempts = []
+    outcomes = {}
+    for index in range(3):
+        case = 'c'+str(index)
+        outcomes[case] = 'failed'
+        reason = '临时记录勿显示' if variant == 'unrelated' else why
+        result = {'stderr':'环境预检阻塞：'+reason+'。业务冒烟未执行。'}
+        if variant == 'executed':
+            result['business_executed'] = True
+        if variant == 'mixed' and index == 1:
+            result = {'stderr':'业务断言失败'}
+        attempts.append(dict(case_id=case, attempt_id='attempt_'+str(index), attempt_no=1, finished_ns=1,
+                             steps=[dict(status='failed' if variant=='with-steps' else 'pending')],
+                             platform='ios', status='failed', result=result))
+    batch = dict(ui_batch_id=bid, app_id=APP, owner_user_id='tester', idempotency_key=f'ios-nightly-{day}-smoke',
+                 snapshots=[], case_attempts=attempts)
+    monkeypatch.setattr(daily.ui_execution_service, 'get_ui_batch', lambda *_: batch)
+    receipt = dict(date=day, owner_id='tester', final=True, status='冒烟未达继续条件',
+                   finished_at=day+'T22:10:00+08:00', batches={'冒烟':bid}, outcomes={'冒烟':outcomes})
+    run = daily._result('ios',receipt,APP)
+    assert '临时记录勿显示' not in json.dumps(run, ensure_ascii=False)
+    assert [x['attempt_id'] for x in run['failures']] == [x['attempt_id'] for x in attempts]
+    assert all(x['status']=='failed' for x in attempts)
+    if variant in ('with-steps','executed'):
+        assert run['counts'] == {'failed':3}
+    elif variant == 'mixed':
+        assert run['counts'] == {'failed':1,'blocked':2}
+        assert '业务执行 0' not in run['reason']
+    else:
+        assert run['state'] == 'blocked' and run['counts'] == {'blocked':3}
+        assert '业务执行 0 条' in run['reason'] and '后续回归未启动' in run['reason']
+        if variant == 'missing-switches':
+            assert 'H5 预发' in run['reason']

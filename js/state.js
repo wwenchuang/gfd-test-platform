@@ -135,9 +135,6 @@ let reportFilters = { query: '', status: 'all', failureType: 'all', page: 1 };
 let reportFilterTimer = null;
 let aiProviders = [];
 let aiModelRouter = {};
-let agentTaskModelCatalog = [];
-let agentTaskModelCatalogLoaded = false;
-let agentModelSearchQuery = '';
 const layoutPrefs = JSON.parse(localStorage.getItem('midscene_layout_prefs') || '{}');
 
 const AGENT_RISK_KEYWORDS = ['确认打印', '开始打印', '支付', '删除', '覆盖基线', '格式化', '清空', '解绑', '重置'];

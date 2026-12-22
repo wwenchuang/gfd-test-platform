@@ -38,11 +38,14 @@ describe('App navigation', () => {
 
     expect(sections.map(section => section.get('.rail-section-label').text())).toEqual([
       '设计准备',
-      '性能测试',
       '回归编排',
       '结果分析',
+      '性能测试',
       '项目配置',
     ])
+    expect(wrapper.get('.rail-brand-row a').attributes('href')).toBe('/task-manager.html?workbench_view=home')
+    expect(wrapper.get('.rail-brand-row a').text()).toContain('返回工作台')
+    expect(wrapper.get('nav[aria-label="相关页面"]').text()).toContain('执行记录')
     expect(wrapper.get('[data-testid="nav-section-design"]').text()).toContain('工作台')
     expect(wrapper.get('[data-testid="nav-section-design"]').text()).toContain('接口资产')
     expect(wrapper.get('[data-testid="nav-section-design"]').text()).toContain('用例管理')

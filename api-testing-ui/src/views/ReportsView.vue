@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { requestedCaseId } from '../utils/executionCaseSelection'
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { reportLinks } from '../utils/reportLinks'
 import { AlertTriangle, ArrowLeft, BarChart3, CheckCircle2, Clock3, Eye, ListChecks, RefreshCw, Search, Send, Trash2 } from 'lucide-vue-next'
 
 import PatrolReportSummary from '../components/PatrolReportSummary.vue'
@@ -47,10 +49,25 @@ const selectedProject = computed(() => projectOptions.value.find(item => item.id
 const reports = computed(() => executions.executions
   .filter(item => ['DONE', 'CANCELLED'].includes(item.state))
   .filter(item => !reportProjectId.value || item.project_id === reportProjectId.value))
+const linkedCaseId = computed(() => requestedCaseId(route.query))
+const linkedId = computed(() => reportIdFromRoute())
+const linkedExecutionHref = computed(() => {
+  const links = reportLinks(route.query)
+  return links ? '#/runs?' + new URLSearchParams(links.query) : ''
+})
+const pinnedExecution = computed(() => {
+  const active = executions.active
+  if (!active || active.id !== linkedId.value || active.project_id !== reportProjectId.value
+    || !['DONE', 'CANCELLED'].includes(active.state) || executions.archivedExecutionIds.has(active.id)
+    || reports.value.some(row => row.id === active.id)) return null
+  return active
+})
+const reportChoices = computed(() => pinnedExecution.value ? [pinnedExecution.value, ...reports.value] : reports.value)
 const sourceScopedReports = computed(() => reports.value.filter(report => (
   sourceScope.value === 'all' || executionSourceScope(report) === sourceScope.value
 )))
-const visibleReports = computed(() => sourceScopedReports.value.filter(report => {
+const visibleReports = computed(() => reportChoices.value.filter(report => {
+  if (sourceScope.value !== 'all' && executionSourceScope(report) !== sourceScope.value) return false
   const conclusion = executionConclusion(report)
   if (filter.value === 'failed' && !['failed', 'broken', 'cancelled', 'neutral'].includes(conclusion.tone)) return false
   if (filter.value === 'passed' && conclusion.tone !== 'passed') return false
@@ -118,16 +135,27 @@ const reportCoverageLabel = computed(() => {
     .map(([application, businesses]) => `${application} · ${[...businesses].sort((left, right) => left.localeCompare(right, 'zh-CN')).join('、')}`)
     .join('；')
 })
-const currentReport = computed(() => visibleReports.value.find(item => item.id === selectedReportId.value) || visibleReports.value[0] || null)
+const currentReport = computed(() => {
+  // A report deep link authorizes no fallback selection, especially for send and archive.
+  if (linkedId.value) return visibleReports.value.find(item => item.id === linkedId.value) || null
+  return visibleReports.value.find(item => item.id === selectedReportId.value) || visibleReports.value[0] || null
+})
+const linkedReportHidden = computed(() => reportChoices.value.some(item => item.id === linkedId.value))
 const currentMetrics = computed(() => currentReport.value ? executionMetrics(currentReport.value) : null)
 const currentBuckets = computed(() => currentReport.value ? executionFailureBuckets(currentReport.value) : null)
 const currentIssueResults = computed(() => {
   const report = currentReport.value
   if (!report) return []
+  if (linkedCaseId.value !== undefined) {
+    if (!linkedCaseId.value || linkedId.value !== report.id) return []
+    const rows = report.case_results.filter(item => item.execution_case_id === linkedCaseId.value)
+    return rows.length === 1 ? rows : []
+  }
   const issues = report.case_results.filter(item => item.status !== 'PASSED')
   return (issues.length ? issues : report.case_results).slice(0, 8)
 })
 const selectedReportCount = computed(() => selectedReportIds.value.size)
+const caseNotFound = computed(() => linkedCaseId.value !== undefined && !currentIssueResults.value.length)
 const allVisibleReportsSelected = computed(() => visibleReports.value.length > 0 && visibleReports.value.every(item => selectedReportIds.value.has(item.id)))
 
 type FeishuReportState = {
@@ -137,17 +165,28 @@ type FeishuReportState = {
 
 onMounted(async () => {
   await Promise.all([context.loadSavedContext(), context.loadOptions()])
-  reportProjectId.value = projectIdFromRoute() || context.projectId || context.projects[0]?.id || ''
+  const originalProject = executions.active?.id === linkedId.value ? executions.active.project_id : ''
+  reportProjectId.value = projectIdFromRoute() || originalProject || context.projectId || context.projects[0]?.id || ''
   if (reportProjectId.value) await loadProjectReports(reportProjectId.value, true)
   if (reportIdFromRoute()) mobileReportDetailOpen.value = true
 })
+
+watch([linkedId, reportChoices], ([id, rows], previous) => {
+  if (!id) return
+  const target = rows.find(item => item.id === id)
+  if (target && (previous[0] !== id || !previous[1]?.some(item => item.id === id))) {
+    sourceScope.value = executionSourceScope(target)
+    filter.value = 'all'
+    reportSearch.value = ''
+  }
+}, { immediate: true })
 
 watch([visibleReports, () => route.query.execution_id, () => route.query.executionId], ([reports]) => {
   const visibleIds = new Set(reports.map(item => item.id))
   selectedReportIds.value = new Set([...selectedReportIds.value].filter(id => visibleIds.has(id)))
   const requested = reportIdFromRoute()
-  if (requested && reports.some(item => item.id === requested)) {
-    selectedReportId.value = requested
+  if (requested) {
+    selectedReportId.value = reports.some(item => item.id === requested) ? requested : ''
     mobileReportDetailOpen.value = true
   } else if (!reports.some(item => item.id === selectedReportId.value)) {
     selectedReportId.value = reports[0]?.id || ''
@@ -169,6 +208,7 @@ watch([() => route.query.project_id, () => route.query.projectId], async () => {
 watch([selectedReportId, reportProjectId], () => {
   diagnosticRequestVersion += 1
   openingDiagnosticId.value = ''
+  if (selected.value?.id !== selectedReportId.value) selected.value = null
 }, { flush: 'sync' })
 
 function projectIdFromRoute(): string {
@@ -178,9 +218,10 @@ function projectIdFromRoute(): string {
 }
 
 function reportIdFromRoute(): string {
+  if (!('execution_id' in route.query || 'executionId' in route.query)) return linkedCaseId.value === undefined ? '' : '!invalid!'
   const value = route.query.execution_id ?? route.query.executionId
-  if (Array.isArray(value)) return String(value[0] || '')
-  return String(value || '')
+  if ('execution_id' in route.query && 'executionId' in route.query) return '!invalid!'
+  return typeof value === 'string' && value ? value : '!invalid!'
 }
 
 async function loadProjectReports(projectId = reportProjectId.value, resetScope = false): Promise<void> {
@@ -191,7 +232,10 @@ async function loadProjectReports(projectId = reportProjectId.value, resetScope 
     return
   }
   await Promise.all([executions.load(projectId), notifications.loadFeishu(projectId)])
-  if (resetScope) sourceScope.value = defaultSourceScope(reports.value)
+  if (resetScope && projectId === reportProjectId.value) {
+    const target = reportChoices.value.find(item => item.id === linkedId.value)
+    sourceScope.value = target ? executionSourceScope(target) : defaultSourceScope(reports.value)
+  }
 }
 
 async function changeReportProject(event: Event): Promise<void> {
@@ -203,6 +247,7 @@ async function changeReportProject(event: Event): Promise<void> {
   filter.value = 'all'
   reportSearch.value = ''
   mobileReportDetailOpen.value = false
+  void router.replace({ query: { projectId: value } })
   await loadProjectReports(value, true)
 }
 
@@ -277,7 +322,7 @@ function feishuActionLabel(report: ExecutionView): string {
 
 function markFeishuSent(reportId: string, message: string): void {
   const status = { sent: true, failed: false, message: message || '飞书通知已发' }
-  const report = executions.executions.find(item => item.id === reportId)
+  const report = reportChoices.value.find(item => item.id === reportId)
   if (report) report.notifications = { ...(report.notifications || {}), feishu: status }
   if (selected.value?.id === reportId) {
     selected.value.notifications = { ...(selected.value.notifications || {}), feishu: status }
@@ -311,6 +356,7 @@ async function openDiagnostic(report: ExecutionView): Promise<void> {
   try {
     const detail = await executions.loadExecution(report.id)
     if (requestVersion !== diagnosticRequestVersion || executions.archivedExecutionIds.has(report.id)) return
+    if (detail.id !== report.id || detail.project_id !== report.project_id) throw new Error('诊断与当前报告不一致，请刷新后重试。')
     selected.value = detail
   } catch (error) {
     if (requestVersion !== diagnosticRequestVersion) return
@@ -346,6 +392,12 @@ function replaceReportRoute(reportId: string): void {
   const query = { ...route.query }
   delete query.executionId
   delete query.execution_id
+  if (reportId !== linkedId.value) {
+    delete query.executionCaseId
+    delete query.from_trace
+    delete query.trace_area
+    delete query.trace_run
+  }
   if (reportId) query.executionId = reportId
   void router.replace({ query })
 }
@@ -367,7 +419,7 @@ async function deleteReports(reportIds: string[]): Promise<void> {
   if (executions.deleting) return
   const ids = [...new Set(reportIds)].filter(Boolean)
   if (!ids.length) return
-  const names = executions.executions.filter(item => ids.includes(item.id)).slice(0, 3).map(executionDisplayName).join('、')
+  const names = reportChoices.value.filter(item => ids.includes(item.id)).slice(0, 3).map(executionDisplayName).join('、')
   if (!window.confirm(`确认归档 ${ids.length} 条报告及对应执行记录？${names ? `\n${names}${ids.length > 3 ? ' 等' : ''}` : ''}\n归档后会从列表中隐藏，可以撤销恢复；用例和基线不会受影响。`)) return
   if (ids.includes(openingDiagnosticId.value)) {
     diagnosticRequestVersion += 1
@@ -405,7 +457,7 @@ async function restoreArchivedReports(): Promise<void> {
 
 <template>
   <section class="workspace">
-    <template v-if="selected"><DiagnosticReport :execution="selected" :loading-case-keys="executions.loadingCaseKeys" :case-evidence-errors="executions.caseEvidenceErrors" @load-evidence="loadDiagnosticEvidence" @back="selected = null" @edit="edit" @rerun-failed="rerunFailedResults" @rerun-case="rerunReportCase" /></template>
+    <template v-if="selected"><DiagnosticReport :execution="selected" :initial-case-id="linkedCaseId" :loading-case-keys="executions.loadingCaseKeys" :case-evidence-errors="executions.caseEvidenceErrors" @load-evidence="loadDiagnosticEvidence" @back="selected = null" @edit="edit" @rerun-failed="rerunFailedResults" @rerun-case="rerunReportCase" /></template>
     <template v-else>
       <header class="page-toolbar">
         <div>
@@ -438,7 +490,7 @@ async function restoreArchivedReports(): Promise<void> {
         </div>
       </section>
 
-      <section class="report-dashboard" aria-label="报告概览">
+      <section v-if="!linkedId || currentReport" class="report-dashboard" aria-label="报告概览">
         <div class="report-hero">
           <div>
             <p class="eyebrow">项目报告驾驶舱</p>
@@ -524,6 +576,7 @@ async function restoreArchivedReports(): Promise<void> {
           <main class="report-detail-panel">
             <button data-testid="report-back-to-list" class="management-back-to-list report-back-to-list" type="button" @click="showReportList"><ArrowLeft :size="16" />返回报告列表</button>
             <template v-if="currentReport && currentMetrics && currentBuckets">
+              <p v-if="pinnedExecution?.id === currentReport.id" class="page-subtitle">这条记录来自原执行详情，不计入上方的近期汇总。</p>
               <header class="report-detail-hero" :class="`tone-${executionConclusion(currentReport).tone}`">
                 <div>
                   <span class="report-status-chip">{{ executionConclusion(currentReport).label }}</span>
@@ -538,7 +591,7 @@ async function restoreArchivedReports(): Promise<void> {
                   data-testid="report-open-diagnostic"
                   type="button"
                   class="secondary-command"
-                  :disabled="openingDiagnosticId === currentReport.id"
+                  :disabled="caseNotFound || openingDiagnosticId === currentReport.id"
                   @click="openDiagnostic(currentReport)"
                 ><Eye :size="14" />{{ openingDiagnosticId === currentReport.id ? '读取诊断中' : '查看完整诊断' }}</button>
                 <span
@@ -552,12 +605,12 @@ async function restoreArchivedReports(): Promise<void> {
                   data-testid="report-feishu-action"
                   type="button"
                   class="secondary-command report-send-command"
-                  :disabled="notifications.sending && sendingReportId === currentReport.id"
+                  :disabled="caseNotFound || (notifications.sending && sendingReportId === currentReport.id)"
                   @click="sendFeishu(currentReport)"
                 >
                   <Send :size="13" />{{ sendingReportId === currentReport.id ? '发送中' : feishuActionLabel(currentReport) }}
                 </button>
-                <button type="button" class="danger-command" :disabled="executions.deleting" @click="deleteReports([currentReport.id])"><Trash2 :size="14" />归档报告</button>
+                <button type="button" class="danger-command" :disabled="caseNotFound || executions.deleting" @click="deleteReports([currentReport.id])"><Trash2 :size="14" />归档报告</button>
               </div>
               <p v-if="diagnosticError" class="inline-error" role="alert">{{ diagnosticError }}</p>
               <div class="report-detail-stats">
@@ -574,7 +627,8 @@ async function restoreArchivedReports(): Promise<void> {
                 <div><strong>环境异常 {{ currentBuckets.environment }}</strong><span>环境、网络、鉴权配置或服务不可用</span></div>
               </section>
               <section class="report-detail-evidence">
-                <header><strong>{{ currentMetrics.failed + currentMetrics.broken + currentMetrics.skipped + currentMetrics.cancelled ? '问题证据' : '通过证据' }}</strong><span>{{ currentIssueResults.length }} 条</span></header>
+                <header><strong>{{ linkedCaseId !== undefined ? '指定用例证据' : currentMetrics.failed + currentMetrics.broken + currentMetrics.skipped + currentMetrics.cancelled ? '问题证据' : '通过证据' }}</strong><span>{{ currentIssueResults.length }} 条</span></header>
+                <p v-if="caseNotFound" class="state-message" role="status">当前报告中未找到指定用例，请核对执行和用例编号。</p>
                 <article v-for="result in currentIssueResults" :key="result.execution_case_id">
                   <b :class="`status-${String(result.status).toLowerCase()}`">{{ statusLabel(result.status) }}</b>
                   <div>
@@ -585,6 +639,12 @@ async function restoreArchivedReports(): Promise<void> {
                 </article>
               </section>
             </template>
+            <div v-else-if="linkedId" class="section-empty" role="status">
+              <p v-if="executions.loading">正在读取指定报告…</p>
+              <p v-else-if="linkedReportHidden">筛选条件隐藏了指定报告。请调整筛选，或选择其他报告。</p>
+              <p v-else>当前项目的最近记录中没有找到指定报告。请核对项目，或查看原执行记录。</p>
+              <a v-if="linkedExecutionHref" class="text-command" :href="linkedExecutionHref">查看原执行记录</a>
+            </div>
             <div v-else class="section-empty">{{ reports.length ? '暂无匹配报告。请清空搜索或切换筛选查看已有记录。' : '暂无报告。执行接口或基线回归后，这里会展示报告摘要。' }}</div>
           </main>
         </div>

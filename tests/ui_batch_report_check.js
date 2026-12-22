@@ -1,7 +1,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
-const {JSDOM}=require('../api-testing-ui/node_modules/jsdom');
+const {JSDOM}=require(require.resolve('jsdom',{paths:[__dirname+'/../api-testing-ui',__dirname]}));
 const tick=()=>new Promise(setImmediate);
 function setup(t,request,extra={}){
  const dom=new JSDOM('<main></main>',{url:'http://localhost',runScripts:'dangerously',pretendToBeVisual:true});t.after(()=>dom.window.close());const w=dom.window;
@@ -283,4 +283,174 @@ test('screenshot names can be saved and restored in an expanded report',async t=
  assert.equal(f.node.querySelector('details').open,true);
  f.node.querySelector('[data-evidence-rename]').click();f.node.querySelector('[data-name-reset]').click();await tick();
  assert.equal(writes[1].previous_name,'我的设备列表');assert.equal(f.node.querySelector('.ui-evidence-item strong').textContent,item.auto_name);
+});
+
+test('review submits only explicit current assertion confirmation and links the returned real issue number',async t=>{
+ const revision='9'.repeat(64),attemptId='a'.repeat(32),posted=[];
+ const snapshot={...SNAP,attempts:[{attempt_id:attemptId,status:'failed'}]};
+ const receipt={attempt_id:attemptId,status:'submitted',issue_id:900,issue_url:'https://project.feishu.cn/qa/issue/detail/900'};
+ const fixture=setup(t,async(path,options={})=>{
+  if(!path.endsWith('/project-defects'))return {ok:true,report:{status:'ready',report_revision:revision,snapshot}};
+  if(options.method==='POST'){posted.push(options.body);return {ok:true,receipt};}
+  return {ok:true,status:'ready',report_revision:revision,can_submit:true,
+   candidates:[{attempt_id:attemptId,case_name:'订单页',platform:'android',expected:'订单合计为 10 元'}],attempts:posted.length?[receipt]:[]};
+ });await tick();
+ const panel=fixture.node.querySelector('[aria-label="飞书项目缺陷"]');
+ assert.equal(posted.length,0);
+ panel.querySelector('button').click();assert.match(panel.textContent,/订单合计为 10 元/);
+ const actual=panel.querySelector('textarea');actual.value='订单页显示合计 0 元';
+ const form=panel.querySelector('form');assert.equal(form.checkValidity(),false);
+ assert.equal(posted.length,0);
+ panel.querySelector('input[type=checkbox]').checked=true;form.requestSubmit();await tick();await tick();
+ assert.equal(JSON.stringify(posted),JSON.stringify([{attempt_id:attemptId,report_revision:revision,actual:'订单页显示合计 0 元',confirmed:true}]));
+ assert.match(panel.textContent,/飞书缺陷 #900 已登记/);
+ assert.equal(panel.querySelector('a').href,receipt.issue_url);
+ assert.equal(panel.querySelector('button'),null);
+});
+
+test('preflight failure is not a failed business assertion and does not offer empty playback',async t=>{
+ const snapshot=structuredClone(SNAP);
+ const why='环境预检阻塞：iPhone 前台应用不匹配。业务冒烟未执行。';
+ snapshot.attempts=[{attempt_id:'ios-test',status:'failed',result:{stderr:why},steps:[{status:'pending'}]}];
+ snapshot.presentation.concerns=['首页导航（苹果系统）：未通过。'+why];
+ snapshot.presentation.attempt_count=1;
+ snapshot.artifacts=[];
+ const f=setup(t,async()=>({ok:true,report:{status:'ready',snapshot}}));await tick();
+ assert.match(f.node.querySelector('[data-report-summary]').textContent,/环境预检.*业务冒烟未执行/);
+ assert.match(f.node.querySelector('[data-report-summary]').textContent,/前台应用不匹配/);
+ assert.doesNotMatch(f.node.querySelector('[data-report-attempts]').textContent,/已执行 1 条/);
+ assert.equal(f.node.querySelector('[data-report-replay]').hidden,true);
+ assert.equal(snapshot.presentation.conclusion_status,'failed');
+ f.node.querySelector('[data-report-copy]').click();await tick();
+ assert.match(f.calls.at(-1),/前台应用不匹配。业务冒烟未执行。/);
+ assert.doesNotMatch(f.calls.at(-1),/本次通过 1/);
+});
+test('a mixed retry or a failed step never relabels an entire run as not executed',async t=>{
+ const snapshot=structuredClone(SNAP);
+ snapshot.attempts=[{status:'failed',result:{stderr:'环境预检阻塞：private-note。业务冒烟未执行。'}},
+  {status:'failed',steps:[{status:'failed'}],result:{stderr:'环境预检阻塞：other。业务冒烟未执行。'}}];
+ snapshot.presentation.attempt_count=2;
+ const f=setup(t,async()=>({ok:true,report:{status:'ready',snapshot}}));await tick();
+ const text=f.node.querySelector('[data-report-summary]').textContent;
+ assert.match(text,/未通过/);
+ assert.doesNotMatch(text,/private-note|业务冒烟未执行/);
+ assert.equal(f.node.querySelector('[data-report-replay]').hidden,false);
+});
+
+function linkedDefect(t,platform='android',edit=()=>{}){
+ const revision='a'.repeat(64),attemptId='target',posted=[];
+ const attempt={attempt_id:attemptId,status:'failed',platform};
+ const candidate={attempt_id:attemptId,case_name:'目标场景',platform,step_id:'check',expected:'应展示订单金额'};
+ const receipt={attempt_id:attemptId,status:'submitted',issue_id:99,step_id:'check'};
+ const snapshot={...SNAP,ui_batch_id:'uib_example',attempts:[attempt,{...attempt,attempt_id:'other'}]};
+ const report={status:'ready',ui_batch_id:'uib_example',report_revision:revision,snapshot};
+ const data={ok:true,status:'ready',can_submit:true,report_revision:revision,
+   candidates:[{...candidate,attempt_id:'other',case_name:'其他场景'},candidate],
+   attempts:[{attempt_id:'other',status:'submitted',issue_id:77}]};
+ const state={report,data,receipt,candidate,attempt,posted};
+ edit(state);
+ const f=setup(t,async(path,o={})=>{
+   if(!path.endsWith('/project-defects'))return {ok:true,report};
+   if(o.method==='POST'){posted.push(o.body);data.attempts.push(receipt);return {ok:true,receipt};}
+   if(state.error)throw state.error;
+   return data;
+ },{revision,attemptId});
+ return {...f,state,panel:f.node.querySelector('.ui-project-defects')};
+}
+
+for(const platform of ['android','ios'])test('linked '+platform+' submits and shows only the selected attempt',async t=>{
+ const {panel,state,view}=linkedDefect(t,platform);await tick();
+ assert.match(panel.textContent,/目标场景/);assert.doesNotMatch(panel.textContent,/其他场景|#77/);
+ panel.querySelector('button').click();
+ panel.querySelector('textarea').value='未展示金额';
+ await view.refresh(true);
+ assert.equal(panel.querySelector('textarea').value,'未展示金额');
+ panel.querySelector('input').checked=true;
+ panel.querySelector('form').requestSubmit();await tick();await tick();
+ assert.deepEqual(JSON.parse(JSON.stringify(state.posted)),[{attempt_id:'target',report_revision:'a'.repeat(64),actual:'未展示金额',confirmed:true}]);
+ assert.match(panel.textContent,/#99/);assert.doesNotMatch(panel.textContent,/其他场景|#77/);
+});
+
+for(const [name,edit] of Object.entries({
+ 'missing attempt':s=>s.report.snapshot.attempts.shift(),
+ 'duplicate attempt':s=>s.report.snapshot.attempts.push(s.attempt),
+ 'passed attempt':s=>s.attempt.status='passed',
+ 'preflight':s=>s.attempt.result={business_executed:false},
+ 'missing candidate':s=>s.data.candidates.pop(),
+ 'duplicate candidate':s=>s.data.candidates.push(s.candidate),
+ 'other platform':s=>s.candidate.platform='ios',
+ 'stale revision':s=>s.data.report_revision='b'.repeat(64),
+ 'ambiguous receipt':s=>s.data.attempts.push(s.receipt,s.receipt),
+ 'wrong receipt step':s=>s.data.attempts.push({...s.receipt,step_id:'wrong'}),
+ 'unexpected platform on receipt':s=>s.data.attempts.push({...s.receipt,platform:'ios'}),
+ 'malformed response':s=>s.data.ok=false,
+ 'permission revoked':s=>s.error=Object.assign(new Error(),{status:403})
+}))test('linked defect is unavailable for '+name,async t=>{
+ const {panel,state,node}=linkedDefect(t,'android',edit);await tick();
+ assert.equal(panel.querySelector('button'),null);
+ assert.doesNotMatch(panel.textContent,/其他场景|#77|#99/);
+ assert.match(panel.textContent+node.querySelector('[data-report-attempt-notice]').textContent,/无法|核对|没有|无权|未找到|未执行|更新|暂不|变更/);
+ assert.equal(state.posted.length,0);
+});
+
+test('linked form cannot survive an invalidated archive or submit a stale attempt',async t=>{
+ const {panel,state,view}=linkedDefect(t);await tick();
+ panel.querySelector('button').click();
+ const form=panel.querySelector('form');
+ state.report.report_revision='c'.repeat(64);
+ await view.refresh(true);
+ assert.equal(form.isConnected,false);
+ assert.equal(panel.querySelector('button'),null);
+ assert.equal(state.posted.length,0);
+});
+
+test('linked form rejects a different attempt in the submission receipt',async t=>{
+ const {panel,state}=linkedDefect(t);await tick();
+ panel.querySelector('button').click();
+ panel.querySelector('textarea').value='金额显示错误';
+ panel.querySelector('input').checked=true;
+ state.receipt.attempt_id='other';
+ panel.querySelector('form').requestSubmit();await tick();await tick();
+ assert.equal(state.posted.length,1);
+ assert.doesNotMatch(panel.textContent,/#99|#77/);
+ assert.match(panel.textContent,/回执.*核对|回执.*不一致/);
+});
+
+test('linked confirmation closes when the candidate was withdrawn, even while editing',async t=>{
+ const {panel,state,view}=linkedDefect(t);await tick();
+ panel.querySelector('button').click();
+ state.data.can_submit=false;
+ await view.refresh(true);
+ assert.equal(panel.querySelector('form'),null);
+ assert.equal(panel.querySelector('button'),null);
+ assert.match(panel.textContent,/无权/);
+ state.data.can_submit=true;
+ await view.refresh(true);
+ panel.querySelector('button').click();
+ state.data.candidates.pop();
+ await view.refresh(true);
+ assert.equal(panel.querySelector('form'),null);
+ assert.match(panel.textContent,/未找到/);
+ assert.equal(state.posted.length,0);
+});
+
+test('linked report refuses a changed snapshot carrying the same revision',async t=>{
+ const {panel,state,view}=linkedDefect(t);await tick();
+ panel.querySelector('button').click();
+ state.report.snapshot={...state.report.snapshot,attempts:[{...state.attempt,platform:'ios'}]};
+ await view.refresh(true);
+ assert.equal(panel.querySelector('form'),null);
+ assert.equal(panel.querySelector('button'),null);
+ assert.match(panel.textContent,/未找到|核对/);
+});
+
+test('linked form cannot confirm a missing expectation or a different failed step',async t=>{
+ const {panel,state,view}=linkedDefect(t,'ios',s=>{s.candidate.expected='  ';s.attempt.steps=[{status:'failed',step_id:'check'}];});
+ await tick();
+ assert.equal(panel.querySelector('button'),null);
+ assert.match(panel.textContent,/核对/);
+ state.candidate.expected='展示退款金额';state.candidate.step_id='otherStep';
+ await view.refresh(true);
+ assert.equal(panel.querySelector('button'),null);
+ assert.match(panel.textContent,/核对/);
 });

@@ -70,22 +70,112 @@ def _db():
 
 
 def _source_id(meta):
-    if meta.get('figma_refs') and meta.get('requirement_ref'):
+    if meta.get('figma_refs') and meta.get('requirement_ref') and meta.get('material_scope') != 'refreshed':
         # An unrelated frame edit changes the Figma file version, but identical bound
         # frames and PRD content reuse the first immutable snapshot and its provenance.
         meta = {**meta, 'figma_refs':[{k:r[k] for k in ('file_key','node_id')} for r in meta['figma_refs']]}
     return _digest(json.dumps(meta, ensure_ascii=False, sort_keys=True, separators=(',',':')).encode())
 
 
-def _store(owner, meta, images):
+def _material_bucket(ref):
+    """Only trusted Feishu snapshots have a requirement scope. Manual imports share one quota."""
+    if not isinstance(ref, dict):
+        return None
+    source, app, story = (ref.get(k) for k in ('source', 'app_id', 'requirement_id'))
+    if (isinstance(source, str) and re.fullmatch(r'feishu-project:[A-Za-z0-9_-]{1,80}', source)
+            and isinstance(app, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', app)
+            and isinstance(story, str) and re.fullmatch(r'[1-9][0-9]{0,19}', story)):
+        return source, app, story
+    return None
+
+
+def _verified_section(meta):
+    """Only a scoped, ordered mobile selection can expand the ordinary frame limit."""
+    from . import feishu_wiki_acceptance as wiki, requirement_design_model as model
+
+    if not isinstance(meta, dict):
+        return False
+    selection = meta.get('figma_section')
+    ref = meta.get('requirement_ref')
+    bucket = _material_bucket(ref)
+    if (not bucket or bucket[1] != meta.get('app') or meta.get('source_type') != 'excerpt'
+            or not isinstance(ref.get('revision'), str) or not ref['revision'].strip()
+            or 'design_target' in meta or 'desktop_canvas' in meta
+            or meta.get('material_scope') not in (None, 'refreshed')
+            or not isinstance(selection, dict) or set(selection) != {'file_key', 'canvas', 'frames', 'version'}):
+        return False
+    key, canvas, frames, version = (selection[k] for k in ('file_key', 'canvas', 'frames', 'version'))
+    if (not isinstance(key, str) or not re.fullmatch(r'[A-Za-z0-9]{1,100}', key)
+            or not isinstance(canvas, str) or not re.fullmatch(r'[0-9]+:[0-9]+', canvas)
+            or not isinstance(version, str) or not version.strip()
+            or not isinstance(frames, list) or not model.MAX_PROTOTYPES < len(frames) <= model.MAX_SECTION_FRAMES
+            or any(not isinstance(n, str) or not re.fullmatch(r'[0-9]+:[0-9]+', n) for n in frames)
+            or canvas in frames or len(set(frames)) != len(frames)):
+        return False
+    if meta.get('figma_refs') != [dict(file_key=key, node_id=n, version=version) for n in frames]:
+        return False
+    entries = meta.get('prototypes')
+    return (isinstance(entries, list) and 0 <= len(entries) - len(frames) <= wiki.MAX_PRD_IMAGES
+            and all(isinstance(e, dict) and e.get('id') == f'V{i}' and e.get('file') == f'prototype-{i}.png'
+                    and e.get('kind') == ('prd_image' if i > len(frames) else None)
+                    for i, e in enumerate(entries, 1)))
+
+
+def _validate_large_snapshot(meta, images):
+    """Fail closed before either a new insert or an idempotent readback."""
+    from . import feishu_wiki_acceptance as wiki, requirement_design_model as model
+
+    entries = meta.get('prototypes') or []
+    count = len(entries)
+    if (not isinstance(entries, list) or count != len(images)
+            or count > getattr(model, 'MAX_SOURCE_PROTOTYPES', model.MAX_PROTOTYPES)):
+        raise ValueError('prd_document_size_limit')
+    bucket = _material_bucket(meta.get('requirement_ref'))
+    if not bucket or bucket[1] != meta.get('app') or meta.get('source_type') != 'excerpt':
+        raise ValueError('prd_document_out_of_scope')
+    refs = meta.get('figma_refs', [])
+    if not isinstance(refs, list):
+        raise ValueError('prd_document_out_of_scope')
+    frames = len(refs)
+    if 'figma_section' in meta:
+        if not _verified_section(meta):
+            raise ValueError('prd_document_out_of_scope')
+    elif frames > model.MAX_PROTOTYPES or not 1 <= count - frames <= wiki.MAX_PRD_IMAGES:
+        raise ValueError('prd_document_size_limit')
+    total = 0
+    for index, entry in enumerate(entries, 1):
+        vid = 'V' + str(index)
+        blob = images.get(vid)
+        if not isinstance(blob, bytes) or not 0 < len(blob) <= MAX_IMAGE:
+            raise ValueError('prd_document_embedded_image_size_limit')
+        total += len(blob)
+        if total > wiki.MAX_PRD_IMAGE_BYTES:
+            raise ValueError('prd_document_size_limit')
+        if (not isinstance(entry, dict) or entry.get('id') != vid
+                or entry.get('file') != f'prototype-{index}.png'
+                or entry.get('kind') != ('prd_image' if index > frames else None)
+                or entry.get('sha256') != _digest(blob)):
+            raise ValueError('prd_document_embedded_image_invalid')
+
+
+def _store(owner, meta, images, *, refreshed=False):
+    from .feishu_wiki_acceptance import MAX_EMBEDDED
+
+    if 'figma_section' in meta or max(len(images), len(meta.get('prototypes') or ())) > MAX_EMBEDDED:
+        _validate_large_snapshot(meta, images)
     sid = _source_id(meta)
     with _db() as db:
         db.execute('BEGIN IMMEDIATE')
         if db.execute('SELECT 1 FROM sources WHERE owner=? AND id=?',(owner,sid)).fetchone():
             return sid
-        count = db.execute('SELECT COUNT(*) FROM sources WHERE owner=?',(owner,)).fetchone()[0]
-        if count >= 32:
-            raise ValueError('此账号已达到材料存储上限')
+        if not refreshed:
+            scope = _material_bucket(meta.get('requirement_ref'))
+            count = 0
+            for stored, in db.execute('SELECT meta FROM sources WHERE owner=?', (owner,)):
+                if _material_bucket(json.loads(stored).get('requirement_ref')) == scope:
+                    count += 1
+                    if count >= 32:
+                        raise ValueError('此需求已达到材料存储上限' if scope else '此账号已达到材料存储上限')
         db.execute('INSERT INTO sources VALUES (?,?,?,?)',(owner,sid,json.dumps(meta,ensure_ascii=False),time.time()))
         db.executemany('INSERT INTO images VALUES (?,?,?,?)',[(owner,sid,k,b) for k,b in images.items()])
     return sid
@@ -166,11 +256,17 @@ def _source(db, owner, sid):
     return row['owner'],dict(json.loads(row['meta']), id=sid)
 
 
-def _run(row):
+def _run(row, source=None):
     view = {k:row[k] for k in ('id','status','created','finished','error')}
     view['review']='pending'
     if row['result']:
         view['result']=json.loads(row['result'])
+        if source:
+            from .requirement_coverage import flag_open_expectations
+            from . import mobile_linebox_cases as linebox
+            if linebox.reviewed_source(source) is not source:
+                linebox.apply_reviewed_design(view['result'])
+            flag_open_expectations(view['result'], source)
     return view
 
 
@@ -230,7 +326,8 @@ def _published_runs(db, source_owner, source):
     published = []
     for row in rows:
         try:
-            run = _run(row)
+            from .mobile_linebox_cases import SOURCE
+            run = _run(row, source if source['id'] == SOURCE else None)
         except (ValueError, TypeError, RecursionError):
             continue
         if run['review'] == 'pending' and isinstance(run.get('result'), dict):
@@ -248,17 +345,24 @@ def overview(owner, sid=None):
                 db.commit()
             finally:
                 os.close(lock)
-        choices=db.execute('SELECT id,meta FROM sources WHERE owner IN (?,?) ORDER BY created DESC',(owner,CATALOG)).fetchall()
-        sources=[{k:v for k,v in dict(json.loads(row['meta']),id=row['id']).items() if k in ('id','title','version')} for row in choices]
+        choices = db.execute('SELECT id,meta,created FROM sources WHERE owner IN (?,?) ORDER BY created DESC,id',
+                             (owner, CATALOG)).fetchall()
+        sources = []
+        for row in choices:
+            meta = json.loads(row['meta'])
+            requirement = (meta.get('requirement_ref') or {}).get('requirement_id')
+            sources.append(dict(id=row['id'], title=meta['title'], version=meta['version'], created=row['created'],
+                                requirement_id=requirement, frame_count=len(meta.get('figma_refs') or [])))
         selected=sid or example or (sources[0]['id'] if sources else None)
         if not selected:
             return dict(source=None,sources=[],runs=[])
         source_owner,source=_source(db,owner,selected)
         rows=db.execute('SELECT * FROM designs WHERE owner=? AND source=? ORDER BY created DESC LIMIT 20',(owner,selected))
-        runs = {row['id']: _run(row) for row in rows}
+        runs = {row['id']: _run(row,source) for row in rows}
         for published in _published_runs(db, source_owner, source):
             runs[published['id']] = published
-        return dict(source=source,sources=sources,runs=sorted(runs.values(), key=lambda run: run['created'], reverse=True))
+        from .mobile_linebox_cases import reviewed_source
+        return dict(source=reviewed_source(source),sources=sources,runs=sorted(runs.values(), key=lambda run: run['created'], reverse=True))
 
 
 def completed_design(owner, sid, rid):
@@ -270,7 +374,7 @@ def completed_design(owner, sid, rid):
             (rid, sid, owner),
         ).fetchone()
         if row is not None:
-            return source, _run(row)
+            return source, _run(row,source)
         for run in _published_runs(db, source_owner, source):
             if run['id'] == rid:
                 return source, run
@@ -296,12 +400,29 @@ def _generate(owner, username, sid, rid, lock):
             blobs=dict(db.execute('SELECT id,image FROM images WHERE owner=? AND source=?',(source_owner,sid)))
         if not authorized(owner,username):
             raise PermissionError()
+        if source_owner == owner and source.get('requirement_ref'):
+            try:
+                from . import delivery_knowledge
+                history = delivery_knowledge.references(owner, source)
+                if history:
+                    # Ephemeral, separate from the source ID, acceptance inventory and audit evidence.
+                    source = dict(source, _delivery_references=history)
+            except Exception:
+                print("DELIVERY_KNOWLEDGE lookup_unavailable", flush=True)
         with tempfile.TemporaryDirectory(prefix='requirement-design-') as temp:
             directory=Path(temp)
             for image in source['prototypes']:
                 file=directory/image['file']
                 file.write_bytes(blobs[image['id']])
-            candidate=generate(source,directory)
+            if source_owner == owner and source.get('material_scope') == 'refreshed':
+                from . import requirement_design_revision
+                candidate = requirement_design_revision.generate(owner, source, rid, directory)
+            else:
+                candidate=generate(source,directory)
+            from .requirement_scripts import recover_passed_smoke
+            recover_passed_smoke(owner, source, candidate)
+            from .requirement_coverage import flag_open_expectations
+            flag_open_expectations(candidate, source)
         if not authorized(owner,username):
             raise PermissionError()
         result=json.dumps(candidate,ensure_ascii=False)

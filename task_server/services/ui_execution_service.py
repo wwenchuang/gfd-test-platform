@@ -160,8 +160,11 @@ def _prepare_ui_batch(actor, normalized, profile, key, request_hash):
         if build := normalized.get("expected_build"):
             versions = resolved["device_snapshot"].get("app_versions") or []
             if (resolved["target_package"] != build["package"] or len(versions) != 1
-                    or versions[0].get("installed") is not True or any(
-                        str(versions[0].get(k, "")) != build[k] for k in ("package","version_name","version_code"))):
+                    or versions[0].get("installed") is not True or versions[0].get("package") != build["package"]):
+                raise BatchValidationError("app_version_changed")
+            from .mobile_release_replay import admits_version_upgrade
+            if (any(str(versions[0].get(k, "")) != build[k] for k in ("version_name", "version_code"))
+                    and not admits_version_upgrade(profile["user_id"], normalized, target, resolved)):
                 raise BatchValidationError("app_version_changed")
         resolved = dict(resolved)
         mapping = {"app_id": normalized["app_id"], "platform_mappings": resolved["platform_mappings"],
@@ -189,6 +192,9 @@ def _prepare_ui_batch(actor, normalized, profile, key, request_hash):
         metadata = {key: asset.get(key) for key in ("module", "file", "task_name", "app_package", "app_name", "platform", "business", "status", "goal", "expected")}
         if case['case_id'] in generated:
             metadata.update({k:asset[k] for k in ('generated_plan','source_id','design_case')})
+            for field in ('h5_retest','release_scope'):
+                if field in asset:
+                    metadata[field] = asset[field]
         metadata['app_name'] = application.get('name') or asset.get('app_name') or '应用'
         snapshots.append({"case_id": case["case_id"], "case_revision": case["revision"],
                           "source_yaml": source, "source_hash": case["revision"], "metadata": metadata})

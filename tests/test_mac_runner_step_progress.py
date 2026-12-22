@@ -36,3 +36,27 @@ def test_observer_is_scoped_to_cli_and_preserves_original_node_options(tmp_path,
     env = runner.progress_observer_env(tmp_path, 'iphone')
     assert env['NODE_OPTIONS'].startswith('--trace-warnings --require ')
     assert (tmp_path / 'runner-progress-observer.cjs').is_file()
+
+
+def test_preflight_reports_before_smoke_and_honors_terminal_job(monkeypatch, tmp_path):
+    import threading
+    from unittest.mock import Mock
+    import mobile_app_environment as app_env
+
+    received = threading.Event()
+    job = {'job_id': 'environment-test', 'device_id': 'iphone', 'runtime_environment': 'qa'}
+    sent = []
+    def send(method, path, data, timeout):
+        sent.append((path, data))
+        received.set()
+        return {'ignored': 'terminal_job'}
+    def verify(device, target, record):
+        assert received.wait(2)
+    monkeypatch.setattr(runner, 'http_json', send)
+    monkeypatch.setattr(runner, 'WORKSPACE', tmp_path)
+    monkeypatch.setattr(app_env, 'verify', verify)
+    result = runner.verify_job_environment(job, Mock())
+    assert sent[0][0] == '/api/runner/jobs/environment-test/progress'
+    assert sent[0][1]['current_task_name'] == '环境核验'
+    assert result['status'] == 'failed' and '已终止' in result['stderr']
+    assert '_verified_environment' not in job

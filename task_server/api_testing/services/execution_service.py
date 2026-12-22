@@ -181,7 +181,7 @@ class ExecutionService:
         self.failure_analyzer = failure_analyzer
         self.failure_analysis_dispatcher = failure_analysis_dispatcher
 
-    def submit(self, request, actor_id, idempotency_key, *, task=None):
+    def submit(self, request, actor_id, idempotency_key, *, task=None, on_created=None):
         parsed = _parse_request(request)
         if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 200:
             raise ValueError("idempotency key is invalid")
@@ -206,6 +206,11 @@ class ExecutionService:
                 children = repository.get_execution_cases(existing.id)
                 return self._repository_view(repository, existing, children)
             context = self._validate_snapshot(repository, parsed)
+            if (task_snapshot or {}).get("type") == "requirement_joint":
+                if (parsed["execution_type"] != "baseline_regression" or parsed["overrides"]
+                        or len(context["versions"]) != len(parsed["case_version_ids"])
+                        or any(item.revision_id != parsed["source_revision_id"] for item in context["endpoints"].values())):
+                    raise ExecutionScopeConflictError("Joint API baseline scope has changed")
             try:
                 ensure_active_case_version_scopes(context["versions"])
             except InactiveTestScopeError as exc:
@@ -262,7 +267,12 @@ class ExecutionService:
                 children = repository.get_execution_cases(existing.id)
                 return self._repository_view(repository, existing, children)
             view = self._repository_view(repository, execution, children)
-        self.event_stream.append(view.id, "execution_queued", {"case_count": len(view.case_statuses)})
+        # Both duplicate paths return above. Dispatch only the transaction that created this row.
+        if on_created is not None:
+            self._safe_event(view.id, "execution_queued", {"case_count": len(view.case_statuses)})
+            on_created(view.id)
+        else:
+            self.event_stream.append(view.id, "execution_queued", {"case_count": len(view.case_statuses)})
         return view
 
     def submit_active_baselines(
@@ -273,6 +283,8 @@ class ExecutionService:
         *,
         task=None,
         allow_one_time=False,
+        expected_version_ids=None,
+        on_created=None,
     ):
         access.require_permission(actor_id, "api.execute")
         required_fields = {
@@ -312,6 +324,11 @@ class ExecutionService:
                 "所选基线包含一次性用例。基线页批量执行默认跳过一次性用例；如需定时运行，请在定时任务中显式允许并确认可重复执行和清理影响"
             )
         version_ids = baseline_selection.version_ids
+        if expected_version_ids is not None:
+            pinned = _optional_identifier_array(expected_version_ids, "expected_version_ids")
+            if not baseline_ids or len(version_ids) != len(pinned) or set(version_ids) != set(pinned):
+                raise ExecutionScopeConflictError("API baseline selection has changed")
+            version_ids = pinned
         if not version_ids:
             raise BaselineRequiredError(
                 "当前项目或所选范围没有可执行的常规活动基线；一次性用例在基线页批量执行中默认跳过，可在定时任务中显式允许"
@@ -326,6 +343,7 @@ class ExecutionService:
             actor_id,
             idempotency_key,
             task=task,
+            **({"on_created": on_created} if on_created is not None else {}),
         )
 
     def rerun(self, execution_id, actor_id, idempotency_key, case_version_ids):
@@ -595,6 +613,11 @@ class ExecutionService:
                 return False
             if execution.cancellation_requested_at is not None:
                 return False
+            if ((execution.request_snapshot or {}).get("task") or {}).get("type") == "requirement_joint":
+                env = repository.get_environment_revision(execution.environment_revision_id)
+                if env is None or access.environment_is_production(session, env.environment_id):
+                    repository.request_cancellation(execution.id, execution.created_by, authorize=False)
+                    return False
             if not repository.compare_and_set_execution(execution_id, {"QUEUED"}, "RUNNING"):
                 return False
             snapshot = copy.deepcopy(execution.request_snapshot)
@@ -646,6 +669,7 @@ class ExecutionService:
                             child,
                             snapshot["request"]["overrides"],
                             dependency_overrides,
+                            joint_read_only=(snapshot.get("task") or {}).get("type") == "requirement_joint",
                         )
                     )
                 except Exception as exc:
@@ -702,6 +726,8 @@ class ExecutionService:
         child,
         overrides,
         dependency_overrides,
+        *,
+        joint_read_only=False,
     ):
         def phase_callback(phase, payload):
             self.event_stream.append(
@@ -714,6 +740,8 @@ class ExecutionService:
             "cancellation_check": lambda _phase: self._is_cancelled(execution_id),
             "phase_callback": phase_callback,
         }
+        if joint_read_only:
+            keyword_arguments["joint_read_only"] = True
         if dependency_overrides:
             keyword_arguments["dependency_overrides"] = copy.deepcopy(
                 dependency_overrides

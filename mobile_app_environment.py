@@ -1,5 +1,7 @@
 """Verify the native environment controls without logging their private fields."""
 import io
+import os
+import stat
 import json
 from pathlib import Path
 import re
@@ -9,6 +11,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
+from mobile_environment_guard import login_focused, preflight_device
+
 LABEL = {'production':'正式','qa':'测试','h5_pre':'网页预发布'}
 IOS_SETTINGS = {'qa':'测试环境','h5_pre':'预发版环境'}
 OPTIONS = ('production','qa','h5_pre')
@@ -16,6 +20,10 @@ OPTIONS = ('production','qa','h5_pre')
 
 class EnvironmentBlocked(RuntimeError):
     pass
+
+
+class IOSNavigationUnavailable(EnvironmentBlocked):
+    """The app is foregrounded but has no recognized route to its native settings."""
 
 
 def bounds(n):
@@ -50,8 +58,42 @@ def control(root,label):
 
 
 def env_panel(root, platform):
-    return bool(matches(root,'接口与网页环境') if platform=='android' else
+    return bool((matches(root,'接口与网页环境') or (matches(root,'应用接口环境') and matches(root,'网页环境'))) if platform=='android' else
                 matches(root,'测试环境') and matches(root,'预发版环境'))
+
+
+def environment_hosts(root):
+    return {urlparse(url).hostname for n in root.iter() for text in names(n)
+             for url in re.findall(r'https://[a-zA-Z0-9.-]+', text)}
+
+
+def split_android_sections(root):
+    sections = {}
+    for key, title in [('api', '应用接口环境'), ('web', '网页环境')]:
+        heading = control(root, title)
+        if heading is None:
+            raise EnvironmentBlocked('无法唯一定位'+title)
+        top = center(heading)[1]
+        addresses = [(center(n)[1], urlparse(value).hostname) for n in root.iter()
+                     for value in names(n) if value.startswith('https://') and center(n)[1] > top]
+        if not addresses:
+            raise EnvironmentBlocked(title+'缺少可核对的地址')
+        bottom, host = min(addresses)
+        buttons = {}
+        for label in ('正式', '测试', '预发布'):
+            items = [n for n in matches(root, label) if top < center(n)[1] < bottom]
+            if len(items) != 1:
+                raise EnvironmentBlocked(title+'无法唯一定位'+label)
+            buttons[label] = items[0]
+        sections[key] = host, buttons
+    return sections
+
+
+SPLIT_TARGETS = {
+    'qa': (('qa-print', '测试'), ('qa-threejsview', '测试')),
+    'production': (('print', '正式'), ('mobile3dh5', '正式')),
+    'h5_pre': (('print', '正式'), ('pre-threejsview', '预发布')),
+}
 
 
 def read_environment(root, platform):
@@ -76,6 +118,13 @@ def read_environment(root, platform):
         else:
             mode = 'production'
         return mode, {key: pair[0] for key, pair in values.items()}
+    if matches(root, '应用接口环境'):
+        sections = split_android_sections(root)
+        for mode, pair in SPLIT_TARGETS.items():
+            if all(sections[key][0] == prefix+'.wisebeginner3d.com'
+                   for key, (prefix, _) in zip(('api', 'web'), pair)):
+                return mode, sections
+        return 'mixed', sections
     # Android repeats 正式/测试 in other groups. Restrict to the environment row.
     pre=control(root,'网页预发布')
     if pre is None:
@@ -91,10 +140,9 @@ def read_environment(root, platform):
     host_modes = {
         'pre-threejsview.wisebeginner3d.com': 'h5_pre',
         'qa-threejsview.wisebeginner3d.com': 'qa',
-        'threejsview.wisebeginner3d.com': 'production',
+        'mobile3dh5.wisebeginner3d.com': 'production',
     }
-    hosts = {urlparse(url).hostname for n in root.iter() for text in names(n)
-             for url in re.findall(r'https://[a-zA-Z0-9.-]+', text)}
+    hosts = environment_hosts(root)
     modes = {mode for host, mode in host_modes.items() if host in hosts}
     if len(modes) > 1 or len(selected) > 1:
         raise EnvironmentBlocked('环境面板返回了多个网页环境')
@@ -156,6 +204,7 @@ def android_visual_source(data):
 class Android:
     platform='android'
     def __init__(self,adb,device,package):
+        self.device_id = device
         self.adb=[adb,'-s',device]
         self.package=package
     def call(self,*args):
@@ -179,10 +228,43 @@ class Android:
     def tap(self,x,y):
         self.call('shell','input','tap',str(x),str(y))
     def repeat_tap(self,x,y):
-        self.call('shell', 'for n in 1 2 3 4 5 6 7 8 9 10; do ' +
-                  f'input tap {int(x)} {int(y)}; sleep 0.10; done')
+        # The Reno9 stayed in Settings at 14 taps and opened authorization at 15.
+        command = f'cmd input tap {int(x)} {int(y)}'
+        self.call('shell', '; '.join([command] * 15))
     def scroll(self,w,h):
         self.call('shell','input','swipe',str(w//2),str(h*3//4),str(w//2),str(h//3),'400')
+    def back(self, root):
+        self.call('shell', 'input', 'keyevent', 'KEYCODE_BACK')
+
+    def enter_secret(self, value):
+        # adb's input command has its own escaping rules. Send through stdin, never argv or logs.
+        if not re.fullmatch(r'[A-Za-z0-9._-]+', value):
+            raise EnvironmentBlocked('此 Android 输入方式不支持该授权值的字符')
+        request = subprocess.run([*self.adb, 'shell'], input=('input text '+value+'\nexit\n').encode(),
+                                 capture_output=True, timeout=6)
+        if request.returncode:
+            raise EnvironmentBlocked('Android 授权输入未完成')
+
+    def dismiss_intro(self):
+        from PIL import Image, ImageChops, ImageStat
+        def matches_crop(screen, name, box):
+            sample = Image.open(Path(__file__).with_name(name)).convert('RGB')
+            diff = ImageChops.difference(screen.resize((280,622)).crop(box), sample)
+            return max(ImageStat.Stat(diff).mean) < 10
+        def screen():
+            return Image.open(io.BytesIO(self.call('exec-out','screencap','-p'))).convert('RGB')
+        image = screen()
+        if not matches_crop(image,'mobile_environment_intro.png',(25,38,253,184)):
+            return False
+        w,h=image.size
+        for _ in range(4):
+            self.call('shell','input','swipe',str(w*8//10),str(h//2),str(w//6),str(h//2),'330')
+            time.sleep(.45)
+        if not matches_crop(screen(),'mobile_environment_intro_start.png',(35,513,244,550)):
+            raise EnvironmentBlocked('引导页未显示开启按钮')
+        self.tap(w//2,round(h*530/622))
+        return True
+
     def stop(self):
         self.call('shell','am','force-stop',self.package)
     def restart(self):
@@ -191,10 +273,25 @@ class Android:
             raise EnvironmentBlocked('应用进程仍在运行')
         self.launch()
     def launch(self):
+        power = self.call('shell','dumpsys','power').decode(errors='replace')
+        if re.search(r'\bmWakefulness=(?:Asleep|Dozing|Dreaming)\b', power):
+            self.call('shell','input','keyevent','KEYCODE_WAKEUP')
+        policy = self.call('shell','dumpsys','window','policy').decode(errors='replace')
+        guard = re.search(r'(?m)^( *)KeyguardServiceDelegate *\n((?:\1 +[^\n]+\n?)*)', policy)
+        if guard and re.search(r'(?m)^ +showing=true$', guard[2]):
+            if re.findall(r'(?m)^ +secure=(true|false)$', guard[2]) != ['false']:
+                raise EnvironmentBlocked('Android 测试机处于系统锁屏')
+            self.call('shell','wm','dismiss-keyguard')
         value=self.call('shell','cmd','package','resolve-activity','--brief',self.package).decode().splitlines()
         if not value or not value[-1].startswith(self.package+'/'):
             raise EnvironmentBlocked('无法识别启动 Activity')
         self.call('shell','am','start','-W','-n',value[-1])
+        for _ in range(5):
+            focused = self.call('shell','dumpsys','window').decode(errors='replace')
+            if re.search(r'mCurrentFocus=.*?\s'+re.escape(self.package)+r'/', focused):
+                return
+            time.sleep(.5)
+        raise EnvironmentBlocked('当前界面不属于目标应用')
 
 
 class IOS:
@@ -234,11 +331,24 @@ class IOS:
         self.call('POST','/actions',{'actions':[dict(type='pointer',id='env',parameters={'pointerType':'touch'},actions=steps)]})
     def tap(self,x,y):
         self.touch(x,y)
+    def click_element(self, node):
+        x, y = center(node)
+        items = self.call('POST','/elements',{'using':'class name','value':node.get('type')})['value']
+        matches = []
+        for item in items:
+            uid = next(iter(item.values()))
+            rect = self.call('GET','/element/'+uid+'/rect')['value']
+            if abs(rect['x']+rect['width']/2-x)<3 and abs(rect['y']+rect['height']/2-y)<3:
+                matches.append(uid)
+        if len(matches) != 1:
+            raise EnvironmentBlocked('无法唯一确认 iOS 控件')
+        self.call('POST','/element/'+matches[0]+'/click',{})
+
     def repeat_tap(self,x,y):
         steps=[dict(type='pointerMove',duration=0,x=x,y=y)]
-        for _ in range(10):
-            steps.extend([dict(type='pointerDown',button=0),dict(type='pause',duration=55),
-                          dict(type='pointerUp',button=0),dict(type='pause',duration=70)])
+        for _ in range(8):
+            steps.extend([dict(type='pointerDown',button=0),dict(type='pause',duration=40),
+                          dict(type='pointerUp',button=0),dict(type='pause',duration=65)])
         self.call('POST','/actions',{'actions':[dict(type='pointer',id='env',parameters={'pointerType':'touch'},actions=steps)]})
     def viewport_height(self):
         return int(self.call('GET','/window/size')['value']['height'])
@@ -246,6 +356,19 @@ class IOS:
         self.touch(w//2,h*3//4,(w//2,h//3))
     def launch(self):
         self.call('POST','/wda/apps/launch',{'bundleId':self.package})
+    def back(self, root):
+        for label in ('mine v2 settings back', '返回', 'Back', '关闭'):
+            button = control(root, label)
+            if button is not None:
+                self.tap(*center(button))
+                return
+        size = self.call('GET', '/window/size')['value']
+        y = int(size['height']) // 2
+        self.touch(2, y, (int(size['width']) * 3 // 4, y))
+
+    def enter_secret(self, value):
+        self.call('POST', '/wda/keys', {'value': list(value)})
+
     def stop(self):
         self.call('POST','/wda/apps/terminate',{'bundleId':self.package})
     def restart(self):
@@ -255,16 +378,66 @@ class IOS:
         self.launch()
 
 
+def ios_button(root, label):
+    items = [n for n in matches(root, label) if n.get('type') == 'XCUIElementTypeButton']
+    return items[0] if len(items) == 1 else None
+
+
+def authorize_panel(device, root):
+    package = {'android': 'com.kfb.model', 'ios': 'com.kfb.3d'}.get(device.platform)
+    if not package or device.package != package:
+        raise EnvironmentBlocked('开发者授权页的应用不匹配')
+    if device.platform == 'android':
+        field = control(root, package + ':id/bd_develop_act_pwd')
+        submit = control(root, package + ':id/bd_develop_act_ok')
+    else:
+        fields = [n for n in root.iter() if n.get('type') == 'XCUIElementTypeSecureTextField'
+                  and n.get('visible') != 'false']
+        field = fields[0] if len(fields) == 1 else None
+        submit = ios_button(root, '同意免责声明并进入开发者模式')
+    if field is None or submit is None:
+        raise EnvironmentBlocked('无法唯一定位开发者授权输入框与确认按钮')
+    file = Path.home() / 'Library/Application Support/Midscene/environment-access' / (device.platform+'-'+package)
+    try:
+        with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW)) as stream:
+            metadata = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid()
+                    or metadata.st_mode & 0o077):
+                raise EnvironmentBlocked('Runner 开发者授权配置权限不正确')
+            value = stream.read(256).strip()
+    except OSError:
+        raise EnvironmentBlocked('Runner 尚未配置此应用的开发者授权') from None
+    if not value or len(value) >= 255:
+        raise EnvironmentBlocked('Runner 的开发者授权配置无效')
+    device.tap(*center(field))
+    device.enter_secret(value)
+    # Re-locate after the keyboard changes the layout.
+    updated = device.source()
+    submit = control(updated, package + ':id/bd_develop_act_ok') if device.platform == 'android' else ios_button(updated, '同意免责声明并进入开发者模式')
+    if submit is None:
+        raise EnvironmentBlocked('输入后无法定位开发者授权确认按钮')
+    device.tap(*center(submit))
+
+
 def open_panel(device):
-    last_entry=None
+    missing_navigation = 0
     repeated_entry = False
+    authorization_sent = False
     for attempt in range(10):
         root=device.source()
         if env_panel(root,device.platform):
             return root
-        words={s for n in root.iter() for s in names(n) if len(s)<45}
+        if login_page(root):
+            confirm_signed_in_after_restart(device)
+            continue
+        words={s for n in root.iter() if n.get('visible') != 'false' for s in names(n) if len(s)<45}
         if any('开发者模式' in s or '请输入密码' in s for s in words):
-            raise EnvironmentBlocked('请先在该设备完成开发者模式授权，再复验')
+            if authorization_sent:
+                raise EnvironmentBlocked('App 未确认开发者授权，请检查 Runner 此应用的授权配置')
+            authorize_panel(device, root)
+            authorization_sent = True
+            time.sleep(.9)
+            continue
         if matches(root,'清理缓存空间') or matches(root,'我的下载') and matches(root,'打印审核'):
             qr=next((n for n in root.iter() if any('二维码' in s or 'qrcode' in s.lower() for s in names(n)) and bounds(n)[2]>bounds(n)[0]),None)
             if qr is None:
@@ -286,15 +459,11 @@ def open_panel(device):
                     width = max(bounds(n)[2] for n in root.iter())
                     x = (right + width) // 2
                     y = top + (bottom - top) * 3 // 4
-                if last_entry == (x, y):
-                    if repeated_entry:
-                        raise EnvironmentBlocked('设置页已定位，操作录屏所示入口后仍未显示环境选项')
-                    device.repeat_tap(x,y)
-                    repeated_entry = True
-                    time.sleep(.8)
-                else:
-                    device.tap(x,y)
-                last_entry=(x,y)
+                if repeated_entry:
+                    raise EnvironmentBlocked('设置页已定位，连点后仍未显示环境选项')
+                device.repeat_tap(x, y)
+                repeated_entry = True
+                time.sleep(.8)
             else:
                 w=max((bounds(n)[2] for n in root.iter()),default=0)
                 h=max((bounds(n)[3] for n in root.iter()),default=0)
@@ -304,51 +473,283 @@ def open_panel(device):
                     raise EnvironmentBlocked('设置页未提供可定位的二维码或旁侧空白区域')
                 device.scroll(w,h)
         else:
-            target=control(root,'设置')
+            find = ios_button if device.platform == 'ios' else control
+            target=find(root,'设置')
             if target is None:
-                target=control(root,'我的')
+                target=find(root,'我的')
             if target is None:
-                if attempt<2:
-                    time.sleep(.55)
-                    continue
-                raise EnvironmentBlocked('无法在当前应用界面定位「我的 → 设置」，请检查登录状态')
+                if device.platform == 'ios':
+                    # A transition after a successful tap starts its own short navigation wait.
+                    missing_navigation += 1
+                    if missing_navigation >= 3:
+                        raise IOSNavigationUnavailable('当前 iOS 页面未显示「我的」或「设置」入口')
+                elif attempt >= 2:
+                    raise EnvironmentBlocked('无法在当前应用界面定位「我的 → 设置」，请检查登录状态')
+                time.sleep(.55)
+                continue
+            missing_navigation = 0
             device.tap(*center(target))
         time.sleep(.45)
     raise EnvironmentBlocked('无法打开环境设置，请核对应用版本与开发者模式')
 
 
-def verify(device,target,progress):
+def login_page(root):
+    return any(matches(root, text) for text in ('手机一键登录', '获取验证码', '请输入验证码', '验证码登录', '手机号登录'))
+
+
+def sign_in_test_account(device, root, target):
+    backend = 'qa' if target == 'qa' else 'production'
+    if target not in OPTIONS:
+        raise EnvironmentBlocked('尚未确认登录服务环境')
+    identifier = device.device_id if device.platform == 'android' else device.call('GET','/wda/device/info')['value'].get('uuid','')
+    if not re.fullmatch(r'[A-Za-z0-9_-]+',identifier):
+        raise EnvironmentBlocked('无法确认设备账号配置')
+    if device.platform == 'android':
+        if not login_focused(device):
+            raise EnvironmentBlocked('前台不是指定 App 的登录页面')
+    elif device.package != 'com.kfb.3d' or device.call('GET','/wda/activeAppInfo')['value'].get('bundleId') != device.package:
+        raise EnvironmentBlocked('iPhone 前台不是指定 App')
+    account = Path.home()/'Library/Application Support/Midscene/account-login'/f'{backend}-{device.package}-{identifier}.json'
+    try:
+        with os.fdopen(os.open(account, os.O_RDONLY | os.O_NOFOLLOW)) as f:
+            st = os.fstat(f.fileno())
+            if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+                raise EnvironmentBlocked('测试账号文件权限不正确')
+            pair = json.loads(f.read(512))
+        phone, code = pair['phone'], pair['code']
+        if not re.fullmatch(r'1[0-9]{10}', phone) or not re.fullmatch(r'[0-9]{6}', code):
+            raise ValueError()
+    except (OSError, TypeError, KeyError, ValueError):
+        raise EnvironmentBlocked('当前设备缺少有效的专用测试账号配置') from None
+    if device.platform == 'ios':
+        for label, value in [('请输入手机号',phone),('请输入验证码',code)]:
+            fields = [n for n in root.iter() if n.get('type')=='XCUIElementTypeTextField' and n.get('visible')=='true' and n.get('value')==label]
+            if len(fields)!=1:
+                raise EnvironmentBlocked('无法确认 iOS 专用账号的空白输入框')
+            device.tap(*center(fields[0]))
+            device.enter_secret(value)
+            root=device.source()
+        login = ios_button(root,'登录')
+        if login is None:
+            raise EnvironmentBlocked('未定位 iOS 登录按钮')
+        device.tap(*center(login))
+        return
+    for label, value in [('请输入手机号', phone), ('请输入验证码', code)]:
+        field = control(root, label)
+        if field is None:
+            raise EnvironmentBlocked('未定位空白手机号或验证输入框')
+        device.tap(*center(field))
+        if not login_focused(device):
+            raise EnvironmentBlocked('输入前登录页面焦点已变化')
+        device.enter_secret(value)
+        root = device.source()
+    if 'mInputShown=true' in device.call('shell', 'dumpsys', 'input_method').decode(errors='replace'):
+        device.back(root)
+        time.sleep(.5)
+    def submit_login():
+        button = control(device.source(), '登录')
+        if button is None:
+            raise EnvironmentBlocked('目标 App 未显示登录按钮')
+        if not login_focused(device):
+            raise EnvironmentBlocked('提交前登录页面焦点已变化')
+        device.tap(*center(button))
+        time.sleep(.8)
+    submit_login()
+    root = device.source()
+    consent = control(root, '勾选协议')
+    if consent is not None and matches(root, '您还未勾选协议，请勾选协议'):
+        device.tap(*center(consent))
+        time.sleep(.6)
+        if login_page(device.source()):
+            submit_login()
+
+
+def confirm_signed_in_after_restart(device, target=None):
+    submitted = False
+    for attempt in range(16):
+        root = device.source()
+        find = ios_button if device.platform == 'ios' else control
+        entry = next((b for label in ('去登录','使用手机验证码登录','手机一键登录') if (b := find(root,label)) is not None),None)
+        if (login_page(root) and matches(root,'获取验证码')) or any(n.get('type')=='XCUIElementTypeTextField' and n.get('visible')=='true' and n.get('value')=='请输入验证码' for n in root.iter()):
+            if submitted or target not in OPTIONS:
+                raise EnvironmentBlocked('App 要求手机号验证，当前环境账号尚未登录')
+            submitted = True
+            sign_in_test_account(device,root,target)
+        elif entry is not None:
+            device.tap(*center(entry))
+        elif device.platform == 'ios':
+            if ios_button(root,'设置') is not None:
+                return
+            profile = ios_button(root,'我的')
+            if profile is not None:
+                device.tap(*center(profile))
+        elif matches(root,'我的') or matches(root,'首页') or matches(root,'打印记录'):
+            return
+        elif device.platform == 'android' and device.dismiss_intro():
+            continue
+        time.sleep(.7)
+    raise EnvironmentBlocked('冷启动后未能识别登录状态')
+
+
+def leave_settings(device, require_login):
+    saw_signed_in = False
+    for _ in range(6):
+        root = device.source()
+        if matches(root, '有未保存的修改，立即生效？'):
+            apply = control(root, '立即生效')
+            if apply is None:
+                raise EnvironmentBlocked('无法确认环境修改')
+            device.tap(*center(apply))
+            time.sleep(1)
+        elif login_page(root):
+            if not require_login:
+                return
+            raise EnvironmentBlocked('重启后的 App 仍在登录页')
+        elif env_panel(root, device.platform):
+            if device.platform == 'ios':
+                close = ios_button(root,'关闭')
+                if close is None:
+                    raise EnvironmentBlocked('未定位 iOS 环境面板关闭按钮')
+                device.tap(*center(close))
+                time.sleep(.4)
+                continue
+            exit_control = control(root, '退出切换')
+            if exit_control is None:
+                device.back(root)
+            else:
+                device.tap(*center(exit_control))
+        elif matches(root, '清理缓存空间') or matches(root, '打印审核'):
+            if matches(root, '退出登录'):
+                saw_signed_in = True
+            if require_login and not saw_signed_in:
+                width, height = bounds(root)[2:]
+                if device.platform == 'ios':
+                    height = device.viewport_height()
+                if width > 0 and height > 0:
+                    device.scroll(width, height)
+                else:
+                    raise EnvironmentBlocked('无法核对重启后的 App 登录状态')
+            else:
+                device.back(root)
+        elif (device.platform == 'ios' and ios_button(root,'设置') is not None) or (matches(root, '我的设备') and matches(root, '打印记录')) or matches(root, '首页'):
+            if require_login and not saw_signed_in:
+                settings = control(root, '设置')
+                if settings is None:
+                    settings = control(root, '我的')
+                if settings is None:
+                    raise EnvironmentBlocked('已返回 App，尚未确认登录状态')
+                device.tap(*center(settings))
+            else:
+                return
+        elif control(root, '我的') is not None:
+            # The native Home tab can be icon-only. Verify the profile after navigation.
+            device.tap(*center(control(root, '我的')))
+        elif any(matches(root, label) for label in ('手机号登录', '验证码登录', '立即登录')):
+            raise EnvironmentBlocked('App 要求重新登录，请使用该环境的已授权账号登录')
+        time.sleep(.45)
+    raise EnvironmentBlocked('未能核对设置退出和 App 登录状态')
+
+
+# Runner jobs execute sequentially on this process. Drop the prior proof before
+# starting so a failed or interrupted check cannot validate the next case.
+_verified_scopes = {}
+
+
+def verify_in_scope(device, job, progress):
+    target = job['runtime_environment']
+    key = (device.platform, job['device_id'], job['target_package'])
+    prior = _verified_scopes.pop(key, None)
+    scope = job.get('runtime_environment_scope')
+    scoped = isinstance(scope, str) and re.fullmatch(r'[a-f0-9]{64}', scope)
+    if (scoped and prior and prior[:2] == (scope, target) and not job.get('release_install')
+            and time.monotonic() - prior[3] < 30 * 60):
+        progress('沿用同一构建首次环境回执 '+prior[2]+'，目标'+LABEL[target]+'，直接执行业务用例')
+        _verified_scopes[key] = (*prior[:3], time.monotonic())
+        return
+    device = preflight_device(device, progress, EnvironmentBlocked, bounds)
+    verify(device, target, progress)
+    if scoped:
+        _verified_scopes[key] = (scope, target, job['job_id'], time.monotonic())
+
+
+def _current_target(panel, platform, target, mode, controls):
+    if mode != target:
+        return False
+    if platform == 'ios':
+        return all((controls[k].get('value') == '1') == (k == target) for k in IOS_SETTINGS)
+    api = ('qa-print' if target == 'qa' else 'print') + '.wisebeginner3d.com'
+    web = {'production':'mobile3dh5','qa':'qa-threejsview','h5_pre':'pre-threejsview'}[target] + '.wisebeginner3d.com'
+    hosts = environment_hosts(panel)
+    api_hosts = {'qa-print.wisebeginner3d.com', 'print.wisebeginner3d.com'}
+    h5_hosts = {n+'.wisebeginner3d.com' for n in ('mobile3dh5','pre-threejsview','qa-threejsview')}
+    return hosts & api_hosts == {api} and hosts & h5_hosts == {web}
+
+
+def verify(device,target,progress, *, already_verified=False):
     if target not in OPTIONS:
         raise ValueError('无效的应用环境')
     device.launch()
-    before,controls=read_environment(open_panel(device),device.platform)
-    progress('环境预检：当前'+LABEL[before]+'，目标'+LABEL[target])
-    if before == target and target != 'h5_pre':
+    try:
+        panel = open_panel(device)
+    except IOSNavigationUnavailable:
+        progress('首次环境预检未找到 iOS 原生入口，关闭并重新启动 App 后复查')
+        device.restart()
+        panel = open_panel(device)
+    before, controls = read_environment(panel, device.platform)
+    progress('环境预检：当前'+LABEL.get(before, '接口和网页分别配置')+'，目标'+LABEL[target])
+    if already_verified and _current_target(panel, device.platform, target, before, controls):
+        leave_settings(device, require_login=True)
+        progress('本次实时配置与同组回执一致，已返回业务页面，跳过环境冷启动')
         progress('已核验当前环境为'+LABEL[target])
         return
-
-    original_qa = None
     if device.platform == 'ios':
-        original_qa = controls['qa'].get('value')
-        desired = {'h5_pre': target == 'h5_pre'}
-        if target != 'h5_pre':
-            desired['qa'] = target == 'qa'
+        desired = {'qa': target == 'qa', 'h5_pre': target == 'h5_pre'}
         for key, enabled in desired.items():
             if (controls[key].get('value') == '1') != enabled:
-                device.tap(*center(controls[key]))
+                device.click_element(controls[key])
                 time.sleep(.4)
                 _, controls = read_environment(open_panel(device), 'ios')
                 if (controls[key].get('value') == '1') != enabled:
                     raise EnvironmentBlocked('无法确认环境开关已切换')
+    elif before != target and 'api' in controls:
+        for key, (prefix, label) in zip(('api', 'web'), SPLIT_TARGETS[target]):
+            host, buttons = split_android_sections(open_panel(device))[key]
+            if host != prefix+'.wisebeginner3d.com':
+                device.tap(*center(buttons[label]))
+                time.sleep(.4)
+        panel = open_panel(device)
+        after, controls = read_environment(panel, 'android')
+        if not _current_target(panel, 'android', target, after, controls):
+            raise EnvironmentBlocked('保存前接口和网页地址未同时匹配目标')
     elif before != target:
         device.tap(*center(controls[target]))
         time.sleep(.4)
 
+    if device.platform == 'android' and before != target:
+        expected_api = ('qa-print' if target == 'qa' else 'print') + '.wisebeginner3d.com'
+        if expected_api not in environment_hosts(open_panel(device)):
+            raise EnvironmentBlocked('保存前未能核实所选接口')
+    leave_settings(device, require_login=False)
+    progress('已退出环境设置，返回 App 业务页面')
     device.restart()
+    progress('已确认原 App 进程退出，已重新启动')
     time.sleep(.8)
-    after, controls = read_environment(open_panel(device), device.platform)
-    if after != target:
-        raise EnvironmentBlocked('应用重启后环境与选择不一致')
-    if target == 'h5_pre' and original_qa is not None and controls['qa'].get('value') != original_qa:
-        raise EnvironmentBlocked('重启后 H5 已切换，但 App 测试开关发生变化')
+    confirm_signed_in_after_restart(device, target)
+    expected_api = ('qa-print' if target == 'qa' else 'print') + '.wisebeginner3d.com'
+    web = {'production':'mobile3dh5','qa':'qa-threejsview','h5_pre':'pre-threejsview'}[target] + '.wisebeginner3d.com'
+    for attempt in range(6):
+        panel = open_panel(device)
+        after, controls = read_environment(panel, device.platform)
+        if _current_target(panel, device.platform, target, after, controls):
+            break
+        if attempt == 5:
+            message = ('重启后 App 测试开关或 H5 预发开关与目标不符' if device.platform == 'ios'
+                       else '重启后正式接口或测试接口与所选网页地址不符')
+            raise EnvironmentBlocked(message)
+        progress('冷启动后环境尚未生效，继续回读')
+        time.sleep(2)
+    if device.platform == 'android':
+        progress('冷启动回读：App 接口 '+expected_api+'，H5 网页 '+web)
+    leave_settings(device, require_login=True)
+    progress('已在重启后的 App 核对登录状态并返回业务页面')
     progress('切换后已关闭并重启 App，回读环境为'+LABEL[after])

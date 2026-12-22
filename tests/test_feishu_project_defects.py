@@ -376,3 +376,102 @@ def test_http_error_preserves_only_feishu_business_code(monkeypatch, status, cod
     monkeypatch.setattr(tickets.project.http.client, 'HTTPSConnection', lambda *a, **kw: Connection())
     with pytest.raises(error, match='^' + detail + '$'):
         tickets.project._post('/open_api/project/work_item/create', {})
+
+
+@pytest.fixture
+def reviewed(flow, monkeypatch):
+    from pathlib import Path
+    from task_server.services import ui_batch_report_service
+    batch, attempt, calls = flow
+    config = Path(tickets.os.environ[tickets._CONFIG])
+    document = json.loads(config.read_text())
+    target = document['apps']['app']
+    target.update(rules=[], requirement_link_field='story', project_slug='qa',
+                  developer_assignment={'requirement_type': 'story', 'developer_field': 'developer', 'assignee_field': 'assignee'})
+    config.write_text(json.dumps(document))
+    build = dict(environment='qa', build_id='om_test', package='app', version_code='522', version_name='2.0.6')
+    batch['selection'] = {'expected_build': build}
+    batch['idempotency_key'] = 'requirement-test'
+    batch['snapshots'] = [{'snapshot_id': 'snapshot', 'case_id': 'order', 'case_revision': REV,
+                           'source_yaml': 'tasks: [{flow: [{aiAssert: 金额应为10元}]}]'}]
+    from task_server.services.ui_attempt_progress import stable_step_ids
+    step, = stable_step_ids('order', REV, batch['snapshots'][0]['source_yaml'])[0]
+    attempt['steps'] = [{'step_id': step, 'status': 'failed'}]
+    attempt['result'].update(business_executed=True)
+    report_revision = '9' * 64
+    report = {'status': 'ready', 'report_revision': report_revision,
+              'snapshot': {'attempts': [attempt], 'artifacts': [{'attempt_id': attempt['attempt_id'], 'kind': 'png'}]}}
+    monkeypatch.setattr(tickets, 'requirement_for_batch', lambda b: dict(source='feishu-project:qa', requirement_id='71', revision='v2'))
+    monkeypatch.setattr(ui_batch_report_service, 'get_ui_batch_report', lambda *args: report)
+    monkeypatch.setattr(tickets, '_assigned_developer', lambda *args: {'field_key': 'assignee', 'field_value': 'developer1'})
+    monkeypatch.setenv('TASK_PUBLIC_BASE_URL', 'https://qa.example.com')
+    review = dict(attempt_id=attempt['attempt_id'], report_revision=report_revision, actual='订单页显示合计 0 元', confirmed=True)
+    return batch, attempt, report, review, calls
+
+
+def test_reviewed_assertion_files_to_project_with_no_preconfigured_rule(reviewed):
+    batch, attempt, _, body, calls = reviewed
+    first = tickets.confirm_report_defect(ACTOR, BATCH, body)
+    second = tickets.confirm_report_defect(ACTOR, BATCH, {**body, 'actual': '重复点击'})
+    assert first['issue_id'] == second['issue_id'] == 871
+    assert first['issue_url'] == 'https://project.feishu.cn/qa/issue/detail/871'
+    create, = [p for path, p in calls if path.endswith('/work_item/create')]
+    fields = {f['field_key']: f['field_value'] for f in create['field_value_pairs']}
+    assert fields['story'] == 71 and fields['assignee'] == 'developer1'
+    content = fields['field_evidence']
+    assert '订单页显示合计 0 元' in content and '金额应为10元' in content
+    assert 'SECRET-never-exported' not in content
+    assert 'report_revision=' in content
+    assert tickets.batch_review(batch)['attempts'][0]['issue_id'] == 871
+    assert tickets.reviewed_step('qa','issue',871,'71','android',('order', REV)) == attempt['steps'][0]['step_id']
+
+
+@pytest.mark.parametrize('change, code', [
+    ('stale', 'defect_report_changed'), ('environment', 'defect_evidence_required'),
+    ('step', 'defect_evidence_required'), ('attachment', 'defect_evidence_required'),
+    ('not_confirmed', 'defect_confirmation_required'),
+])
+def test_report_confirmation_stops_without_verifiable_product_evidence(reviewed, change, code):
+    _, attempt, report, body, calls = reviewed
+    if change == 'stale':
+        body['report_revision'] = '8' * 64
+    if change == 'environment':
+        attempt['result']['stdout'] = 'device offline'
+    if change == 'step':
+        attempt['steps'][0]['step_id'] = STEP
+    if change == 'attachment':
+        report['snapshot']['artifacts'] = []
+    if change == 'not_confirmed':
+        body['confirmed'] = False
+    with pytest.raises(ValueError, match=code):
+        tickets.confirm_report_defect(ACTOR, BATCH, body)
+    assert not calls
+
+
+def test_reviewed_receipt_loss_recovers_without_second_create(reviewed, monkeypatch):
+    batch, attempt, _, body, calls = reviewed
+    titles = []
+
+    def upstream(path, payload, headers=None):
+        if path.endswith('/plugin_token'):
+            return {'error': {'code': 0}, 'data': {'token': 'fixture-token'}}
+        if path.endswith('/create'):
+            titles.append(payload['name'])
+            raise tickets.project.ProjectUnavailable('feishu_response_unavailable')
+        assert path.endswith('/filter') and payload['work_item_name'] == titles[0]
+        return {'err_code': 0, 'data': [{'name': titles[0], 'work_item_type_key': 'issue', 'id': 889}]}
+
+    monkeypatch.setattr(tickets.project, '_post', upstream)
+    assert tickets.confirm_report_defect(ACTOR, BATCH, body)['status'] == 'receipt_unknown'
+    assert tickets.process_ui_batch(ACTOR, BATCH)['attempts'][0]['issue_id'] == 889
+    assert tickets.report_defects(ACTOR, BATCH)['attempts'][0]['issue_id'] == 889
+    assert len(titles) == 1
+
+
+def test_reviewed_binding_prefers_the_actual_assertion_over_an_unrelated_auto_rule(reviewed):
+    from task_server.services import requirement_defect_retest as retest
+
+    _, attempt, _, body, _ = reviewed
+    issue = tickets.confirm_report_defect(ACTOR, BATCH, body)['issue_id']
+    target = {'work_item_type_key': 'issue', 'rules': [dict(case_id='order', case_revision=REV, step_id=STEP)]}
+    assert retest.original_assertion({'project_key': 'qa'}, target, 71, 'android', issue, ('order', REV)) == attempt['steps'][0]['step_id']

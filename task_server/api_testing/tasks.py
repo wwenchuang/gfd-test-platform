@@ -204,6 +204,9 @@ def _should_send_execution_notification(execution):
         or source == "scheduled_job"
         or execution_type == "scheduled"
     )
+    # The workbench owns the combined report. Never send a second, unrequested group update.
+    if task_type == "requirement_joint":
+        return False
     if is_scheduled:
         return task.get("notify_feishu") is True
     return execution_type == "baseline_regression"

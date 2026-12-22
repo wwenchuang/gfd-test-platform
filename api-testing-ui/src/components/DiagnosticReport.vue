@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { exactCase } from '../utils/executionCaseSelection'
 import { computed, ref, watch } from 'vue'
 import { ArrowLeft, Pencil, RotateCw } from 'lucide-vue-next'
 
@@ -10,9 +11,9 @@ import PatrolReportSummary from './PatrolReportSummary.vue'
 import ExecutionOverview from './ExecutionOverview.vue'
 import FailureAnalysisPanel from './FailureAnalysisPanel.vue'
 
-const props = defineProps<{ execution: ExecutionView; loadingCaseKeys?: string[]; caseEvidenceErrors?: Record<string, string> }>()
+const props = defineProps<{ execution: ExecutionView; initialCaseId?: string; loadingCaseKeys?: string[]; caseEvidenceErrors?: Record<string, string> }>()
 const emit = defineEmits<{ back: []; edit: [result: ExecutionCaseResult, execution: ExecutionView]; rerunFailed: [execution: ExecutionView]; rerunCase: [result: ExecutionCaseResult, execution: ExecutionView]; loadEvidence: [result: ExecutionCaseResult] }>()
-const selected = ref<ExecutionCaseResult | null>(props.execution.case_results[0] || null)
+const selected = ref<ExecutionCaseResult | null>(exactCase(props.execution.case_results, props.initialCaseId))
 const filter = ref<'all' | 'failed' | 'broken' | 'skipped'>('all')
 const buckets = computed(() => executionFailureBuckets(props.execution))
 const filteredResults = computed(() => filter.value === 'all'
@@ -29,12 +30,13 @@ const technicalLog = computed(() => redactSensitiveEvidence(props.execution.case
   trace: result.sanitized_result.trace || result.sanitized_result.logs || [],
 }))))
 
-watch(() => props.execution, execution => {
-  const selectedId = selected.value?.execution_case_id
-  selected.value = execution.case_results.find(item => item.execution_case_id === selectedId) || execution.case_results[0] || null
+watch([() => props.execution.id, () => props.initialCaseId], () => {
+  filter.value = 'all'
+  selected.value = exactCase(props.execution.case_results, props.initialCaseId)
 })
 watch(filteredResults, results => {
-  if (!results.some(result => result.execution_case_id === selected.value?.execution_case_id)) selected.value = results[0] || null
+  const id = selected.value?.execution_case_id ?? props.initialCaseId
+  selected.value = exactCase(results, id) || (filter.value !== 'all' || props.initialCaseId === undefined ? results[0] || null : null)
 })
 watch(() => {
   const result = selected.value
@@ -65,7 +67,7 @@ function evidenceKey(result: ExecutionCaseResult): string {
     <PatrolReportSummary :execution="execution" />
     <FailureAnalysisPanel :run-id="execution.id" />
     <section class="report-section"><div class="section-title"><span>03</span><div><h2>AI 诊断摘要</h2><p>仅展示已有分析，缺失时保留平台确定性分类。</p></div></div><div v-if="diagnoses.length" class="diagnosis-list"><div v-for="result in diagnoses" :key="result.execution_case_id"><strong>{{ result.case_name }}</strong><span>{{ result.failure_analysis?.model }}</span><p>{{ result.failure_analysis?.analysis.summary }}</p><small>{{ result.failure_analysis?.analysis.root_cause }}</small></div></div><p v-else class="state-message">本次没有单独保存的用例分析。</p></section>
-    <section class="report-section report-case-section"><div class="section-title"><span>04</span><div><h2>用例明细</h2><p>选择用例后按需读取请求、响应、断言与执行轨迹。</p></div></div><div class="report-case-filters" aria-label="用例状态筛选"><button type="button" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button><button type="button" :class="{ active: filter === 'failed' }" @click="filter = 'failed'">失败</button><button data-testid="report-filter-broken" type="button" :class="{ active: filter === 'broken' }" @click="filter = 'broken'">异常</button><button type="button" :class="{ active: filter === 'skipped' }" @click="filter = 'skipped'">跳过</button></div><div class="diagnostic-case-grid"><CaseResultList :results="filteredResults" :active-id="selected?.execution_case_id" row-test-id="report-case-row" @select="selectEvidence" /><div><p v-if="selected" class="case-conclusion">{{ caseResultSummary(selected) }}</p><CaseEvidence v-if="selected" :result="selected" :loading="loadingCaseKeys?.includes(evidenceKey(selected))" :error="caseEvidenceErrors?.[evidenceKey(selected)]" @retry="emit('loadEvidence', $event)" @edit="emit('edit', $event, execution)" @rerun="emit('rerunCase', $event, execution)" /><p v-else class="state-message">当前筛选没有用例</p></div></div></section>
+    <section class="report-section report-case-section"><div class="section-title"><span>04</span><div><h2>用例明细</h2><p>选择用例后按需读取请求、响应、断言与执行轨迹。</p></div></div><div class="report-case-filters" aria-label="用例状态筛选"><button type="button" :class="{ active: filter === 'all' }" @click="filter = 'all'">全部</button><button type="button" :class="{ active: filter === 'failed' }" @click="filter = 'failed'">失败</button><button data-testid="report-filter-broken" type="button" :class="{ active: filter === 'broken' }" @click="filter = 'broken'">异常</button><button type="button" :class="{ active: filter === 'skipped' }" @click="filter = 'skipped'">跳过</button></div><div class="diagnostic-case-grid"><CaseResultList :results="filteredResults" :active-id="selected?.execution_case_id" row-test-id="report-case-row" @select="selectEvidence" /><div><p v-if="selected" class="case-conclusion">{{ caseResultSummary(selected) }}</p><CaseEvidence v-if="selected" :result="selected" :loading="loadingCaseKeys?.includes(evidenceKey(selected))" :error="caseEvidenceErrors?.[evidenceKey(selected)]" @retry="emit('loadEvidence', $event)" @edit="emit('edit', $event, execution)" @rerun="emit('rerunCase', $event, execution)" /><p v-else class="state-message">{{ initialCaseId !== undefined && filter === 'all' ? '当前报告中未找到指定用例' : '当前筛选没有用例' }}</p></div></div></section>
     <details class="technical-log"><summary>技术日志</summary><pre>{{ JSON.stringify(technicalLog, null, 2) }}</pre></details>
   </article>
 </template>

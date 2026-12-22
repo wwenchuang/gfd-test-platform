@@ -57,7 +57,7 @@ test('workbench retries the original request after reload, reads a run and its p
     assert.equal(call.name,'get_run');assert.equal(call.arguments.run_id,runId);
     return route.fulfill({json:{ok:true,result:history[0]}});
   });
-  await page.goto('http://127.0.0.1/');
+  await page.goto('http://127.0.0.1/?workbench_view=tools');
   const panel=page.locator('details').filter({has:page.locator('summary').getByText('工具执行',{exact:true})}).first();
   const open=()=>page.getByText('工具执行',{exact:true}).click();
   await open();
@@ -139,7 +139,7 @@ test('Python suite retries after reload, cancels the selected run, polls the ter
     return route.fulfill({json:{ok:true,result:run}});
   });
   const open=()=>page.getByText('工具执行',{exact:true}).click();
-  await page.goto('http://127.0.0.1/');await open();
+  await page.goto('http://127.0.0.1/?workbench_view=tools');await open();
   const select=page.getByRole('combobox',{name:'执行套件'});
   await select.selectOption('feedback-categories');
   await page.getByRole('button',{name:'开始检查'}).click();
@@ -199,7 +199,7 @@ test('history presents feedback assertions, drill differences and observed worke
     const result=name==='list_suites'?{suites:[feedback,drill]}:records.find(row=>row.run_id===args.run_id);
     return route.fulfill({json:{ok:true,result}});
   });
-  await page.goto('http://127.0.0.1/');await page.getByText('工具执行',{exact:true}).click();
+  await page.goto('http://127.0.0.1/?workbench_view=tools');await page.getByText('工具执行',{exact:true}).click();
   await page.getByText('业务码 0 · 预期 0',{exact:true}).waitFor();
   await page.getByText('断言 3 / 3 通过',{exact:true}).waitFor();
   await page.getByText('我的运行记录',{exact:true}).click();
@@ -238,7 +238,7 @@ test('an old catalog request remains retryable while an unavailable pending suit
     if(name==='run_suite'){calls.push(args);return route.abort('failed');}
     return route.fulfill({json:{ok:true,result:{suites:[suite]}}});
   });
-  await page.goto('http://127.0.0.1/');
+  await page.goto('http://127.0.0.1/?workbench_view=tools');
   const key='practice-mcp-request:colleague';
   const set=async value=>{await page.evaluate(([k,v])=>sessionStorage.setItem(k,v),[key,value]);await page.reload();
     await page.getByText('工具执行',{exact:true}).click();};

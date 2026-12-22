@@ -25,11 +25,27 @@ manual 只用于真实人工前置、无法通过界面取得的证据或有副�
 {"label":"单个控件的原文","visible":"点击后可见的具体业务状态"}。
 只查看已存在的页面或数据，最后将核对用例 expected。需要输入、提交、外跳、改数据、
 真实打印或人工准备而无法由当前步骤证明的场景，省略对应端并写明依赖。
-以 PRD 和提供的设计图片为依据。参考脚本仅用于了解写法，不得照搬无关入口。
+以 PRD 和提供的设计图片为依据。同应用同功能的成功脚本可证明入口。时间阈值、瞬态出现或全程未闪烁要用同步逐帧或事件时间戳证据；当前普通截图执行器不能判定这些项。稳定的最终状态另列可运行的冒烟。
 """
 # A tap target must be one visible label, never a model-supplied action or compound instruction.
 LABEL = re.compile(r'[\w\u4e00-\u9fff ·（）()《》-]{1,48}')
 MUTATION = re.compile(r'删除|清空|支付|购买|下单|提交|发送|确认|确定|取消|开印|开始打印|立即打印|去打印|重打|恢复出厂|解绑|退出登录|保存|授权|安装|升级|充值|同意|分享至|delete|submit|confirm|purchase|send|print now',re.I)
+
+
+TRANSIENT = re.compile(
+        r'\d+(?:\.\d+)?\s*(?:毫秒|ms(?![a-z]))|(?:全程|从未|未出现|不出现|无).{0,12}(?:闪烁|白屏|加载动画)'
+        r'|(?:加载中|加载时|慢加载|加载期间|加载过程|渲染完成前|数据返回前).{0,32}(?:动画|烧瓶|加载提示)'
+        r'|(?:显示|出现|可见|展示|播放|呈现).{0,20}(?:加载动画|烧瓶图标|正在加载)'
+        r'|(?:加载动画|烧瓶).{0,18}(?:出现|消失|展示|持续|可见|显示)'
+    , re.I)
+
+
+def _needs_timing_evidence(case, visible=()):
+    plan = case.get('plan', {})
+    observations = [case.get('title',''), case.get('precondition',''), case.get('expected',''),
+                    *case.get('steps', []), *plan.get('prerequisites', []), *visible]
+    return any(TRANSIENT.search(text) or re.search(r'网络限速|控制响应耗时|设置弱网|模拟慢网|同步逐帧|毫秒级计时', text)
+               for text in observations if isinstance(text,str))
 
 
 def prepare(case, app_id, platform):
@@ -39,6 +55,8 @@ def prepare(case, app_id, platform):
     if plan.get('kind') != 'ui' or platform not in plan.get('platforms',[]) or not isinstance(path,list) or not 1 <= len(path) <= 12:
         return {'ready':False,'reason':'缺少该端可执行的导航路径'}
     expected = case['expected']
+    if _needs_timing_evidence(case, [item.get('visible', '') for item in path if isinstance(item, dict)]):
+        return {'ready':False,'reason':'该断言需要同步的逐帧画面或时间戳；普通截图无法证明持续时间及瞬态'}
     if re.search(r'初始(?:时|状态|情况下).*?(?:点击|选择|切换).*?后',expected):
         return {'ready':False,'reason':'需要把操作前后的状态分别断言'}
     flow = [{'launch':app_id}]
@@ -61,6 +79,9 @@ def prepare(case, app_id, platform):
             label = match.group(1)
             if not any(label in target for target in labels):
                 return {'ready':False,'reason':'脚本遗漏业务操作：'+label}
+    if flow[-1].get('aiWaitFor') != expected:
+        flow.append({'aiWaitFor':expected, 'timeout':SHORT_TIMEOUT_MS})
+        roles.append('guard')
     flow.append({'aiAssert':case['expected']})
     roles.append('business')
     source = yaml.safe_dump({'android':{},'tasks':[{'name':case['title'],'flow':flow}]},
@@ -83,6 +104,8 @@ def build_plan(cfg, design, sid, platform, revision):
     deferred = []
     for case in design['cases']:
         script = case.get('scripts',{}).get(platform,{})
+        if script.get('ready') and _needs_timing_evidence(case):
+            script = {'ready':False,'reason':'该历史脚本缺少时序取证能力'}
         if not script.get('ready'):
             deferred.append({'title':case.get('title',case['id']),
                              'reason':script.get('reason') or '本端没有可执行 UI 步骤'})
@@ -114,7 +137,13 @@ def validate_snapshot(batch, attempt, snapshot):
     plan = json.loads(row['plan'])
     asset = plan.get('assets',{}).get(attempt['case_id'])
     build = batch['selection'].get('expected_build')
-    if not asset or not build or plan.get('build') != build or plan['smoke']['targets'] != batch['selection']['targets']:
+    if not asset or plan['smoke']['targets'] != batch['selection']['targets']:
+        return False
+    h5 = meta.get('h5_retest')
+    if h5:
+        if batch['app_id'] != 'com.kfb.model.hd' or build or h5 != plan.get('h5_retest') or h5 != asset.get('h5_retest'):
+            return False
+    elif not build or plan.get('build') != build or meta.get('release_scope') != asset.get('release_scope'):
         return False
     source = asset['yaml_content']
     revision = hashlib.sha256(source.encode()).hexdigest()
@@ -157,3 +186,83 @@ def installed_qa(owner, username, sid, design_id, platform, expected_version):
     cfg = dict(user_id=owner,username=username,app_id=app,generated_targets={platform:target})
     identity = dict(build,source_id=sid,design_id=design_id,target=selection)
     return feishu_build_plan.submit_design(cfg,event,sid,platform,identity,report['result'],origin='workbench')
+
+
+def recover_passed_smoke(owner, source, result):
+    """Reuse a tested navigation only for its original owner, immutable material and verified platform."""
+    from . import requirement_design, requirement_coverage, ui_execution_store
+    from contextlib import closing
+    import sqlite3
+    if source.get('design_target') == 'desktop_client' or not result.get('coverage') or not source.get('requirement_ref'):
+        return
+    cases = result['cases']
+    if any('冒烟' in c['title'] and any(s.get('ready') for s in c.get('scripts', {}).values()) for c in cases):
+        return
+    slot = next((i for i,c in enumerate(cases) if '冒烟' in c['title'] and not c.get('rule_instance')), None)
+    if slot is None:
+        return
+    history = ui_execution_store.default_db_path()
+    if not history.is_file():
+        return
+    sid = source['id']
+    with closing(sqlite3.connect(history.as_uri() + '?mode=ro', uri=True)) as db, requirement_design._db() as designs:
+        observed = db.execute("""SELECT a.case_id,a.platform,a.case_revision,b.ui_batch_id
+            FROM case_attempts a JOIN batches b ON b.ui_batch_id=a.ui_batch_id
+            WHERE b.owner_user_id=? AND b.app_id=? AND a.status='passed' AND a.attempt_no=1
+            AND b.status='passed' AND a.case_id LIKE ? ORDER BY b.created_ns DESC LIMIT 32""",
+            (owner, source['app'], 'req-'+sid[:24]+'-%')).fetchall()
+        if not observed:
+            return
+        for row in designs.execute("""SELECT result FROM designs WHERE owner=? AND source=? AND status='completed'
+                ORDER BY finished DESC LIMIT 12""", (owner, sid)):
+            design = json.loads(row['result'])
+            for case in design.get('cases', []):
+                if '冒烟' not in case['title'] or _needs_timing_evidence(case):
+                    continue
+                verified = {}
+                receipts = {}
+                for case_id, platform, revision, batch in observed:
+                    script = case.get('scripts',{}).get(platform,{})
+                    if (case_id != 'req-'+sid[:24]+'-'+case['id']+'-'+platform or not script.get('ready')
+                            or hashlib.sha256(script['yaml_content'].encode()).hexdigest()!=revision
+                            or script.get('revision')!=revision or TRANSIENT.search(script['yaml_content'])):
+                        continue
+                    verified[platform] = script
+                    receipts.setdefault(platform, batch)
+                if not verified:
+                    continue
+                current = cases[slot]
+                audited = bool({'embedded_prd_audit', 'audit_sha256'}.intersection(result.get('evidence', {})))
+                if audited or any(item.get('api_scenarios') or item.get('api_outcome_gaps')
+                                  for item in [case, *cases]):
+                    # Never replace the audited case, its point or its rule matrix.
+                    # Only borrow scripts whose business inputs still match exactly.
+                    keys = ('title', 'precondition', 'steps', 'expected', 'source_refs', 'plan', 'api_scenarios', 'api_outcome_gaps')
+                    plan = current.get('plan') or {}
+                    if (plan.get('kind') != 'ui' or (audited and not requirement_coverage.audit_complete(result))
+                            or any(current.get(k) != case.get(k) for k in keys)):
+                        continue
+                    platforms = [p for p in ('android', 'ios') if p in verified and p in plan.get('platforms', ())]
+                    if not platforms:
+                        continue
+                    current.setdefault('scripts', {}).update({p: verified[p] for p in platforms})
+                    current['prior_navigation_batches'] = {p: receipts[p] for p in platforms}
+                    return
+                point_id = 'VerifiedEntry'
+                used = {p['id'] for p in result['points']}
+                while point_id in used:
+                    point_id += '_'
+                refs = case.get('source_refs',[])
+                if not refs:
+                    continue
+                result['points'].append(dict(id=point_id,title=case['title'],expected=case['expected'],refs=refs))
+                cases[slot] = dict(case,id=current['id'],point_ids=[point_id],scripts=verified,
+                                   prior_navigation_batches=receipts)
+                covered = {p for c in cases for p in c['point_ids']}
+                result['checks']['uncovered_point_ids'] = [p['id'] for p in result['points'] if p['id'] not in covered]
+                previous = result['coverage']
+                requirement_coverage.attach(result,source,requirement_coverage.inventory(source))
+                for key in ('page_case_ids','page_batches'):
+                    if key in previous:
+                        result['coverage'][key] = previous[key]
+                return

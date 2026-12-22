@@ -50,6 +50,7 @@ test('workbench searches with the current app, shows citations, abstains and cle
     return reply();
   });
   await page.goto('http://127.0.0.1/');
+  await page.getByRole('navigation',{name:'工作台栏目'}).getByRole('button',{name:'更多工具',exact:true}).click();
   assert.equal(calls.length, 0);
   await page.getByText('测试知识检索',{exact:true}).click();
   const question = page.getByRole('textbox',{name:'测试问题'});

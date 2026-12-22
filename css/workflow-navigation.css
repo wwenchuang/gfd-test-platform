@@ -1,0 +1,527 @@
+/* A shared rail for the workbench, test runners, reports and administration. */
+#app[data-desk-workflow] .sidebar {background:#14233d;border-color:#223655}
+#app[data-desk-workflow] .sidebar-resizer {background:#253854}
+#app[data-desk-workflow] #workflow-nav.desk-nav {
+  display:flex;flex-flow:column nowrap;gap:3px;padding:12px 10px;min-width:0;box-sizing:border-box;
+  overflow-y:auto;scrollbar-width:thin;scrollbar-color:#435775 transparent;background:#14233d
+}
+#app[data-desk-workflow] #workflow-nav [hidden],#app .desk-shade,#app .desk-toggle {display:none!important}
+#app[data-desk-workflow] #workflow-nav.desk-nav :is(.workflow-step,.desk-item) {
+  display:flex;align-items:center;flex:0 0 auto;width:100%;min-height:42px;gap:12px;
+  border:0;margin:0;padding:9px 13px;border-radius:8px;line-height:1.45;
+  font:500 14px/1.45 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif;
+  text-align:left;cursor:pointer;text-decoration:none;box-shadow:none;letter-spacing:0;background:transparent;color:#e2ebfa
+}
+#app[data-desk-workflow] #workflow-nav .desk-item svg {
+  height:19px;width:19px;flex-shrink:0;stroke:#bfd1ee;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round
+}
+#app[data-desk-workflow] #workflow-nav.desk-nav .workflow-name {color:inherit;font-size:14px;font-weight:500}
+#app[data-desk-workflow] #workflow-nav.desk-nav .workflow-index {display:flex;align-items:center;justify-content:center;min-width:19px;width:19px;color:#bfd1ee}
+#app[data-desk-workflow] #workflow-nav.desk-nav :is(.workflow-step,.desk-item):hover {background:#233b60}
+#app[data-desk-workflow] #workflow-nav.desk-nav [aria-current=page]:is(.workflow-step,.desk-item) {
+  box-shadow:inset 3px 0 #74dece;background:#294b81;color:white
+}
+#app[data-desk-workflow] #workflow-nav .desk-caption,#app[data-desk-workflow] #workflow-nav [data-nav-group=settings] summary {
+  flex:none;font-size:12px;line-height:18px;letter-spacing:.06em;font-weight:600;color:#9fb3d2;
+  margin:10px 0 2px;padding:4px 13px;cursor:default
+}
+#app[data-desk-workflow] #workflow-nav [data-nav-group=settings] {
+  margin: auto 0 0;border-top:1px solid #304461;padding:5px 0 0;flex:none;width:100%;background:transparent
+}
+#app[data-desk-workflow] #workflow-nav [data-nav-group=settings] summary {
+  font-size:14px;color:#dce8f9;padding:10px 12px;margin:0;cursor:pointer
+}
+#app[data-desk-workflow] #workflow-nav .desk-count {
+  margin-left:auto;min-width:22px;padding:1px 5px;border-radius:6px;color:white;
+  background:#ffffff26;font-size:12px;text-align:center;font-variant-numeric:tabular-nums
+}
+#workflow-nav.desk-nav :focus-visible {outline:2px solid #90e9da;outline-offset:-2px}
+#app[data-desk-workflow] .desk-toggle {color:inherit;background:transparent;min-height:38px;min-width:38px;font-size:19px;border:0;cursor:pointer}
+#app[data-desk-workflow] .desk-toggle:focus-visible {outline:2px solid #5288f0}
+@media (min-width:901px) and (max-height:790px) {
+  #app[data-desk-workflow] #workflow-nav.desk-nav :is(.workflow-step,.desk-item) {min-height:37px;padding-block:7px}
+}
+@media (max-width:900px) {
+  #app[data-desk-workflow] .header {min-height:54px;position:relative;z-index:4}
+  #app[data-desk-workflow] .header-left {gap:6px;min-width:0}
+  #app[data-desk-workflow] .header-subtitle,#app[data-desk-workflow] #server-badge,
+  #app[data-desk-workflow] .sidebar-resizer,#app[data-desk-workflow] [data-open-workbench-navigation],
+  #app[data-desk-workflow] [data-schedule-nav] {display:none!important}
+  #app[data-desk-workflow] .layout {display:flex;flex-direction:column;min-width:0}
+  #app[data-desk-workflow] .layout>.main {min-width:0;min-height:0;flex:1;width:100%}
+  #app[data-desk-workflow] .layout>.sidebar {display:none!important}
+  #app[data-desk-workflow] .desk-toggle {display:inline-flex!important;align-items:center;justify-content:center}
+  #app[data-desk-workflow].desk-open .layout>.sidebar {
+    position:fixed;inset:0 auto 0 0;z-index:1202;width:min(82vw,290px);min-width:0;
+    height:100dvh;max-height:none;display:flex!important;box-shadow:8px 0 24px #08163336
+  }
+  #app[data-desk-workflow].desk-open .desk-shade {
+    display:block!important;position:fixed;inset:0;z-index:1201;width:100%;height:100%;background:#101a3180;border:0
+  }
+  #app[data-desk-workflow] #workflow-nav.desk-nav :is(.workflow-step,.desk-item) {order:0;justify-content:flex-start;min-height:44px}
+}
+#editor-area .ui-practice-page .desk-panel,
+#editor-area .ui-practice-page .desk-issues,
+#editor-area .ui-practice-page .desk-daily>[data-entry],
+#editor-area .ui-practice-page>.wb-queue {
+  background:white;border:1px solid var(--desk-line);border-radius:12px;box-shadow:none;
+  min-width:0;padding:18px;box-sizing:border-box;color:var(--desk-ink)
+}
+#editor-area .ui-practice-page>.wb-queue>h2 {margin:0 0 12px;font-size:17px;color:var(--desk-ink)}
+#editor-area .ui-practice-page .ui-practice-tasks {grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}
+#editor-area .ui-practice-page .wb-side {display:contents}
+#editor-area .ui-practice-page .ui-practice-tasks [data-entry="regression"] {grid-area:1/2}
+#editor-area .ui-practice-page .ui-practice-tasks:not(:has([data-entry=release])) [data-entry="regression"] {grid-column:1/-1}
+#editor-area .ui-practice-page .ui-practice-tasks [aria-label="最近真机测试结果"] {grid-column:1/-1;margin:0}
+#editor-area .ui-practice-page .desk-summary {display:grid;gap:8px;margin-top:14px}
+#editor-area .ui-practice-page .desk-summary button {
+  width:100%;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 14px;min-height:44px;
+  border-radius:8px;background:#f6f8fc;border:1px solid transparent;color:#32445e;font-weight:500;font-size:14px
+}
+#editor-area .ui-practice-page .desk-summary button:hover:not(:disabled) {background:#eef4ff;border-color:#c5d7ff}
+#editor-area .ui-practice-page .desk-summary button strong {font-size:18px;color:#2659bd;font-variant-numeric:tabular-nums}
+#editor-area .ui-practice-page .desk-summary button:nth-child(3) strong {color:#a35910}
+#editor-area .ui-practice-page .desk-runs {font-size:13px;line-height:1.5;padding:4px 0 10px;border-bottom:1px solid #e7ecf4}
+#editor-area .ui-practice-page .desk-run {display:flex;align-items:center;gap:5px 12px;flex-wrap:wrap;padding:7px 0}
+#editor-area .ui-practice-page .desk-run strong {min-width:64px;color:var(--desk-ink)}
+#editor-area .ui-practice-page .desk-run span,#editor-area .ui-practice-page .desk-run small {color:var(--desk-muted);font-size:13px;overflow-wrap:anywhere}
+#editor-area .ui-practice-page .desk-run b {margin-left:auto;color:#34517a}
+#editor-area .ui-practice-page .desk-run [data-outcome=passed] {color:#08735e}
+#editor-area .ui-practice-page .desk-run :is([data-outcome=failed],[data-outcome=error]) {color:#b83044}
+#editor-area .ui-practice-page .desk-run [data-outcome=blocked] {color:#945000}
+#editor-area .ui-practice-page .desk-run a {color:#225ac6}
+#editor-area .ui-practice-page .desk-runs .desk-refresh {display:block;margin-left:auto;padding:3px;border:none;background:none;box-shadow:none;color:#315da3;font-size:12px}
+#editor-area .ui-practice-page .desk-panel p,#editor-area .ui-practice-page .desk-issues p,#editor-area .ui-practice-page .desk-summary p {font-size:14px;color:var(--desk-muted);margin:6px 0 12px}
+#editor-area .ui-practice-page .desk-actions {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr));gap:12px}
+#editor-area .ui-practice-page .desk-actions .desk-action {
+  display:flex;flex-direction:column;align-items:flex-start;justify-content:center;text-align:left;white-space:normal;
+  gap:6px;padding:16px;background:#f9fbff;border:1px solid #dee6f0;border-radius:10px;text-decoration:none;min-width:0;line-height:1.45
+}
+#editor-area .ui-practice-page .desk-actions .desk-action:hover {background:#eff5ff;border-color:#bcd1ff}
+#editor-area .ui-practice-page .desk-action strong {font-size:15px;color:#224995}
+#editor-area .ui-practice-page .desk-action small {font-size:13px;font-weight:400;color:var(--desk-muted)}
+#editor-area .ui-practice-page .desk-problems .desk-problem {
+  display:grid;grid-template-columns:2fr 1.5fr 1.4fr auto;gap:14px;align-items:center;
+  width:100%;background:transparent;box-shadow:none;border:none;border-bottom:1px solid var(--desk-line);
+  text-align:left;padding:15px 8px;color:var(--desk-ink);white-space:normal
+}
+#editor-area .ui-practice-page .desk-problem span:nth-child(3){color:#ab3b32}
+#editor-area .ui-practice-page .desk-problem span:last-child {color:var(--desk-blue)}
+#editor-area .ui-practice-page .wb-queue-rows :is(.wb-queue-labels,button.wb-queue-row) {
+  grid-template-columns:minmax(0,1.3fr) minmax(0,1fr) 96px minmax(0,.95fr) 10px
+}
+#editor-area .ui-practice-page .wb-queue-row .wb-next-action {font-size:13px;line-height:1.55;color:#315686;word-break:break-word}
+#editor-area .ui-practice-page .wb-queue-row .wb-next-action.wb-follow {color:#a4550f}
+#editor-area [data-workbench-view=home][data-report-view=open]>:is(.wb-queue,[aria-label="最近真机测试结果"]) {display:none!important}
+@container task-workbench (max-width:940px) {
+  #editor-area .ui-practice-page .ui-practice-tasks {grid-template-columns:minmax(0,1fr)}
+  #editor-area .ui-practice-page .ui-practice-tasks [data-entry="regression"] {grid-area:auto}
+  #editor-area .ui-practice-page .desk-problems .desk-problem {grid-template-columns:1fr 1fr}
+}
+@container task-workbench (max-width:730px) {
+  #editor-area .ui-practice-page .wb-queue-rows button.wb-queue-row {grid-template-columns:1fr auto;gap:5px;padding:11px 2px}
+  #editor-area .ui-practice-page .wb-queue-row .wb-next-action {grid-column:1/-1}
+  #editor-area .ui-practice-page .wb-queue-row .wb-status {grid-area:1/2}
+  #editor-area .ui-practice-page .wb-queue-row::after,#editor-area .ui-practice-page .wb-queue-rows .wb-queue-labels {display:none}
+  #editor-area .ui-practice-page>.wb-queue {padding:13px}
+}
+/* Keep orientation when opening a detail outside the workbench. */
+#app[data-desk-workflow] .desk-trail:not([hidden]) {
+  display:flex;align-items:center;gap:12px;flex:none;min-height:38px;font-size:13px;
+  background:#fff;color:#425579;border-bottom:1px solid #dfe5ee;padding:0 20px
+}
+.desk-trail button {background:transparent;border:0;color:#2259bb;min-height:36px;cursor:pointer;padding:0;font:inherit}
+.desk-trail button:hover {text-decoration:underline}
+.desk-trail span::before {content:"/";margin-right:12px;color:#9aaac1}
+#app[data-desk-workflow].ui-simple-active .desk-toggle {color:#233f68}
+#app[data-desk-workflow] .layout {--sidebar-width:220px}
+#editor-area .ui-practice-page .desk-summary .desk-versions {display:flex;align-items:center;gap:8px;min-width:0}
+#editor-area .ui-practice-page .desk-versions select {flex:1 1 0;min-width:0;height:38px;max-width:100%;text-overflow:ellipsis}
+#editor-area .ui-practice-page .desk-versions button {
+  width:auto;min-height:38px;padding:5px 10px;background:white;border-color:var(--desk-line);color:var(--desk-blue);font-size:13px
+}
+#editor-area .desk-daily #regression-patrol:not([hidden]) {
+  background:#fff;display:block;color:#20304c;padding:14px 0;max-width:none;border:0
+}
+#editor-area .desk-daily #regression-patrol :is(select,button) {
+  background:white;color:#2858be;min-height:34px;border:1px solid #dfe5ee;border-radius:7px
+}
+#editor-area .desk-daily #regression-patrol a {color:#2056b3}
+#editor-area .desk-daily .desk-run {min-height:45px;gap:12px 18px}
+#editor-area .desk-daily .desk-run b {margin:0}
+#editor-area .desk-daily .desk-run>a {margin-left:auto}
+#editor-area .desk-run-more {display:none}
+#editor-area .desk-daily .desk-run-more {
+  display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;flex-basis:100%;min-width:0;
+}
+#editor-area .desk-daily .desk-run+.desk-run {border-top:1px solid #e7ecf4;margin-top:7px;padding-top:14px}
+#editor-area .desk-daily .desk-run-more details {min-width:0}
+#editor-area .desk-daily .desk-run-more details[open] {flex-basis:100%}
+#editor-area .desk-daily .desk-run-more summary {cursor:pointer;color:#225ac6;padding:4px 0}
+#editor-area .desk-daily .desk-run-more details :is(a,span) {
+  display:block;padding:6px 12px;border-left:2px solid #ccdbee;overflow-wrap:anywhere;
+}
+#editor-area .ui-practice-page .desk-run [data-outcome=stopped] {color:#945000}
+#editor-area .ui-practice-page :is(.desk-problems,.desk-summary)>p {color:#556781}
+#editor-area .ui-practice-page[data-workbench-view=history] .desk-panel {order:-1}
+#editor-area .ui-practice-page>.wb-queue .wb-queue-tools {display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin:12px 0}
+#editor-area .ui-practice-page>.wb-queue .wb-queue-tools input {
+  width:min(320px,100%);min-width:0;min-height:38px;border-radius:8px;background:#fff;
+  border:1px solid #cfdaeb;color:#1b2a47;padding:8px 12px;font-size:14px
+}
+#editor-area .ui-practice-page>.wb-queue .wb-queue-tools input::placeholder {color:#647794}
+#editor-area .ui-practice-page>.wb-queue .wb-queue-filters {flex-wrap:wrap}
+#editor-area .ui-practice-page>.wb-queue :is(.wb-queue-filters,footer) button {font-family:inherit;cursor:pointer}
+#editor-area .ui-practice-page>.wb-queue .wb-queue-row {cursor:pointer}
+/* Light working surfaces. Terminal output, screenshots and case editors keep their own theme. */
+#app .ui-simple-page.ui-simple {
+  --wb-border:#d9e2ef;--wb-panel:#fff;--wb-bg:#f4f6fa;--wb-muted:#50627c;--wb-mint:#2558ad;
+  --text:#192840;--text2:#546781;--text3:#61748f;--border:#dae3ee;
+  color-scheme:light;background:#f4f6fa;color:#192840
+}
+#app .ui-simple>.ui-simple-heading {margin-bottom:12px}
+#app .ui-simple>.ui-simple-heading h1 {color:#192840;font-size:24px;letter-spacing:0}
+#app .ui-simple>.ui-simple-heading p,#app .ui-simple .ui-simple-intro,
+#app .ui-simple :is([data-ui-notice],[data-message],.build-description,.ui-workbench-flow,.ui-simple-drafts,.ui-simple-search small,[data-ui-device-hint],[data-ui-case-count]) {color:#526582}
+#app .ui-simple :is(.ui-simple-filters,.ui-simple-submit,.schedule-cards>article,.schedule-editor,.build-row,.build-item,.monkey-panel,
+  .ui-simple-case-panel,.ui-simple-device-panel,.ui-history-head,.ui-simple-report-row,.ui-history-inspector-head) {
+  background:#fff;border:1px solid #dce4ef;border-radius:12px;box-shadow:none;color:#192840
+}
+#app .ui-simple :is(.ui-simple-case-panel,.ui-simple-device-panel) {padding:16px;box-sizing:border-box;align-self:start;min-width:0}
+#app .ui-simple :is(.ui-simple-filters,.ui-simple-submit,.ui-simple-device-panel,.ui-simple-case-panel,
+ .schedule-cards,.schedule-editor,.build-row,.build-item,.monkey-panel,.ui-history-head,.ui-workbench-selection)
+  :is(h2,h3,h4,label,strong,.ui-device-title,.ui-case-copy b) {color:#213451}
+#app .ui-simple :is(.ui-simple-filters,.ui-simple-submit,.ui-simple-device-panel,.ui-simple-case-panel,.schedule-cards,.schedule-editor,
+  .build-row,.build-item,.monkey-panel,.ui-history-head,.ui-simple-report-row,.ui-workbench-selection)
+  :is(small,p,.ui-history-time,.build-record-detail,.build-record-time,[data-ui-cases],[data-ui-devices]) {color:#536681}
+#app .ui-simple :is(.ui-simple-filters,.ui-simple-submit,.ui-simple-device-panel,.ui-simple-case-panel,.schedule-cards,.schedule-editor,
+  .build-list,.build-list-heading,.monkey-panel,.ui-history-head,.ui-simple-heading) :is(select,input:not([type=checkbox],[type=radio],[type=range]),textarea) {
+  background:#fff;color:#1b2e47;border-color:#ccd7e6;border-radius:7px;box-shadow:none
+}
+#app .ui-simple .ui-simple-filters input::placeholder {color:#697a92}
+#app .ui-simple :is(.ui-simple-filters,.ui-simple-submit,.ui-simple-device-panel,.ui-simple-case-panel,.schedule-cards,.schedule-editor,
+ .build-list,.build-list-heading,.monkey-panel,.ui-history-head,.ui-simple-heading,.ui-simple-pages,.ui-simple-content) .btn-sm {
+  background:#f6f9ff;color:#2355ad;border-color:#ccdaed;box-shadow:none;border-radius:7px
+}
+#app .ui-simple :is(.ui-simple-filters,.ui-simple-submit,.schedule-cards,.monkey-panel) :is(.btn-primary,[data-ui-search]) {
+  background:#2858c7;color:#fff;border:1px solid #2858c7;border-radius:8px;box-shadow:none
+}
+#app .ui-simple .ui-simple-submit .btn-primary:disabled {color:#546a86;background:#e5ebf4;border-color:#e5ebf4;opacity:1}
+#app .ui-simple :is(.ui-simple-filters,.ui-simple-submit,.schedule-cards,.monkey-panel,.ui-simple-content) :focus-visible {outline:2px solid #3166cb;outline-offset:2px}
+#app .ui-simple :is(.ui-simple-submit,.ui-simple-case-panel,.ui-simple-device-panel) a {color:#2558ad}
+#app .ui-simple .ui-simple-report-row {margin-bottom:6px}
+#app .ui-simple .ui-simple-report-row:hover {background:#f6f9ff;border-color:#a1bdf6}
+#app .ui-simple .schedule-latest {border-color:#dfe6f3;background:#f7faff;color:#1c3455}
+#app .ui-simple .schedule-latest :is(a,summary) {color:#2453af}
+/* QA also serves the schedule detail and history with the older dark link styles. */
+#app .ui-simple .schedule-cards .schedule-latest :is(a:any-link,.schedule-failure-row) {
+  background:#fff;color:#204f9e;border:1px solid #ceddef
+}
+#app .ui-simple .schedule-cards .schedule-latest a:is(:hover,:focus-visible) {
+  background:#eaf2ff;color:#143e88;border-color:#5683cb
+}
+#app .ui-simple .schedule-cards .schedule-latest a:focus-visible {outline:2px solid #2858c7;outline-offset:2px}
+#app .ui-simple .schedule-cards div.schedule-failure-row {background:#edf1f7;color:#3b4c64}
+#app .ui-simple .schedule-cards .schedule-run-note {background:#eff4fc;color:#345277}
+#app .ui-simple .schedule-cards [data-outcome=passed] {--metric-color:#087259;--status-tint:#dff6ed}
+#app .ui-simple .schedule-cards :is([data-outcome=failed],[data-outcome=error],[data-outcome=timeout]) {
+  --metric-color:#ae2945;--status-tint:#ffe9ed
+}
+#app .ui-simple .schedule-cards :is([data-outcome=blocked],[data-outcome=stopped],[data-outcome=interrupted]) {
+  --metric-color:#884700;--status-tint:#fff0d6
+}
+#app .ui-simple .schedule-cards .schedule-pill {background:var(--status-tint,#e3edff);color:var(--metric-color,#214b87)}
+#app .ui-simple .schedule-cards .schedule-history-dates button {background:#fff;color:#283d59;border-color:#ccd8ea}
+#app .ui-simple .schedule-cards .schedule-history-dates span {color:var(--metric-color,#425473);font-size:12px}
+#app .ui-simple .schedule-cards .schedule-history-dates button:is(:hover,[aria-pressed=true]) {
+  background:#edf4ff;border-color:#4274cb;box-shadow:inset 0 0 0 1px #4274cb
+}
+#app .ui-simple .schedule-error,#app .ui-simple [data-message].schedule-error {color:#ac2734}
+#app[data-desk-workflow] :is(.toolbar,.header) {font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+@media(max-width:600px) {
+  #app .ui-simple :is(.ui-simple-case-panel,.ui-simple-device-panel) {padding:12px}
+  #app[data-desk-workflow] .desk-trail {padding-inline:12px}
+  #editor-area .ui-practice-page .desk-versions button {font-size:12px}
+}
+
+/* The assignment list remains a first-class section when the overview tiles wrap. */
+#editor-area .ui-practice-page>.wb-queue :is(.wb-queue-filters,footer) button {
+  appearance:none;background:transparent;border:1px solid transparent;border-radius:7px;
+  padding:7px 9px;font:inherit;font-size:13px;color:#4b5f7b;cursor:pointer;
+}
+#editor-area .ui-practice-page>.wb-queue :is(.wb-queue-filters,footer) button:disabled {opacity:.65;cursor:default}
+#editor-area .ui-practice-page>.wb-queue .wb-queue-filters button[aria-pressed=true] {
+  color:#204fb6;border-color:#d0e0ff;background:#eaf1ff;font-weight:600
+}
+#editor-area .ui-practice-page>.wb-queue button.wb-queue-row {
+  background:white;border:0;border-bottom:1px solid #e9edf3;font:inherit;cursor:pointer;
+}
+#editor-area .ui-practice-page>.wb-queue button:enabled:hover {background:#f1f6ff;color:#234fa6}
+#editor-area .ui-practice-page>.wb-queue button:focus-visible {outline:2px solid #2b60ca;outline-offset:-2px}
+#app .ui-simple .ui-simple-report-row .ui-history-head {background:transparent;border:0;box-shadow:none}
+#app .ui-simple .ui-simple-report-row :is([data-history-device],[data-history-counts],[data-history-time]) {color:#475c76;border-color:#e4eaf2}
+#app .ui-simple .ui-simple-report-row .ui-history-view {color:#2356b8}
+#app .ui-simple .ui-simple-submit :is([data-ui-selection-count],[data-ui-start-hint],label),
+#app .ui-simple :is(.ui-case-group h3,.ui-case-copy strong,.ui-simple-device .ui-device-title) {color:#243853}
+#app .ui-simple :is(.ui-case-group,.ui-case-row,.ui-simple-device) {background:#fff;border-color:#dce4ee}
+#app .ui-simple .ui-case-row:hover {background:#f5f8ff}
+#app .ui-simple :is(.ui-case-row,.ui-simple-device):has(input:checked) {background:#f0f6ff;box-shadow:inset 3px 0 #316aca;border-color:#abc2ef}
+#app .ui-simple :is(.ui-case-row,.ui-simple-device) input {accent-color:#2557c3}
+#app .ui-simple :is(.ui-case-row small,.ui-simple-device-info [data-phone-version]) {color:#53647b}
+#app .ui-simple .ui-simple-submit [data-ui-start-hint] {opacity:1}
+
+/* Avoid mixing the legacy dark inputs and help text with light surfaces. */
+#editor-area .ui-practice-page .desk-actions .desk-action {width:100%;box-sizing:border-box;max-width:none}
+#editor-area .ui-practice-page .desk-actions .desk-action:focus-visible {outline:2px solid #2958b9}
+#editor-area .ui-practice-page .ui-case-source-picker :is(p,label) {color:#465b77}
+#editor-area .ui-practice-page details.ui-week-probe {
+  color:#253853;background:#f7faff;border:1px solid #dce5f0
+}
+#editor-area .ui-practice-page details.ui-week-probe :is(summary,h4,pre,label,p) {color:#253853}
+#editor-area .ui-practice-page .ui-week-probe pre {white-space:pre-wrap;overflow-wrap:anywhere;background:#edf2fb}
+#app .ui-simple .build-item .build-preflight-status {color:#475c77}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) {
+  --bg-secondary:#fff;--text-primary:#1c2c45;--text-secondary:#475d79;--border-color:#dce4ef;
+  color:var(--text-primary)
+}
+#app .ui-simple .ui-case-draft>header h2 {color:#243753}
+#app .ui-simple .ui-case-draft>header p {color:#526480}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) :is(input,textarea,select,button) {
+  background:#fff;color:#233957;border-color:#cdd9e8;min-height:36px
+}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) button {color:#2355b1;background:#f7faff}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) button:hover:enabled {background:#ebf2ff}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) button:disabled {color:#596c88;background:#eaf0f8;opacity:1}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) :is([data-step-index],[data-draft-publish-area],.ui-draft-device) {border-color:#dce4ec}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) :is([data-draft-questions-box],[data-draft-next]) {color:#60451a;background:#fff5de}
+#app .ui-simple .ui-case-draft:not(.ui-draft-video-review) [role=alert] {color:#a73b1b}
+#app .ui-simple .ui-case-draft :focus-visible {outline-color:#2859c3}
+
+#app[data-desk-workflow] .config-management-page .review-stats {grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:10px}
+#app[data-desk-workflow] .config-management-page .review-stat {min-width:0;overflow-wrap:anywhere}
+@media (max-width:620px) {
+  #app[data-desk-workflow] .config-management-page .review-stats {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  #app[data-desk-workflow] .config-management-page .review-stat {padding:10px;min-height:0}
+  #app[data-desk-workflow] .config-management-page .review-stat strong {font-size:18px}
+  #app[data-desk-workflow] .config-management-page .review-stat span {font-size:12px}
+}
+
+/* Show shortcuts only when the persistent rail is out of sight. */
+@media (min-width:901px) {
+  #app[data-desk-workflow] #editor-area .ui-practice-page>.workbench-view-nav {display:none}
+}
+@media (max-width:900px) {
+  #app #editor-area .ui-practice-page>.workbench-view-nav {
+    flex-wrap:wrap;gap:3px 6px;justify-content:space-between
+  }
+  #app #editor-area .ui-practice-page>.workbench-view-nav button {
+    padding-inline:0;min-height:38px;font-size:clamp(11px,3.25vw,14px)
+  }
+}
+@media (max-width:620px) {
+  #editor-area .ui-practice-page .workbench-command-examples {
+    display:flex;flex-wrap:nowrap;overflow-x:auto;min-width:0;max-width:100%;gap:14px;scrollbar-width:thin
+  }
+  #editor-area .ui-practice-page .workbench-command-examples button {flex:none;white-space:nowrap;min-height:32px}
+  #editor-area .ui-practice-page .desk-summary {
+    grid-template-columns:minmax(0,1.35fr) repeat(2,minmax(0,1fr));gap:6px;margin-top:10px
+  }
+  #editor-area .ui-practice-page .desk-summary>button {
+    padding:8px 2px;flex-direction:column;gap:3px;justify-content:flex-end;font-size:12px;line-height:1.35;
+  }
+  #editor-area .ui-practice-page .desk-summary>button span {text-wrap:balance}
+  #editor-area .ui-practice-page .desk-summary>:is(p,.desk-versions) {grid-column:1/-1}
+  #editor-area .ui-practice-page .desk-summary .desk-versions {margin-top:4px}
+}
+
+/* The embedded evidence viewer draws on graphite surfaces. Give its own text and controls a matching palette. */
+#app .ui-simple :is([data-ui-batch],.ui-batch-view,.ui-batch-report,[data-ui-report-preview]) {
+  --text:#ecf3fa;--text2:#c3d3e1;--text3:#a6b9ca;--border:#3a4d5f;
+  --wb-panel:#18242c;--wb-bg:#101a27;--wb-muted:#b5c8d7;--wb-border:#36485d;
+  color-scheme:dark;color:#edf3fa;background:#18242c;border-color:#36485d
+}
+#app[data-desk-workflow].ui-simple-active .header .account-control .btn-logout {color:#304763}
+
+/* Connected execution records and issue follow-up. The same selection works from a requirement. */
+#editor-area .ui-practice-page .trace-replaced,
+#editor-area .ui-practice-page .trace-desk[hidden],
+#editor-area .ui-practice-page .trace-desk [hidden] {display:none!important}
+#editor-area .ui-practice-page .trace-desk {
+  order:-2;display:grid;grid-template-columns:minmax(0,1fr);gap:13px;align-content:start;
+  color:var(--desk-ink);border:1px solid var(--desk-line);border-radius:14px;background:white;
+  box-shadow:0 3px 10px #20386105;min-width:0;padding:clamp(14px,2vw,24px);font:14px/1.6 var(--sans);
+  width:100%;box-sizing:border-box;overflow-wrap:anywhere;container:trace / inline-size
+}
+#editor-area .ui-practice-page .trace-desk * {min-width:0;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere}
+#editor-area .ui-practice-page .trace-desk :is(h2,h3,h4,p) {margin:0;color:var(--desk-ink);font:inherit}
+#editor-area .ui-practice-page .trace-desk h2 {font-size:19px;font-weight:680}
+#editor-area .ui-practice-page .trace-desk h3 {font-size:21px;font-weight:700;line-height:1.4}
+#editor-area .ui-practice-page .trace-desk :is(h4,strong,b) {font-weight:630}
+#editor-area .ui-practice-page .trace-desk :is(small,.trace-note) {font:13px/1.6 var(--sans);color:#54667f}
+#editor-area .ui-practice-page .trace-desk :empty:is(.trace-note,.trace-entries,.trace-footer,.trace-links) {display:none}
+#editor-area .ui-practice-page :is(.trace-desk button,.trace-desk select,.trace-desk input,.trace-jump) {
+  display:inline-flex;align-items:center;justify-content:center;min-height:36px;height:auto;
+  border-radius:8px;background:white;color:#25466c;padding:7px 12px;gap:5px;max-width:100%;
+  border:1px solid #d1daea;font:550 14px/1.45 var(--sans);box-shadow:none;cursor:pointer
+}
+#editor-area .ui-practice-page .trace-desk :is(input,select) {color:#22374e;font-weight:400}
+#editor-area .ui-practice-page .trace-desk input {cursor:text}
+#editor-area .ui-practice-page .trace-desk input::placeholder {color:#5b6c84}
+#editor-area .ui-practice-page .trace-desk button:hover:not(:disabled) {border-color:#91b3ee;background:#f4f8ff}
+#editor-area .ui-practice-page .trace-desk button:disabled {opacity:.6;cursor:default}
+#editor-area .ui-practice-page .trace-desk a {color:#2356bc;font-size:14px;font-weight:550;text-decoration:underline;text-underline-offset:4px}
+#editor-area .ui-practice-page .trace-desk :is(button,select,input,a):focus-visible {outline:3px solid #78a3ec;outline-offset:2px}
+.trace-header,.trace-footer,.trace-tabs,.trace-links,.trace-attempt-head,.trace-ticket,.trace-event {
+  display:flex;flex-wrap:wrap;align-items:center;gap:9px 14px
+}
+.trace-desk .trace-header {justify-content:space-between;scroll-margin-top:20px}
+.trace-desk .trace-header>span {color:#54667f;font-size:13px}
+.trace-desk .trace-footer {justify-content:flex-end;color:#54667f}
+.trace-controls,.trace-detail,.trace-attempt,.trace-events,.trace-scope,.trace-evidence {display:grid;grid-template-columns:minmax(0,1fr);gap:13px}
+.trace-desk .trace-tabs {gap:5px}
+#editor-area .ui-practice-page .trace-tabs button {background:#f3f6fa;border-color:transparent;min-height:32px;color:#435777}
+#editor-area .ui-practice-page .trace-tabs button[aria-pressed=true],
+#editor-area .ui-practice-page button.trace-jump {background:#244fb4;color:white;border-color:#244fb4}
+#editor-area .ui-practice-page button.trace-jump {justify-self:start}
+.trace-fields {display:grid;grid-template-columns:minmax(210px,1fr) minmax(145px,1fr) auto auto;gap:9px}
+.trace-results {display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
+#editor-area .ui-practice-page .trace-desk button.trace-row {
+  display:grid;width:100%;text-align:left;grid-template-columns:minmax(180px,1fr) minmax(245px,1.38fr) minmax(134px,.58fr);
+  gap:10px;padding:13px 11px;align-items:center;border:1px solid transparent;border-top-color:#e3e9f3;
+  border-radius:6px;font-weight:400;color:#20354c;cursor:pointer
+}
+.trace-title,.trace-results-bar,.trace-end {display:grid;gap:5px;grid-template-columns:minmax(0,1fr)}
+#editor-area .ui-practice-page .trace-title strong {font-size:15px}
+.trace-results-bar>span {display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.trace-results-bar b {width:61px;font-size:13px}
+.trace-end {text-align:right;color:#244fb4}
+.trace-desk .trace-tag {display:inline-block;padding:2px 8px;border-radius:6px;font-size:12px;line-height:1.6;font-weight:550;background:#eef2f7;color:#435776}
+.trace-desk .trace-tag[data-tone=pass] {background:#e1f5ee;color:#0a6650}
+.trace-desk .trace-tag[data-tone=fail] {background:#fff0ed;color:#ad2c2b}
+.trace-desk .trace-tag[data-tone=hold] {background:#fff2d8;color:#855011}
+.trace-desk .trace-tag[data-tone=active] {background:#e9f1ff;color:#234ebb}
+.trace-desk .trace-rail {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:0;gap:7px;margin:5px 0;list-style:none}
+.trace-desk .trace-rail li {display:grid;align-content:start;padding:10px 12px;border-top:3px solid #afc4e1;background:#f5f8fc;border-radius:5px;gap:5px}
+.trace-desk .trace-rail li span {font-size:13px;color:#53667c}
+.trace-desk .trace-rail li[data-tone=pass] {border-color:#2b9676}
+.trace-desk .trace-rail li[data-tone=fail] {border-color:#cf5b4e}
+.trace-entries {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(164px,100%),1fr));gap:8px}
+#editor-area .ui-practice-page .trace-entries button {flex-wrap:wrap;justify-content:flex-start;text-align:left;padding:12px}
+#editor-area .ui-practice-page .trace-entries button[aria-pressed=true] {background:#edf4ff;border-color:#3974d7}
+.trace-desk .trace-evidence {padding:16px;border:1px solid #dce4f1;background:#fafcff;border-radius:10px}
+.trace-desk .trace-event {border-left:3px solid #cadaed;padding:5px 12px}
+.trace-desk .trace-event>span,.trace-desk .trace-ticket>span {color:#405675}
+#editor-area .ui-practice-page .trace-desk .trace-hint {padding:11px 14px;border-radius:8px;color:#264c87;background:#edf4ff}
+@container trace (max-width:840px) {
+  .trace-desk .trace-rail {grid-template-columns:repeat(3,minmax(0,1fr))}
+  .trace-fields {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #editor-area .ui-practice-page .trace-desk button.trace-row {grid-template-columns:1fr 1fr}
+  .trace-end {grid-column:1/-1;display:flex;flex-wrap:wrap;justify-content:space-between;text-align:left}
+}
+@container trace (max-width:560px) {
+  .trace-desk .trace-rail {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #editor-area .ui-practice-page .trace-desk button.trace-row {grid-template-columns:minmax(0,1fr);padding:12px 2px}
+  .trace-fields input,.trace-fields select:first-of-type {grid-column:1/-1}
+  .trace-desk .trace-tabs {display:grid;grid-template-columns:1fr 1fr}
+  .trace-desk .trace-evidence {padding:11px}
+  #editor-area .ui-practice-page .trace-desk :is(button,input,select) {min-height:42px;padding-inline:8px}
+}
+
+/* Give tools, reports, configuration and the shared header the same light shell.
+   The editor, live logs and device images keep their own contrast and sizing. */
+#app[data-desk-workflow]:not(.ui-simple-active) {
+  --bg:#f4f6fa;--workspace-canvas:#f4f6fa;--surface:#fff;--surface2:#f2f6fb;--surface3:#edf2f8;
+  --text:#192840;--text2:#435977;--text3:#526583;--accent:#2155c2;--accent-strong:#1647a4;
+  --accent2:#5a3eb2;--link:#2355b7;--action:#2559c3;--action-hover:#1646a6;--action-text:#fff;
+  --border:#dbe3ed;--border2:#becce0;--label-bg:#edf3ff;--label-border:#c1d3ee;
+  --success:#11694f;--danger:#ad2b3c;--warn:#865108;--glass:#fff;--tech-line:#dae4f1;
+  --shadow-soft:0 2px 8px #25395706;--glow:0 0 0 2px #c5d8fa;--sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;
+  background:var(--bg);color:var(--text);color-scheme:light;font-family:var(--sans)
+}
+#app[data-desk-workflow]:not(.ui-simple-active) .sidebar {
+  --text:#e8eef9;--text2:#c1d2e9;--text3:#adc2df;--accent:#94e3d7;--bg:#14233d;--surface:#203652;
+  --surface2:#293e60;--border:#395474;color:#e8eef9;color-scheme:dark
+}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.header,.toolbar,.statusbar,.desk-trail,.account-menu) {
+  color:var(--text);background:#fff;box-shadow:none;border-color:var(--border)
+}
+#app[data-desk-workflow]:not(.ui-simple-active) .header::after {display:none}
+#app[data-desk-workflow]:not(.ui-simple-active) .header :is(.header-title,.account-control,#account-toggle,.btn-logout) {color:var(--text)}
+#app[data-desk-workflow]:not(.ui-simple-active) .header :is(.header-subtitle,#server-badge,#account-toggle) {color:#465c77;background:#f4f6fa;border-color:var(--border)}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(#editor-area,.main,.review-page,.workflow-guide,.preflight-dashboard,.agent-page,.assets-page,.billing-sheet) {
+  background:#f4f6fa;color:#192840;box-shadow:none
+}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.desk-trail button,.workflow-kicker,.step-tag,.toolbar summary,.desk-toggle) {color:#2356b8}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.workflow-hero,.review-head) h2 {font:680 24px/1.36 var(--sans);color:var(--text)}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.workflow-hero,.review-head) p {font:14px/1.6 var(--sans);color:var(--text2)}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.review-panel,.review-case-card,.review-stat,.report-overview-card,
+.management-list,.management-filter-bar,.report-list-wrap,.agent-card,.agent-form-section,.asset-module-item,.assets-filter-panel,
+.assets-hero,.assets-table-pane,.workflow-card,.empty-state,.empty-state-tips,.execution-debug-board,.execution-runner-summary,
+.preflight-next,.ai-repair-block,.agent-history-compact,.billing-card,.identity-card,.agent-tab) {
+  color:#192840;background:white;box-shadow:none;border-color:#dbe3ed;border-radius:10px
+}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(th,.agent-tab.active,.asset-module-item.active) {background:#edf3fc;color:#224a89;border-color:#c9d8ed}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(input:not([type=checkbox],[type=radio]),select,textarea:not(#yaml-editor,#editor)) {
+  background:white;color:#192840;border-color:#bccbe0;box-shadow:none;border-radius:7px;font:14px/1.48 var(--sans)
+}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(input,textarea)::placeholder {color:#586c87}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.btn-sm,.agent-tab,.btn-logout):not(.primary,.danger,.active) {
+  color:#214c90;background:#f6f9ff;box-shadow:none;border-color:#c7d5ea
+}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.primary,.btn-primary,.agent-tab.active) {background:#2658c0;color:white;border-color:#2658c0;box-shadow:none}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.btn-sm.danger,.btn-danger) {color:#a62b39;background:#fff3f3;border-color:#e6c4ca}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.btn-sm,.btn-primary,.btn-logout,.agent-tab):hover:not(:disabled) {filter:brightness(.96)}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(pre,.CodeMirror,.monaco-editor,.log-body,.terminal-output,#yaml-editor,#editor) {
+  --text:#eef6ff;--text2:#cad8ea;--text3:#b1c9df;--accent:#9ee5d8;--bg:#112136;--surface:#16283e;
+  color-scheme:dark;color:#e7f1fa;background:#112136;font-family:var(--mono)
+}
+#app[data-desk-workflow]:not(.ui-simple-active) .billing-page {color:var(--text)}
+#app[data-desk-workflow]:not(.ui-simple-active) .billing-page :is(p,small,th) {color:var(--text2)}
+#app[data-desk-workflow]:not(.ui-simple-active) .billing-page :is(.billing-sheet,.billing-sheet-head,th,td) {background:white;border-color:var(--border)}
+#app[data-desk-workflow]:not(.ui-simple-active) .billing-page button {background:#edf3fc;color:#224a89;border-color:#c9d8ed}
+#app[data-desk-workflow]:not(.ui-simple-active) #editor-area :is(.agent-risk,.form-error-hint) {color:#824909;background:#fff6e5;border-color:#f0cf92}
+#app[data-desk-workflow]:not(.ui-simple-active) #editor-area {--warning:#824909}
+#app[data-desk-workflow]:not(.ui-simple-active) .toolbar :is(.action-group,.toolbar-state-chip) {background:#f5f8fd;border-color:#d5deea;color:#3c547a;box-shadow:none}
+#app[data-desk-workflow]:not(.ui-simple-active) .toolbar :is(.action-label,.toolbar-state-chip,.workflow-title,.workflow-hint) {color:#405675;font:13px/1.45 var(--sans)}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.workflow-hero,.review-head,.workflow-guide-head) {border-color:#dbe3ed}
+.trace-results-bar>.trace-tag {justify-self:start}
+@container trace (max-width:560px) {
+  #editor-area .trace-desk .trace-tabs button {width:100%}
+  .trace-fields select:has(+select[hidden]) {grid-column:1/-1}
+}
+#app[data-desk-workflow].desk-open #workflow-nav .desk-toggle {
+  position:sticky;top:0;z-index:2;background:#15243d;color:#f3f7ff;border-bottom:1px solid #3d516b;
+  justify-content:flex-start;min-height:45px;padding:0 14px;font:600 15px/1.45 var(--sans)
+}
+@container history-shell (min-width:1410px) {
+  .ui-history-layout>.ui-history-inspector:first-child {order:1}
+}
+#app .ui-simple .schedule-cards>article[data-platform] {
+  --schedule-accent:#147664;
+  background:#fff linear-gradient(90deg,var(--schedule-accent),transparent 78%) top left / 100% 3px no-repeat
+}
+#app .ui-simple .schedule-cards>article[data-platform=ios] {--schedule-accent:#315fb7}
+
+/* Populated panels mounted outside the simplified workbench. */
+#app[data-desk-workflow]:not(.ui-simple-active) .main>#regression-patrol {
+  background:#fff;color:#192840;border-color:#dbe3ed;font:14px/1.55 var(--sans)
+}
+#app[data-desk-workflow]:not(.ui-simple-active) #regression-patrol :is(header,article,li) {border-color:#dbe3ed}
+#app[data-desk-workflow]:not(.ui-simple-active) #regression-patrol :is(.patrol-date,.patrol-state,.patrol-job,.patrol-meta,
+[data-patrol-count],.patrol-timing,.patrol-followup,.patrol-original,summary,.patrol-actions span) {color:#405675}
+#app[data-desk-workflow]:not(.ui-simple-active) #regression-patrol :is(.patrol-job strong,h2,p) {color:#192840}
+#app[data-desk-workflow]:not(.ui-simple-active) #regression-patrol :is(a,summary:hover) {color:#214faa}
+#app[data-desk-workflow]:not(.ui-simple-active) #regression-patrol :is(.patrol-state[data-state=completed],.patrol-disposition[data-state=verified_revision] h3) {color:#086548;background:#e6f7ef}
+#app[data-desk-workflow]:not(.ui-simple-active) #regression-patrol :is(.patrol-state[data-state=missed],.patrol-state[data-state=failed],
+.patrol-state[data-state=overdue],.patrol-disposition h3) {color:#9b263a;background:#ffedf0}
+#app[data-desk-workflow]:not(.ui-simple-active) #regression-patrol .patrol-state {padding:2px 7px;border-radius:5px}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.agent-phone-item,.agent-side-card,.assets-summary>div,
+.assets-table-panel,.job-card,.device-recorder-history-entry) {background:#fff;color:#192840;border-color:#dae3ef;box-shadow:none}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.agent-side-title,.agent-phone-card,.assets-table-head,
+.assets-table td,.device-recorder-history-group>summary) {color:#263d60;border-color:#dbe3ed}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.agent-phone-item:has(input:checked),.agent-device-auto:has(input:checked)) {
+  background:#eff5ff;border-color:#2659bd;box-shadow:inset 0 0 0 1px #2659bd
+}
+#app[data-desk-workflow]:not(.ui-simple-active) :is(.assets-table tr:hover,.assets-table tr.active,.assets-table th) {
+  color:#234777;background:#eef4fc;border-color:#dbe3ed
+}

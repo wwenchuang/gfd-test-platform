@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { exactCase, requestedCaseId } from '../utils/executionCaseSelection'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
 import ExecutionConsole from '../components/ExecutionConsole.vue'
@@ -15,6 +16,15 @@ const executions = useExecutionsStore()
 const route = useRoute()
 const router = useRouter()
 const inspected = ref<ExecutionCaseResult | null>(null)
+const linkedCase = computed(() => {
+  const id = requestedCaseId(route.query)
+  const active = executions.active
+  if (id === undefined || !active || active.id !== requestedExecutionId()) return undefined
+  return exactCase(active.case_results, id)
+})
+watch([() => executions.active?.id, () => requestedCaseId(route.query), () => linkedCase.value?.execution_case_id], () => {
+  inspected.value = linkedCase.value || null
+}, { immediate: true })
 const archivedExecutionIds = ref<string[]>([])
 const archiveActionMessage = ref('')
 
@@ -55,7 +65,9 @@ function selectExecution(executionId: string): void {
     void executions.select(executionId)
     return
   }
-  void router.replace({ query: { ...route.query, executionId } })
+  const query = { ...route.query }
+  for (const key of ['execution_id', 'executionCaseId', 'from_trace', 'trace_area', 'trace_run']) delete query[key]
+  void router.replace({ query: { ...query, executionId } })
 }
 
 async function selectFirstEndpointExecution(): Promise<void> {
@@ -162,6 +174,7 @@ async function loadCaseEvidence(result: ExecutionCaseResult): Promise<void> {
       {{ archiveActionMessage }}
       <button v-if="archivedExecutionIds.length" data-testid="restore-archived-executions" type="button" class="text-command" :disabled="executions.deleting" @click="restoreArchivedExecutions">撤销归档</button>
     </p>
+    <p v-if="linkedCase === null" class="inline-error" role="status">当前执行中未找到指定用例，请核对编号。</p>
     <ExecutionConsole
       :executions="executions.executions"
       :active="executions.active"

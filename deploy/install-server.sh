@@ -193,6 +193,10 @@ for runner_file in "windows-midscene-runner.py" "mac-midscene-runner.py" "mobile
     install -m 0755 -o "${USER_NAME}" -g "${GROUP_NAME}" "${SRC_DIR}/${runner_file}" "${APP_DIR}/${runner_file}"
   fi
 done
+while IFS= read -r path; do
+  install -d -m 0755 -o "${USER_NAME}" -g "${GROUP_NAME}" "$(dirname "${APP_DIR}/${path}")"
+  install -m 0644 -o "${USER_NAME}" -g "${GROUP_NAME}" "${SRC_DIR}/${path}" "${APP_DIR}/${path}"
+done < "${SCRIPT_DIR}/requirement-intake/runtime-files.txt"
 if [ -d "${WEB_DIR}" ]; then
   install -m 0644 "${SRC_DIR}/task-manager.html" "${WEB_DIR}/task-manager.html"
   install -m 0644 "${SRC_DIR}/trace-viewer.html" "${WEB_DIR}/trace-viewer.html"
@@ -316,6 +320,9 @@ find "${APP_DIR}/ai_skills" -name "._*" -delete
 chown -R "${USER_NAME}:${GROUP_NAME}" "${APP_DIR}/ai_skills"
 find "${APP_DIR}/ai_skills" -type d -exec chmod 0755 {} \;
 find "${APP_DIR}/ai_skills" -type f -exec chmod 0644 {} \;
+
+# Stage the matching browser runner and optional unit templates. Workers stay opt-in.
+bash "${SCRIPT_DIR}/install-delivery-assets.sh" "${APP_DIR}"
 
 # Deploy task_server Python package
 if [ -d "${SRC_DIR}/task_server" ]; then

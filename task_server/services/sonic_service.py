@@ -141,6 +141,18 @@ def normalize_sonic_device_status(item: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
+def device_occupancy_blocker(statuses, device_id):
+    if not (statuses.get('__source__') or {}).get('available'):
+        return 'occupancy_unavailable'
+    device = statuses.get(device_id) or {}
+    if device.get('sonic_status') in {'OFFLINE', 'DISCONNECTED'}:
+        return 'device_offline'
+    usage = device.get('usage_status')
+    if usage in {'busy', 'debugging', 'testing'}:
+        return 'device_busy'
+    return '' if usage == 'idle' else 'occupancy_unavailable'
+
+
 def sonic_list_device_statuses(force: bool = False) -> Dict[str, Dict[str, Any]]:
     cached = _cache_get("device-statuses", 5)
     if not force and isinstance(cached, dict):

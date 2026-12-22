@@ -37,6 +37,11 @@ for runner_file in "windows-midscene-runner.py" "mac-midscene-runner.py" "mobile
     cp "${SRC_DIR}/${runner_file}" "${pkg_dir}/"
   fi
 done
+# Keep Runner imports and their relative resources in the same layout on a clean install.
+while IFS= read -r path; do
+  mkdir -p "$(dirname "${pkg_dir}/${path}")"
+  install -m 0644 "${SRC_DIR}/${path}" "${pkg_dir}/${path}"
+done < "${SCRIPT_DIR}/requirement-intake/runtime-files.txt"
 if [ -d "${SRC_DIR}/assets" ]; then
   cp -R "${SRC_DIR}/assets" "${pkg_dir}/"
 fi

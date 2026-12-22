@@ -172,6 +172,11 @@ function createServer() {
     }
     if (url.pathname.startsWith('/api-test/') && serveStatic(url.pathname, res)) return;
     if (url.pathname === '/api/auth/me') return sendJson(res, { ok: true, user: 'visual-user' });
+    // The execution drawer checks for an existing investigation on read. Keep writes out of this fixture.
+    if (req.method === 'GET' && url.pathname === '/api/failure-analysis/tasks' &&
+        url.searchParams.get('source') === 'api' && url.searchParams.has('run_id')) {
+      return sendJson(res, {ok:true,task:null});
+    }
     if (url.pathname === '/api/task-apps') {
       return sendJson(res, { apps: [
         {

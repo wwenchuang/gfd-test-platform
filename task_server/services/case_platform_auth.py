@@ -313,6 +313,13 @@ class CasePlatformClient:
         except (TypeError, ValueError):
             return False
 
+    def create_case_set(self, payload: Dict[str, Any]) -> Dict[str, Any]:
+        self._ensure_login()
+        result = self._request("POST", "/api/case/create", payload=payload)
+        if self._is_authority_error(result):
+            raise CasePlatformAuthError("用例平台访问凭证无效或账号权限不足")
+        return result
+
     def request_json(
         self,
         path: str,

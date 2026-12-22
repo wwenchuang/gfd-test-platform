@@ -11,13 +11,38 @@ from .operation_attribution import current_actor
 from .ui_execution_contract import require_ui_actor
 
 APP = 'com.kfb.model'
+P40 = ('HUAWEI P40 Pro', 'UQG0220513008845', 'mac-android-adouceshi', APP)
 DEVICES = {
     'android': ('OPPO Reno9','ecbfd645','mac-android-adouceshi',APP),
     'ios': ('iPhone 13','00008110-000150CC21C2801E','mac-ios-adouceshi','com.kfb.3d'),
 }
 
 
-def key(mid,environment=None):
+def device_preflight():
+    """Inspect the two configured release targets without enqueueing or reserving a device."""
+    import time
+    from . import sonic_service, ui_execution_contract
+    from .ui_execution_messages import blocker_message
+
+    ui_execution_contract.require_ui_actor(permission='ui.view', app_id=APP)
+    states = sonic_service.sonic_list_device_statuses(force=True)
+    rows = []
+    for platform, (name, device, runner, _) in [*DEVICES.items(), ('android', P40)]:
+        target = dict(platform=platform, device_id=device, runner_id=runner)
+        resolved = ui_execution_contract.resolve_ui_target(APP, target, permission='ui.view')
+        target_code = resolved['block_code'] if not resolved['ok'] else ''
+        sonic_code = sonic_service.device_occupancy_blocker(states, device)
+        rows.append(dict(target, name=name, target_code=target_code, sonic_code=sonic_code,
+                         target_label=blocker_message(target_code) if target_code else '执行器在线，真机控制就绪',
+                         sonic_label=blocker_message(sonic_code) if sonic_code else 'Sonic 确认空闲'))
+    return dict(checked_at=int(time.time()), devices=rows)
+
+
+def key(mid,environment=None,operation_id=None):
+    if operation_id is not None:
+        if environment not in ('qa','production','h5_pre') or not isinstance(operation_id,str) or not re.fullmatch('[0-9a-f]{32}',operation_id):
+            raise ValueError('环境切换编号无效')
+        return 'env-switch.' + hashlib.sha256(f'{mid}/{environment}/{operation_id}'.encode()).hexdigest()
     return 'installed-smoke-v1.' + mid + ('.'+environment if environment else '')
 
 
@@ -54,13 +79,14 @@ def make_plan(platform, mid, version, code):
     return revision, plan
 
 
-def submit(mid,environment=None):
+def submit(mid,environment=None,operation_id=None):
     if environment is not None and environment not in ('qa','h5_pre','production'):
         raise ValueError('未知的运行环境')
     actor = current_actor()
     profile = require_ui_actor(actor,app_id=APP)
     if not isinstance(mid,str) or not re.fullmatch(r'om_[A-Za-z0-9]{1,96}',mid):
         raise ValueError('请选择已安装的手机版构建')
+    batch_key = key(mid,environment,operation_id)
     with closing(sqlite3.connect(groups.DATABASE.as_uri()+'?mode=ro',uri=True,timeout=3)) as db:
         row = db.execute("""SELECT n.platform,n.version,n.code,e.device FROM mobile_build_notices n
             JOIN mobile_build_evidence e USING(message_id) WHERE n.message_id=? AND e.installation='covered'""",(mid,)).fetchone()
@@ -73,7 +99,7 @@ def submit(mid,environment=None):
         request = {**frozen['smoke'],'expected_build':frozen['build']}
         if environment:
             request['runtime_environment']=environment
-        batch = execution.create_ui_batch(actor,request,key(mid,environment))
+        batch = execution.create_ui_batch(actor,request,batch_key)
     finally:
         scripts.active_assets.reset(token)
     return {'ui_batch_id':batch['ui_batch_id']}

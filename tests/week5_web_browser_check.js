@@ -44,7 +44,7 @@ test('browser exercises read-only workflows and isolates deliberate failures and
         const after=u.searchParams.get('cursor');
         if(after)assert.equal(after,cursor);
         const items=after?all.slice(20):all.slice(0,20);
-        res.end(JSON.stringify({ok:true,total:all.length,groups:selected?[]:[{app_id:app,name:'示例应用',total:all.length,items:all.slice(0,3)}],items:selected?items:[],apps:[{app_id:app,name:'示例应用',notification_channel:{target_label:'PRIVATE-W05-CHANNEL'}},{app_id:'com.example.second',name:'另一应用'}],modules:['作品'],next_cursor:selected&&!after&&all.length>20?cursor:null}));
+        res.end(JSON.stringify({ok:true,total:all.length,groups:selected?[]:[{app_id:app,name:'示例应用',total:all.length,items:all.slice(0,3)}],items:selected?items:[],apps:[{app_id:app,name:'示例应用',production_environment_check:true,notification_channel:{target_label:'PRIVATE-W05-CHANNEL'}},{app_id:'com.example.second',name:'另一应用'}],modules:['作品'],next_cursor:selected&&!after&&all.length>20?cursor:null}));
       }
       else {res.statusCode=404; res.end('{}');}
       return;

@@ -1,5 +1,7 @@
 """UI batches adapt to the existing Job/Runner queue; no alternate execution queue."""
 import os
+import hashlib
+import json
 import re
 import threading
 import time
@@ -49,6 +51,22 @@ def _required_environment(batch):
     return selection.get('runtime_environment')
 
 
+def _environment_delivery(batch, snapshot, env):
+    if not env:
+        return {}
+    build = batch['selection'].get('expected_build') or {}
+    # A real build receipt can span smoke and remaining. An installed-version
+    # label alone cannot identify a new package carrying the same version code.
+    receipt = build.get('build_id', '')
+    if receipt and not receipt.startswith('installed-'):
+        group = snapshot['metadata'].get('source_id') or receipt
+    else:
+        group = batch['ui_batch_id']
+    identity = [batch['owner_user_id'], batch['app_id'], env, build, group]
+    scope = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    return {'runtime_environment':env, 'runtime_environment_scope':scope}
+
+
 def _target_check(batch, attempt, occupancy=None, fresh=False):
     code = _unsupported_selection(batch['selection'])
     if code:
@@ -72,6 +90,15 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
     if not resolved['ok']:
         return resolved['block_code']
     runner = runner_service.list_runners().get(attempt['runner_id'], {})
+    from .page_loading_probe import delivery as probe_delivery
+    try:
+        probe = probe_delivery(batch, attempt, metadata)
+    except ValueError:
+        return 'loading_probe_scope_invalid'
+    if probe and (runner.get('capabilities') or {}).get('page_loading_probe') != 1:
+        return 'loading_probe_runner_required'
+    if metadata.get('h5_retest') and (runner.get('capabilities') or {}).get('h5_webview_revision') != 1:
+        return 'runner_upgrade_required'
     if _required_environment(batch) and (runner.get('capabilities') or {}).get('mobile_environment_check') != 1:
         return 'environment_check_runner_required'
     if ((runner.get('capabilities') or {}).get('ui_attempt_events') != 1 or
@@ -89,7 +116,9 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
                     not str(evidence[0][key]).strip() for key in ('version_name','version_code'))):
             return 'app_version_unavailable'
     if versions != frozen_versions:
-        return 'app_version_changed'
+        from .mobile_release_replay import confirms_installed_retry
+        if not confirms_installed_retry(batch, attempt, snapshot, versions[0]):
+            return 'app_version_changed'
     if '平台打印取消恢复v1：' in attempt['compiled_case'].get('yaml_content','') and resolved['capabilities'].get('ui_print_recovery_v1') is not True:
         return 'print_recovery_unsupported'
     if not set(attempt['compiled_case']['required_actions']) <= set(resolved['capabilities'].get('ui_actions') or []):
@@ -98,11 +127,7 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
         statuses = occupancy if occupancy is not None else sonic_service.sonic_list_device_statuses(force=fresh)
     except Exception:
         return 'occupancy_unavailable'
-    if not (statuses.get('__source__') or {}).get('available') or attempt['device_id'] not in statuses:
-        return 'occupancy_unavailable'
-    if statuses[attempt['device_id']].get('usage_status') != 'idle':
-        return 'device_busy'
-    return ''
+    return sonic_service.device_occupancy_blocker(statuses, attempt['device_id'])
 
 
 def preflight_ui_batch(actor, request):
@@ -151,11 +176,12 @@ def dispatch_ui_batch(batch_id):
     if not batch or not enabled() or not any(a['status'] in {'queued','blocked'} for a in batch['case_attempts']):
         return batch
     occupancy = _read_occupancy()
-    return _dispatch_ui_batch(batch_id, occupancy)
+    from .mobile_linebox_cases import preflight
+    return _dispatch_ui_batch(batch_id, occupancy, preflight(batch))
 
 
 @serialized
-def _dispatch_ui_batch(batch_id, occupancy):
+def _dispatch_ui_batch(batch_id, occupancy, linebox=None):
     # Re-read mutable state after the unlocked network wait. SQLite reservation
     # and claim compare-and-update still arbitrate other processes.
     store = UiExecutionStore()
@@ -169,6 +195,27 @@ def _dispatch_ui_batch(batch_id, occupancy):
         if code:
             store.block_attempt(attempt['attempt_id'], code)
             continue
+        fixture_receipt = None
+        if linebox and not attempt.get('job_id'):
+            from .mobile_linebox_cases import scope_case, first_visit
+            snap = next(s for s in batch['snapshots'] if s['snapshot_id'] == attempt['snapshot_id'])
+            case = scope_case(snap)
+            if case in linebox:
+                reasons, facts = linebox[case]
+                fixture_receipt = dict(facts)
+                if case == 'C4':
+                    fixture_receipt['first_visit'] = '需在本机预览中观察首次提示'
+                if case == 'C5':
+                    first = first_visit(store.get_batch(batch_id), attempt)
+                    fixture_receipt['first_visit'] = '同机首次提示已出现并关闭' if first == 'passed' else '尚无同机首次提示成功回执'
+                    if first == 'waiting':
+                        store.block_attempt(attempt['attempt_id'], 'linebox_first_visit', '等待同一手机的首次提示回执')
+                        continue
+                    if first != 'passed':
+                        reasons = [*reasons, '同批次同一手机尚无首次提示出现并关闭的成功回执']
+                if reasons:
+                    store.finish_fixture_check(attempt['attempt_id'], reasons, fixture_receipt)
+                    continue
         # Other legacy Jobs on this phone are respected too. A reserved UI job
         # never permits legacy auto-selection to steal its device (assign hook).
         job_id = attempt['dispatch_key']
@@ -180,7 +227,7 @@ def _dispatch_ui_batch(batch_id, occupancy):
             if running.get(attempt['device_id'], set()) - {job_id}:
                 store.block_attempt(attempt['attempt_id'],'device_busy')
                 continue
-            if not store.reserve_attempt(attempt['attempt_id']):
+            if not store.reserve_attempt(attempt['attempt_id'], fixture_preflight=fixture_receipt):
                 store.block_attempt(attempt['attempt_id'],'device_queued')
                 continue
             existing = jobs_by_id.get(job_id)
@@ -230,7 +277,19 @@ def _prepare_ui_claim(job, occupancy):
     if attempt['status'] == 'blocked' and not store.reserve_attempt(attempt['attempt_id']):
         return None
     env=_required_environment(batch)
-    return {**({'runtime_environment':env} if env else {}),'ui_batch_id':batch['ui_batch_id'],'ui_execution_contract':'ui-v1','ui_attempt_events':1,
+    from .mobile_release_replay import install_delivery
+    snapshot = next(s for s in batch['snapshots'] if s['snapshot_id'] == attempt['snapshot_id'])
+    release = install_delivery(batch, attempt, snapshot)
+    if release:
+        capabilities = runner_service.list_runners().get(attempt['runner_id'], {}).get('capabilities') or {}
+        required = 'mobile_defect_retest_overlay' if release['release_install'].get('defect_retest_key') else 'mobile_release_overlay'
+        if capabilities.get(required) != 1:
+            store.block_attempt(attempt['attempt_id'], 'runner_upgrade_required')
+            return None
+    from .page_loading_probe import delivery as probe_delivery
+    probe = probe_delivery(batch, attempt, snapshot['metadata'])
+    h5 = {'h5_retest':snapshot['metadata']['h5_retest']} if snapshot['metadata'].get('h5_retest') else {}
+    return {**probe,**release,**h5,**_environment_delivery(batch, snapshot, env),'ui_batch_id':batch['ui_batch_id'],'ui_execution_contract':'ui-v1','ui_attempt_events':1,
             'ui_required_actions':attempt['compiled_case']['required_actions'],
             'ui_step_map':attempt['compiled_case']['step_map'],
             'yaml_content':attempt['compiled_case']['yaml_content'], 'app_id':batch['app_id'],
@@ -387,3 +446,5 @@ def start_ui_batch_reconciler():
             time.sleep(5)
     _WORKER = threading.Thread(target=loop,name='ui-batch-reconciler',daemon=True)
     _WORKER.start()
+    from .mobile_qa_special import start_worker
+    start_worker()
