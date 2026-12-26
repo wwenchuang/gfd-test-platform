@@ -4346,6 +4346,11 @@ def generate(source: dict, directory: Path, *, max_model_calls=None) -> dict:
     """An optional caller limit covers the complete pipeline, including recovery."""
     if max_model_calls is not None and (type(max_model_calls) is not int or max_model_calls < 0):
         raise ValueError('invalid_model_call_budget')
+    if source.get('material_scope') == 'description_only':
+        from .short_design_context import applies
+        from .short_design import MAX_CALLS
+        if applies(source):
+            max_model_calls = min(MAX_CALLS, max_model_calls if max_model_calls is not None else MAX_CALLS)
     budget = dict(limit=max_model_calls, used=0)
     token = _RUN_BUDGET.set(budget)
     try:
@@ -4379,6 +4384,10 @@ def _generate_design(source, directory, *, checkpoint=None):
     embedded = (desktop or 'figma_section' in source or source.get('material_scope') == 'refreshed'
                 or any(p.get('kind') == 'prd_image' for p in source['prototypes'])
                 or any(requirement_coverage.table_row(c['text']) for c in source['clauses']))
+    if description_only and not embedded and checkpoint is None:
+        from . import short_design_context, short_design
+        if short_design_context.applies(source):
+            return short_design.generate(source, manifest, rows, model, input_hash, start, started_at)
     scope_index = len(content)
     scope = {'requirement_scope': rows}
     content.append({'type': 'text', 'text': _json(scope)})

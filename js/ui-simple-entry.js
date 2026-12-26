@@ -1244,6 +1244,44 @@ function attachRequirementDesign(page,current){
       }finally{if(active())button.disabled=platform.disabled=false;}
     };
   }
+  function renderScenarioReview(row,result){
+    const evidence=result.evidence, review=evidence?.scenario_review;
+    if(!review)return;
+    const final=review.final, first=review.rounds?.[0];
+    const box=document.createElement('section');
+    row.append(box);
+    box.className='wb-intel-panel';
+    write(box,'h3',review.complete?'场景审核已完成 · 等待人工核对':'场景审核仍有缺口');
+    write(box,'p','识别到的对象和动作　'+review.objects.join('、'));
+    const score=run=>run ? run.covered+' / '+run.total : '暂无有效审核回执';
+    write(box,'p','首次审核 '+score(first)+'　 ·　保留稿 '+score(final)+'　 ·　模型请求 '+review.calls.length+' 次');
+    write(box,'p','仅统计本轮场景清单。正式需求覆盖率未知，尚未执行测试。');
+    for(const r of evidence.repairs||[]){
+      write(box,'p',r.accepted?'自动补写已采纳 · 补齐 '+r.resolved+' 项':'补写或复核未通过，已保留上一稿');
+    }
+    if(final){
+      const matrix=details(box,'逐项核对用例、预期与缺口');
+      matrix.open=!review.complete;
+      const labels={api:'接口候选',objective:'原文目标',risk:'推导风险'};
+      for(const r of final.checks){
+        write(matrix,'strong',[r.id,labels[r.kind],r.goal].join(' · '));
+        write(matrix,'p',r.case?r.case+'　'+r.quote:'待补　'+r.gap);
+      }
+      for(const [id,reason] of Object.entries(final.objections))write(matrix,'p',id+'　审核异议 · '+reason);
+    }
+    const history=details(box,'历史参考 '+review.history.length+' 项 · 接口候选 '+review.catalog.items.length+' 项');
+    write(history,'p','历史经验仅供设计参考。接口需核对契约及版本，未绑定执行。');
+    for(const h of review.history)write(history,'p',h.kind+' · '+h.title);
+    for(const u of review.unavailable)write(history,'p',u+' · 暂时无法检索');
+    const states={unavailable:'接口目录暂不可用',restricted:'接口目录无权读取',unbound:'未唯一匹配授权项目',checked:'已检索授权目录'};
+    write(history,'p',states[review.catalog.status]||'待核对');
+    for(const c of review.catalog.items)write(history,'p',c.title+' · v'+c.version);
+    const initial=details(box,'本轮补写前草稿 · '+review.initial.cases.length+' 条');
+    for(const c of review.initial.cases){
+      write(initial,'strong',c.id+' · '+c.title);
+      write(initial,'p',c.precondition+'　'+c.steps.join(' → ')+'　预期 '+c.expected);
+    }
+  }
   function renderRuns(runs){
     const snapshot=JSON.stringify(runs);
     if(snapshot===lastRuns)return;
@@ -1279,10 +1317,11 @@ function attachRequirementDesign(page,current){
           if(gaps.length)write(row,'p',gaps.join('，')+'。请查看下方的需求与遗漏。');
           if(ready)write(row,'p','部分用例已有脚本，整份设计仍需复核。');
         }
+        renderScenarioReview(row,result);
         if(result.coverage){
           const scope=result.coverage.requirements||[];
           const linked=scope.filter(r=>r.case_ids.length);
-          write(row,'p','需求范围中 '+linked.length+' / '+scope.length+' 项已关联用例 · 本轮 '+result.cases.length+' 条设计');
+          write(row,'p',(result.evidence?.scenario_review?'材料引用 ':'需求范围中 ')+linked.length+' / '+scope.length+' 项已关联用例 · 本轮 '+result.cases.length+' 条设计');
           if(result.coverage.page_case_ids?.length){
             const ids=new Set(result.coverage.page_case_ids);
             write(row,'p','逐页加载验证 '+ids.size+' 项 · 每页单独记录 · 待取得耗时和连续画面');

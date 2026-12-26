@@ -127,6 +127,18 @@ def apply_decisions(design, run, receipt):
 
 def rule_evidence(design):
     """Read-only rule index for the workbench. Never expose source or objection text."""
+    review = (design.get('evidence') or {}).get('scenario_review') or {}
+    if review.get('final'):
+        cases = {c['id']: c for c in design.get('cases', ())}
+        index = []
+        for check in review['final']['checks']:
+            cid = check['case']
+            entry = cases.get(cid, {})
+            linked = bool(cid and check['source'] in entry.get('source_refs', ()) and check['quote']
+                          and check['quote'] in entry.get('expected', '') and not check['gap'])
+            index.append(dict(rule='场景 '+check['id'], source=check['source'], cases=[cid] if linked else [],
+                              locations=[], objections=[] if linked else ['uncovered']))
+        return index
     audit = (design.get('evidence') or {}).get('embedded_prd_audit')
     if not isinstance(audit, dict):
         return []

@@ -16,6 +16,9 @@ test('workbench previews authorized PNGs, polls to completion and downloads matc
   const result = {points:[{id:'T1',title:'搜索结果',expected:'结果匹配',refs:['P1','V1']}],
     cases:[{id:'C1',title:'关键词筛选',precondition:'已登录',steps:['输入关键词'],expected:'命中结果',point_ids:['T1'],plan:{kind:'ui',platforms:['android','ios'],evidence:'结果列表截图',prerequisites:['测试账号']}}],
     questions:[],checks:{partial:false,review_required:true},evidence:{model:'fixture-model',request_id:'fixture-request'}};
+  result.evidence.scenario_review={objects:['关键词筛选'],complete:false,rounds:[{covered:0,total:2}],
+    calls:[{},{}],final:{covered:1,total:2,checks:[{id:'G1',kind:'risk',goal:'清空',gap:'没有验证清空'}],objections:{}},
+    history:[{kind:'历史验证方法',title:'搜索旧行为'}],unavailable:[],catalog:{status:'unbound',items:[]},initial:{cases:result.cases}};
   const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/nS8AAAAASUVORK5CYII=', 'base64');
   const candidate={id:'g1-C1',group:'g1',title:'测试点关联检查',precondition:'已有材料',steps:['查看列表'],expected:'显示模型',refs:['P1']};
   const group={id:'g1',title:'关联模型',sample_count:1,prototype_count:1,
@@ -78,6 +81,10 @@ test('workbench previews authorized PNGs, polls to completion and downloads matc
   await generate.click();await page.getByText('正在生成，页面会自动更新。',{exact:true}).waitFor();
   assert.equal(await generate.isDisabled(),true);
   await page.getByText('已生成 · 待人工复核',{exact:false}).first().waitFor({timeout:8000});
+  await page.getByText(/首次审核 0 \/ 2.*保留稿 1 \/ 2/).waitFor();
+  await page.getByText(/待补.*没有验证清空/).waitFor();
+  await page.getByText(/历史参考 1 项/).click();
+  await page.getByText(/历史验证方法.*搜索旧行为/).waitFor();
   await page.getByText('测试用例（1）',{exact:true}).click();await page.getByText('关联测试点　T1',{exact:true}).waitFor();
   await page.getByText('界面回归 · Android · iOS',{exact:true}).waitFor();
   await page.getByText('验收证据　结果列表截图',{exact:true}).waitFor();

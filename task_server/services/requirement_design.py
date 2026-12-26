@@ -409,6 +409,8 @@ def _generate(owner, username, sid, rid, lock):
                     source = dict(source, _delivery_references=history)
             except Exception:
                 print("DELIVERY_KNOWLEDGE lookup_unavailable", flush=True)
+            from .short_design_context import enrich
+            source = enrich(source, owner, username)
         with tempfile.TemporaryDirectory(prefix='requirement-design-') as temp:
             directory=Path(temp)
             for image in source['prototypes']:
@@ -420,7 +422,8 @@ def _generate(owner, username, sid, rid, lock):
             else:
                 candidate=generate(source,directory)
             from .requirement_scripts import recover_passed_smoke
-            recover_passed_smoke(owner, source, candidate)
+            if not candidate.get('evidence', {}).get('scenario_review'):
+                recover_passed_smoke(owner, source, candidate)
             from .requirement_coverage import flag_open_expectations
             flag_open_expectations(candidate, source)
         if not authorized(owner,username):
