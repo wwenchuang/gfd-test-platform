@@ -22,7 +22,7 @@ def draft(numbers,kind='manual'):
 
 
 def audit(filled=False):
-    return dict(objections=[],checks=[dict(goal=f'G{i}',case='' if i==2 and not filled else ('R1_' if i==2 else '')+c['id'],
+    return dict(objections=[],checks=[dict(goal=f'G{i}',case='' if i==2 and not filled else ['C1','R1_C1','C2'][i-1],
                   quote='' if i==2 and not filled else c['expected'],gap='缺布局' if i==2 and not filled else '')
                   for i,c in enumerate(draft([1,2,3])['cases'],1)])
 
@@ -31,7 +31,10 @@ def run(monkeypatch,tmp_path,replies,limit=50):
     def model(name,content,*,system_prompt):
         assert '历史经验仅迁移验证方法' in system_prompt
         assert json.loads(content[0]['text'])['clauses']==source()['clauses']
-        return replies.pop(0), {}, 'sample'
+        response=replies.pop(0)
+        if 'cases' in response:
+            response={'questions':[],'items':[dict(c,goal='G'+c['id'][1:]) for c in response['cases']]}
+        return response, {}, 'sample'
     monkeypatch.setattr(engine,'_call',model)
     monkeypatch.setattr(engine,'dashscope_text_model',lambda:'test')
     replies[:0]=[dict(extra=[],objects=['开关','布局'],questions=[]), draft([1,3]), audit()]
@@ -44,13 +47,13 @@ def test_recheck(monkeypatch,tmp_path):
     assert [a['covered'] for a in review['rounds']]==[2,3]
     assert review['complete'] and len(review['initial']['cases'])==2
     assert result['evidence']['model_calls']==dict(used=5,limit=12,remaining=7)
-    assert result['checks']['review_required'] and 'R1_C2' in [c['id'] for c in result['cases']]
+    assert result['checks']['review_required'] and 'R1_C1' in [c['id'] for c in result['cases']]
 
 
 def test_no_regression(monkeypatch,tmp_path):
     rejected=audit(True)
     rejected['checks'][0].update(case='',quote='',gap='不充分')
-    result=run(monkeypatch,tmp_path,[draft([2]), rejected])
+    result=run(monkeypatch,tmp_path,[draft([2]), rejected, draft([2]), rejected])
     assert len(result['cases'])==2 and result['checks']['partial']
     assert not result['evidence']['repairs'][0]['accepted']
 
@@ -99,6 +102,48 @@ def test_invalid_evidence_only_affects_one_goal(wrong):
         c['source_refs']=['P1']
     reply=audit(True)
     reply['checks'][1].update(case='C2')
+    reply['checks'][2].update(case='C3')
     reply['checks'][2].update(wrong)
     checked=design._review(reply,goals,value,s)
     assert checked['covered']==2 and checked['checks'][2]['gap']
+
+
+def test_bad_api_row_and_unknown_platform_do_not_discard_batch():
+    s=source()
+    goals=[dict(id='G1',source='P1',kind='api',goal='只读对照'),
+           dict(id='G2',source='P1',kind='risk',goal='核对旧记录')]
+    bad,good=draft([1,2])['cases']
+    bad.update(goal='G1',expected='HTTP 200')
+    good.update(goal='G2',plan=dict(kind='manual',platforms=['EP7']))
+    issues=[]
+    result=design._compose(dict(items=[bad,good],questions=[]),goals,s,{'P1':{'kind':'clause'}},[],'',issues)
+    assert [i['goal'] for i in issues]==['G1']
+    assert result['cases'][0]['plan']['platforms']==['unknown']
+    assert len(result['cases'])==1 and len(result['points'])==1
+
+
+def test_authorized_catalog_never_supplies_product_facts(monkeypatch,tmp_path):
+    s=source('EP7耗材适配+rfid适配')
+    s['_short_context']=dict(hints=[dict(title='不要移植',kind='历史验证方法',method='采用独立样本')],
+        catalog=dict(status='checked',items=[dict(title='自动调整颜色')]))
+    used=[]
+    def model(name,content,*,system_prompt):
+        payload=json.loads(content[0]['text'])
+        assert '自动调整颜色' not in str(payload) and '不要移植' not in str(payload)
+        assert payload['methods']==['采用独立样本']
+        if 'core' in payload:
+            return dict(extra=[],objects=['A'],questions=[]),{},'plan'
+        if 'cases' not in payload:
+            batch=payload['goals']
+            used.extend(g['id'] for g in batch)
+            return dict(items=[dict(goal=g['id'],title='核对'+g['id'],precondition='准备独立样本',
+                        steps=['读取样本'+g['id']],expected=g['id']+'与实际样本一致') for g in batch],questions=[]),{},'draft'
+        cases=payload['cases']
+        return dict(checks=[dict(goal=g['id'],case=c['id'],quote=c['expected'],gap='')
+                     for g,c in zip(payload['goals'],cases)],objections=[]),{},'review'
+    monkeypatch.setattr(engine,'_call',model)
+    result=engine.generate(s,tmp_path)
+    a=result['evidence']['scenario_review']
+    assert a['complete'] and len(used)==len(set(used))==len(design.inventory(s))>8
+    assert sum(bool(c.get('api_scenarios')) for c in result['cases'])==2
+    assert len({c['id'] for c in result['cases']})==len(used)

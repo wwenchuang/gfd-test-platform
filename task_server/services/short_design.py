@@ -11,14 +11,14 @@ from .requirement_coverage import placeholder_expected
 from .requirement_design_progress import note
 from .short_design_context import TITLE, DESCRIPTION
 
-VERSION = 'short-design.v1'
+VERSION = 'short-design.v2'
 MAX_CALLS = 12
-PLAN = """独立分析材料，不生成用例。平台已有 core 列表，补充还遗漏的实质风险，不重复。拆解对象和动作，识别要复用的历史方法。
+PLAN = """独立分析材料，不生成用例。平台已有 core 列表，补充还遗漏的实质风险，不重复。拆解对象和动作，识别要复用的历史方法。extra 仅列可用现有材料判定的风险。不要引入新设备、新功能、未明确的技术解释或策略，请将这些列入 questions。
 只返回 JSON {"objects":["对象与动作"],"extra":[{"source":"P1","goal":"可检验风险"}],"questions":["需澄清的产品事实"]}。没有新增风险返回空 extra。"""
-DRAFT = """以本轮 goals 为检查清单，不把风险当产品已承诺的行为。按动作、前置和预期分别覆盖不同目标。不要为问题生成占位用例。
-只返回 JSON {"points":[{"id":"T1","title":"验证点","expected":"预期","refs":["P1"]}],"cases":[{"id":"C1","title":"用例名","precondition":"样本和适用条件","steps":["动作"],"expected":"可与独立真值对照的断言","point_ids":["T1"],"plan":{"kind":"manual","platforms":["unknown"],"evidence":"取证方式","prerequisites":["尚待确认的执行条件"]}}],"questions":["未明确事实"]}。
-plan.kind 可选 manual、ui 或 api。只引用来源 P 编号，不能引用风险编号。每条用例只关联本轮测试点。接口目标只生成 plan.kind 为 api 的条件用例，平台生成接口场景，不自行填写 api_scenarios。"""
-REVIEW = """你是独立审核人，只审核本次 cases，不参考生成者的自评。逐个核对 goals 中每个编号且恰好一次。必须从同一条用例看到操作和明确结果，核对实际对象，不能凭标题、触发成功或资料引用判已覆盖。只读接口目标必须有 api 用例。风险假设可以作为明确的条件测试，不能强行要求未承诺的字段、控件、具体失败策略或参数。检查全部用例，所有明显杜撰、重复、矛盾、空泛的用例列为 objections。
+DRAFT = """逐个遍历本批 goals。为每个编号提供针对该目标的可执行步骤和可独立验证的结果，不能省略，不为未确认能力编造结果。不同场景分开，同一动作和结果去重。明确比较基准、前后变化和检查对象。
+只返回 JSON {"items":[{"goal":"G1","title":"场景名称","precondition":"适用条件及对照数据","steps":["操作","核对动作"],"expected":"具体且可观察的结果"}],"questions":["需产品确认的决策"]}。
+用给出的完整 G 编号，不要自行编号，不要返回平台、接口、用例计划及任何额外字段。对无法判断的具体表现只问问题，不要写入预期。"""
+REVIEW = """你是独立审核人，只审核本次 cases，不参考生成者的自评。case 字段必须逐字复制用例的 id，保留 B 和 R 前缀，不能使用目标编号。逐个核对 goals 中每个编号且恰好一次。必须从同一条用例看到操作和明确结果，核对实际对象，不能凭标题、触发成功或资料引用判已覆盖。只读接口目标必须有 api 用例。风险假设可以作为明确的条件测试，不能强行要求未承诺的字段、控件、具体失败策略或参数。检查全部用例，所有明显杜撰、重复、矛盾、空泛的用例列为 objections。
 只返回 JSON {"checks":[{"goal":"G1","case":"C1","quote":"从该用例expected逐字摘取有区分力的连续片段","gap":""}],"objections":[{"case":"C3","reason":"异议"}]}。
 不要跨目标重复使用同一条用例的同一段引文。未覆盖时 case、quote 填空字符串，gap 填原因。没有异议返回空数组。"""
 
@@ -40,6 +40,8 @@ def inventory(source):
                          '重连或退出重进后的状态核对', '不同对象或设备之间的结果隔离'):
                 add(item)
         if re.search(r'rfid|标签|读卡|扫码|条码|二维码', text, re.I):
+            if len(parts)>1:
+                add('若两者有关联，样品与标识信息不一致时不能悄悄错配')
             for item in ('缺少识别介质', '介质损坏无法读取', '可读取但无对应映射', '读取失败后恢复有效样品'):
                 add(item)
         if re.search(r'接口|服务端|同步|上报|绑定|识别|rfid|耗材|订单', text, re.I):
@@ -84,6 +86,37 @@ def _draft(response, source, manifest, rows, prefix=''):
     return {key:value[key] for key in ('points','cases','questions')}
 
 
+def _compose(reply, goals, source, manifest, rows, prefix, issues):
+    """Only authored content comes from the model. Bind plans and references here."""
+    by_goal = {g['id']:g for g in goals}
+    out = dict(points=[], cases=[], questions=engine._strings(reply,'questions',None))
+    for index, row in enumerate(engine._array(reply,'items',None),1):
+        gid = row.get('goal') if isinstance(row,dict) else None
+        if not isinstance(gid,str) or gid not in by_goal:
+            issues.append(dict(item=index, reason='invalid_goal'))
+            continue
+        goal = by_goal[gid]
+        try:
+            fields = engine._case_content(row)
+            api = goal['kind']=='api'
+            plan = dict(kind='api' if api else 'manual', platforms=['service' if api else 'unknown'],
+                        evidence='只读记录与本次样本的对照' if api else '操作前后记录与独立对照样本',
+                        prerequisites=['确认存在对应服务端交互并取得只读权限'] if api else ['确认适用设备及客户端范围'])
+            item = dict(points=[dict(id='T'+str(index),title=goal['goal'],expected=fields['expected'],
+                                     refs=[goal['source']])], questions=[],
+                        cases=[dict(fields,id='C'+str(index),point_ids=['T'+str(index)],plan=plan)])
+            checked = _draft(item,source,manifest,rows,prefix)
+        except (ValueError, TypeError, KeyError) as exc:
+            code = str(exc)
+            issues.append(dict(item=index,goal=gid,reason=code if re.fullmatch('[a-z_]{1,60}',code) else 'invalid_item'))
+            continue
+        out['points'].extend(checked['points'])
+        out['cases'].extend(checked['cases'])
+    if not out['cases']:
+        raise ValueError('empty_batch')
+    return out
+
+
 def _review(reply, goals, result, source):
     cases = {c['id']:c for c in result['cases']}
     objections = {}
@@ -99,7 +132,9 @@ def _review(reply, goals, result, source):
         if proof in seen or placeholder_expected(c) or re.fullmatch('(?:显示|识别|读取|操作|请求)?(?:正常|成功|正确)[。！]?',c['expected']):
             objections[key] = '重复操作与结果或缺少可区分的断言'
         seen.add(proof)
-        if any(term in c['expected'] and term not in text for term in ('剩余量','剩余重量','剩余克数','卡槽','库存扣减','写入标签')):
+        unsupported = ('剩余量','剩余重量','剩余克数','卡槽','库存扣减','写入标签','芯片ID','批次号',
+                       '颜色自动匹配','自动调整','状态更新为','光学传感器')
+        if any(term.lower() in proof.lower() and term.lower() not in text.lower() for term in unsupported):
             objections[key] = '预期引入未经材料确认的字段或行为'
     by_id = {}
     for row in engine._array(reply,'checks',None):
@@ -113,10 +148,10 @@ def _review(reply, goals, result, source):
     used = set()
     for goal in goals:
         r = by_id[goal['id']]
-        cid, quote = r.get('case'), r.get('quote')
+        cid, quote = r.get('case') or '', r.get('quote') or ''
         gap = r.get('gap') or ''
         if not isinstance(gap,str) or not isinstance(cid,str) or not isinstance(quote,str):
-            raise ValueError('invalid_review')
+            cid, quote, gap = '', '', '无效审核回执'
         case = cases.get(cid)
         if cid and (not case or goal['source'] not in case['source_refs'] or len(quote.strip())<2
                     or quote not in case['expected'] or
@@ -150,8 +185,8 @@ def generate(source, manifest, rows, model, input_hash, start, started_at):
     hints = context.get('hints', [])
     catalog = context.get('catalog', {'status':'unavailable','items':[]})
     info = dict(title=source['title'], clauses=source['clauses'],
-                methods=[dict(title=h['title'], method=h['method']) for h in hints],
-                candidates=[i['title'] for i in catalog['items']])
+                methods=[h['method'] for h in hints])
+    issues = []
     calls, repairs = [], []
     def ask(stage, prompt, data, parse):
         payload = dict(info, **data)
@@ -175,7 +210,35 @@ def generate(source, manifest, rows, model, input_hash, start, started_at):
                 payload['format_correction'] = code + ' 请按要求返回完整 JSON，逐字核对编号与引用。'
     core = inventory(source)
     objects, goals, questions = ask('plan', PLAN, dict(core=core), lambda obj:_parse_plan(obj,core))
-    draft = ask('draft', DRAFT, dict(goals=goals, objects=objects), lambda obj:_draft(obj,source,manifest,rows))
+    def write_batches(targets, iteration=0, prior=None, bad=None):
+        answer = dict(points=[], cases=[], questions=[])
+        stage = 'repairing' if iteration else 'draft'
+        for offset in range(0,len(targets),8):
+            batch = targets[offset:offset+8]
+            prefix = (f'R{iteration}_' if iteration else '') + (f'B{offset}_' if offset else '')
+            payload = dict(goals=batch,objects=objects)
+            budget = engine._RUN_BUDGET.get()
+            if answer['cases'] and budget and budget['limit'] is not None and budget['used']+1>=budget['limit']:
+                issues.extend(dict(goal=g['id'], reason='budget_reserved_for_review') for g in targets[offset:])
+                break
+            if prior:
+                payload['objections'] = bad
+                payload['previous_titles'] = [c['title'] for c in prior['cases'] if c['id'] not in bad]
+            try:
+                piece = ask(stage,DRAFT, payload, lambda obj:_compose(obj,batch,source,manifest,rows,prefix,issues))
+            except ValueError as exc:
+                if str(exc).startswith(('model_call_budget','model_http','missing_key')):
+                    if answer['cases']:
+                        issues.extend(dict(goal=g['id'],reason='batch_unavailable') for g in targets[offset:])
+                        break
+                    raise
+                issues.extend(dict(goal=g['id'],reason='batch_unavailable') for g in batch)
+                continue
+            answer = _merge(answer,piece,{})
+        if targets and not answer['cases']:
+            raise ValueError('empty_batch')
+        return answer
+    draft = write_batches(goals)
     draft['questions'] = list(dict.fromkeys(questions + draft['questions']))
     original = deepcopy(draft)
     result = engine._compile_design(draft,source,manifest,rows)
@@ -194,10 +257,11 @@ def generate(source, manifest, rows, model, input_hash, start, started_at):
                 break
             note('repairing')
             bad = audit['objections']
-            extra = ask('repairing', DRAFT+'\n本轮只补缺和替换异议用例，不重复已保留场景。若只有重复用例需要移除，允许返回空的三数组。',
-                        dict(goals=missing, objections=bad, previous=draft['cases']),
-                        lambda obj:obj if obj==dict(points=[],cases=[],questions=[]) and bad else
-                        _draft(obj,source,manifest,rows,f'R{i+1}_'))
+            budget = engine._RUN_BUDGET.get()
+            if missing and budget and budget['limit'] is not None and budget['used']+2>budget['limit']:
+                issues.append(dict(reason='insufficient_recheck_budget'))
+                break
+            extra = write_batches(missing,i+1,draft,bad)
             combined = _merge(draft, extra, bad)
             candidate = engine._compile_design(combined,source,manifest,rows)
             if not candidate['cases']:
@@ -206,13 +270,13 @@ def generate(source, manifest, rows, model, input_hash, start, started_at):
             rounds.append(checked)
             old = {r['id'] for r in audit['checks'] if r['case']}
             new = {r['id'] for r in checked['checks'] if r['case']}
-            accept = (new >= old and not checked['objections'] and (new != old or bool(bad)))
+            kept = {c['id'] for c in draft['cases']} - set(bad)
+            accept = (new >= old and not kept.intersection(checked['objections']) and
+                      (new != old or len(checked['objections']) < len(bad)))
             repairs.append(dict(reason='场景补写后全量复核', accepted=accept, audit_completed=True,
                                 resolved=len(new-old), introduced=len(old-new)))
             if accept:
                 audit, result, draft = checked, candidate, combined
-            else:
-                break
     except (ValueError, TypeError, KeyError, AttributeError, RuntimeError, TimeoutError, OSError):
         repairs.append(dict(reason='场景复核回执无效，保留上一份草稿',accepted=False,audit_completed=False))
     complete = bool(audit and not audit['objections'] and audit['covered']==audit['total'] and
@@ -226,7 +290,7 @@ def generate(source, manifest, rows, model, input_hash, start, started_at):
         input_sha256=input_hash,source_manifest=manifest,prototype_sha256={},prompt_version=VERSION,repairs=repairs,
         usage={k:sum(log.get('usage',{}).get(k,0) for log in calls if type(log.get('usage',{}).get(k)) is int)
                for k in ('total_tokens','prompt_tokens','completion_tokens')},
-        scenario_review=dict(objects=objects,skill_sha256=hashlib.sha256(skill.encode()).hexdigest(),calls=calls,
+        scenario_review=dict(objects=objects,validation_issues=issues,skill_sha256=hashlib.sha256(skill.encode()).hexdigest(),calls=calls,
             history=[{k:h[k] for k in ('kind','title','ref') if k in h} for h in hints],
             unavailable=context.get('unavailable',[]),catalog=catalog,rounds=rounds,final=audit,
             initial=original,complete=complete))

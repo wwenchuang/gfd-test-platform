@@ -1259,6 +1259,11 @@ function attachRequirementDesign(page,current){
     for(const r of evidence.repairs||[]){
       write(box,'p',r.accepted?'自动补写已采纳 · 补齐 '+r.resolved+' 项':'补写或复核未通过，已保留上一稿');
     }
+    const errors=[...(review.validation_issues||[]),...review.calls.filter(c=>c.error)];
+    if(errors.length){
+      const trace=details(box,'生成与复核过程提醒 · '+errors.length+' 项');
+      for(const e of errors)write(trace,'p',[e.goal,e.stage,e.reason||e.error].filter(Boolean).join(' · '));
+    }
     if(final){
       const matrix=details(box,'逐项核对用例、预期与缺口');
       matrix.open=!review.complete;
