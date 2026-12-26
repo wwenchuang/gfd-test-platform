@@ -2541,3 +2541,126 @@ test('飞书直接进入 QA 验证时，下一步能准备报告且不代为提�
     await page.locator('input,textarea').evaluateAll((inputs,value)=>inputs.filter(el=>el.value===value).length,'生成 QA 报告 '+item.link),1);
   assert.deepEqual(posts,[]);
 });
+
+function deliverySample() {
+  return {id:'d'.repeat(64),status:'draft_writeback_conflict',title:'同步回执',
+    selection:{version_case_design:true,planning_version_id:'52'},delivery_checkpoint:{phase:'submitted',case_id:51},
+    design_gap_approval:{revision:'c'.repeat(64)},resume_design_delivery:'e'.repeat(64)};
+}
+
+function completedDelivery(receipt) {
+  return {id:receipt.id,status:'completed',title:receipt.title,design_node:'completed',
+    agiletc_url:'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'};
+}
+
+test('原任务重新获得焦点时只读确认另一页已完成的同步，不触发第二次提交',async t=>{
+  const pendingDesign=deliverySample();
+  const {page}=await open(t,{pendingDesign,search:'?workbench_view=home&requirement_command='+pendingDesign.id});
+  const action=page.getByRole('button',{name:'核对原用例并继续回填飞书'});
+  await action.waitFor();
+  const log=[];
+  await page.route('**/requirement-design/command**',route=>{
+    log.push(route.request().method());
+    return route.fulfill({json:{ok:true,...completedDelivery(pendingDesign)}});
+  });
+  await page.evaluate(()=>{window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('focus'));});
+  await page.getByRole('link',{name:'查看 AgileTC 用例'}).waitFor();
+  assert.equal(await action.count(),0);
+  assert.deepEqual(log,['GET']);
+});
+
+test('同步提交回包丢失后自动查询原回执，只提交一次',async t=>{
+  const pendingDesign=deliverySample();
+  const {page}=await open(t,{pendingDesign,search:'?workbench_view=home&requirement_command='+pendingDesign.id});
+  const action=page.getByRole('button',{name:'核对原用例并继续回填飞书'});
+  await action.waitFor();
+  const log=[];
+  await page.route('**/requirement-design/command**',route=>{
+    const method=route.request().method();
+    log.push(method);
+    return method==='POST'?route.abort():route.fulfill({json:{ok:true,...completedDelivery(pendingDesign)}});
+  });
+  await action.click();
+  await page.getByRole('link',{name:'查看 AgileTC 用例'}).waitFor();
+  assert.deepEqual(log,['POST','GET']);
+});
+
+test('续办断线期间冻结旧按钮，联网后恢复，失去权限清空详情',async t=>{
+  const pendingDesign=deliverySample();
+  const {page}=await open(t,{width:390,pendingDesign,search:'?workbench_view=home&requirement_command='+pendingDesign.id});
+  const action=page.getByRole('button',{name:'核对原用例并继续回填飞书'});
+  await action.waitFor();
+  const log=[];
+  let state='offline';
+  await page.route('**/requirement-design/command**',route=>{
+    log.push(route.request().method());
+    if(state==='offline')return route.abort();
+    if(state==='forbidden')return route.fulfill({status:403,json:{error:'forbidden'}});
+    return route.fulfill({json:{ok:true,...pendingDesign}});
+  });
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.getByText(/暂时无法核对原任务/).waitFor();
+  assert.equal(await action.isEnabled(),false);
+  state='ok';
+  await page.evaluate(()=>window.dispatchEvent(new Event('online')));
+  await page.waitForFunction(()=>document.querySelector('.wi-delivery button:enabled'));
+  state='forbidden';
+  await page.evaluate(()=>window.dispatchEvent(new Event('focus')));
+  await page.getByText(/原任务已不可访问/).waitFor();
+  assert.equal(await page.getByText(/AgileTC 用例集 51/).count(),0);
+  assert.deepEqual(log,['GET','GET','GET']);
+});
+
+test('任务中心区分执行、待出报告、受阻与已回写，不提前显示已完成',async t=>{
+  const {page}=await open(t,{width:390});
+  const items=['smoke_pending','remaining_pending','joint_api_pending','joint_api_finishing',
+    'qa_report_pending','joint_api_failed','qa_completed','qa_report_publish_pending',
+    'qa_report_link_pending','qa_confirmation_pending'].map((status,i)=>({
+    id:String(i).repeat(64),title:'联测 '+i,status,updated_at:1700000000}));
+  await page.route('**/requirement-design/design-tasks',route=>route.fulfill({json:{ok:true,items}}));
+  await page.getByRole('button',{name:'全部导航'}).click();
+  await page.getByRole('navigation',{name:'平台导航'}).getByRole('button',{name:'执行记录',exact:true}).click();
+  const center=page.getByRole('region',{name:'用例任务中心'});
+  await center.getByText('联测 4').waitFor();
+  await center.locator('[data-group="处理中"]').click();
+  assert.equal(await center.getByRole('link').count(),8);
+  assert.match(await center.innerText(),/正在准备 QA 报告/);
+  assert.match(await center.innerText(),/等待回读飞书链接/);
+  await center.locator('[data-group="异常"]').click();
+  assert.equal(await center.getByRole('link').count(),1);
+  assert.match(await center.innerText(),/接口回归失败/);
+  await center.locator('[data-group="已完成"]').click();
+  assert.equal(await center.getByRole('link').count(),1);
+  assert.match(await center.innerText(),/QA 验证已回写/);
+});
+
+test('同步提交回包丢失且进度暂未变化，只允许先重新查询',async t=>{
+  const pendingDesign=deliverySample();
+  const {page}=await open(t,{pendingDesign,search:'?workbench_view=home&requirement_command='+pendingDesign.id});
+  const action=page.getByRole('button',{name:'核对原用例并继续回填飞书'});
+  await action.waitFor();
+  const log=[];
+  await page.route('**/requirement-design/command**',route=>{
+    const method=route.request().method();
+    log.push(method);
+    return method==='POST'?route.abort():route.fulfill({json:{ok:true,...pendingDesign}});
+  });
+  await action.click();
+  await page.getByText(/尚未查到新的回执/).waitFor({timeout:2000});
+  assert.equal(await action.isEnabled(),false);
+  await page.getByRole('button',{name:'重新读取原任务'}).click();
+  await page.waitForFunction(()=>!document.querySelector('.wi-delivery button').disabled);
+  assert.deepEqual(log,['POST','GET','GET']);
+});
+
+test('任务中心区分接口查看权限，受限用户仍能打开原任务',async t=>{
+  const {page}=await open(t,{width:390,access:['ui.view','platform.configure']});
+  const item={id:'a'.repeat(64),title:'受限联测',status:'joint_api_failed',updated_at:1700000000};
+  await page.route('**/requirement-design/design-tasks',route=>route.fulfill({json:{ok:true,items:[item]}}));
+  await page.getByRole('button',{name:'全部导航'}).click();
+  await page.getByRole('navigation',{name:'平台导航'}).getByRole('button',{name:'执行记录',exact:true}).click();
+  const center=page.getByRole('region',{name:'用例任务中心'});
+  await center.getByText('受限联测').waitFor();
+  assert.doesNotMatch(await center.innerText(),/接口回归失败/);
+  assert.match(await center.getByRole('link').innerText(),/请打开原任务核对进度/);
+});

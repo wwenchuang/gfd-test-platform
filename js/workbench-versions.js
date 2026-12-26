@@ -13,6 +13,11 @@ window.WorkbenchVersions = (() => {
     qa_report: '单需求 QA 报告', run_api_tests: '接口测试',
   };
   const taskStates = {
+    qa_report_publish_pending: '正在归档 QA 报告', qa_report_link_pending: '报告已提交，等待回读飞书链接',
+    qa_confirmation_pending: '等待回读飞书完成时间',
+    qa_report_pending: '执行已结束，正在准备 QA 报告',
+    smoke_pending: '冒烟执行中', remaining_pending: '后续回归执行中',
+    joint_api_finishing: '冒烟受阻，正在收集接口结果',
     queued: '已排队', awaiting_materials: '等待需求材料', awaiting_figma: '等待设计稿',
     awaiting_design_confirmation: '待确认是否按需求文档生成', prd_only_design_synced: '用例已同步，视觉验证待补',
     design_confirmation_required: '测试设计待确认材料范围',

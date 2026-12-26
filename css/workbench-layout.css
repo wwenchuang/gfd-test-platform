@@ -891,3 +891,9 @@
   #editor-area .wb-intel-panel.wi-delivery {grid-template-columns:1fr}
   #editor-area .wi-delivery button {grid-column:1;grid-row:3}
 }
+
+#editor-area .wi-delivery .wi-read-only {grid-row:3}
+#editor-area .wi-delivery .wi-read-only[hidden] {display:none}
+@media(max-width:780px) {
+  #editor-area .wi-delivery .wi-read-only {grid-row:4}
+}

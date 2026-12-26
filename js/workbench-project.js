@@ -1417,6 +1417,16 @@ window.WorkbenchProject = (() => {
     }
   }
 
+  // Only mounted delivery panels need a one-off refresh on return. A global
+  // handler that closes over a task would retain old forms after navigation.
+  function refreshDeliveries() {
+    if (document.hidden) return;
+    for (const node of document.querySelectorAll('.workbench-command-links .wi-delivery')) {
+      node.dispatchEvent(new Event('workbench:read-delivery'));
+    }
+  }
+  for (const event of ['focus','online','pageshow']) window.addEventListener?.(event,refreshDeliveries);
+
   function attachCommand(panel, current, openTodos) {
     if (!hasPermission('platform.configure') || !hasPermission('ui.view') ||
         !(currentAccessProfile?.is_superuser || currentAccessProfile?.scope?.ui_apps === '*')) return;
@@ -2221,6 +2231,7 @@ window.WorkbenchProject = (() => {
     }
     function updateHeadline(result) {
       const lifecycleLabels = {
+        qa_report_pending: '执行已结束，正在准备 QA 报告',
         awaiting_smoke_node: '设计和评审已完成，等待测试冒烟节点',
         feishu_command_mapping_unconfigured: '等待配置该需求的自动执行范围',
         command_project_scope_unconfigured: '等待配置项目的构建执行范围',
@@ -2316,20 +2327,75 @@ window.WorkbenchProject = (() => {
           const retry = line(resume, '核对原用例并继续回填飞书', 'button');
           retry.type = 'button';
           const note = line(resume, '原稿一致时只补空栏，核实后完成设计。不重复建库，不评审或启动测试。', 'p');
+          const initial = note.textContent;
+          const live = () => current() && ticket === generation && resume.isConnected;
+          let checking = false, uncertain = false;
+          const again = line(resume,'重新读取原任务','button');
+          again.type = 'button';
+          again.hidden = true;
+          again.className = 'wi-read-only';
+          note.setAttribute('role','status');
+          function inaccessible() {
+            ++generation;
+            resetReading();
+            links.replaceChildren();
+            output.textContent = '原任务已不可访问，请检查账号和权限。';
+          }
+          async function readDelivery(explicit = false) {
+            if (!live() || checking) return;
+            checking = retry.disabled = again.disabled = true;
+            try {
+              const latest = await apiRequest('/platform/requirement-design/command?id=' + result.id,
+                {cache:'no-store', timeoutMs:15000});
+              if (!live()) return;
+              if (latest.id !== result.id || !latest.status) throw new Error();
+              if (latest.status === result.status && latest.resume_design_delivery === result.resume_design_delivery &&
+                  latest.reason === result.reason) {
+                // Preserve the Feishu snapshot and timeline scroll on an unchanged job.
+                if (uncertain && !explicit) {
+                  note.textContent = '尚未查到新的回执。请先重新读取原任务，再决定是否续办。';
+                  again.hidden = false;
+                  return;
+                }
+                uncertain = false;
+                note.textContent = initial;
+                retry.disabled = false;
+                again.hidden = true;
+                return;
+              }
+              deliveryInProgress = result.id;
+              await poll(result.id, ++generation, latest);
+            } catch (error) {
+              if (!live()) return;
+              if ([401,403,404].includes(error.status)) return inaccessible();
+              note.textContent = '暂时无法核对原任务，已暂停回填。连接恢复后将重新读取。';
+              again.hidden = false;
+            } finally {
+              checking = again.disabled = false;
+            }
+          }
+          again.onclick = () => readDelivery(true);
+          resume.addEventListener('workbench:read-delivery', () => readDelivery());
           retry.onclick = async () => {
-            if (retry.disabled || ticket !== generation || !current()) return;
-            retry.disabled = true;
+            if (retry.disabled || checking || !live()) return;
+            checking = retry.disabled = true;
+            note.textContent = '正在提交续办申请，请勿重复点击。';
             try {
               const reply = await apiRequest('/platform/requirement-design/command/confirm-design-gaps',
-                {method:'POST', body:{id:result.id, revision:result.resume_design_delivery, accept_uncovered:true}});
+                {method:'POST', timeoutMs:28000, body:{id:result.id, revision:result.resume_design_delivery, accept_uncovered:true}});
               if (!current() || ticket !== generation) return;
               if (reply.id !== result.id || reply.status !== 'prd_only_sync_queued') throw new Error();
               const active = ++generation;
               deliveryInProgress = result.id;
               render(reply);
               window.setTimeout(() => poll(result.id,active),900);
-            } catch (_) {
-              if (current() && ticket === generation) note.textContent = '未能确认续办结果，请刷新原任务核对进度。';
+            } catch (error) {
+              if (!live()) return;
+              if ([401,403,404].includes(error.status)) return inaccessible();
+              checking = false;
+              uncertain = true;
+              note.textContent = '未收到续办回执，正在查询原任务，不会重复提交。';
+              await readDelivery();
             }
           };
         }
@@ -2694,11 +2760,12 @@ window.WorkbenchProject = (() => {
       }
     }
     let deliveryInProgress;
-    async function poll(id, active) {
+    async function poll(id, active, received) {
       if (!current() || !form.isConnected || active !== generation) return;
       let pending = true, fast = false;
       try {
-        const result = await apiRequest('/platform/requirement-design/command?id=' + id);
+        const result = received || await apiRequest('/platform/requirement-design/command?id=' + id,
+          {cache:'no-store', timeoutMs:20000});
         fast = window.WorkbenchCompanion.designPending(result);
         if (!current() || active !== generation) return;
         if (result.id !== id) throw new Error();
@@ -2733,8 +2800,16 @@ window.WorkbenchProject = (() => {
           'qa_completed', 'figma_design_synced', 'draft_writeback_conflict', 'description_changed', 'design_case_link_changed',
           'api_passed', 'api_failed', 'api_generation_failed', 'api_coverage_blocked', 'api_material_changed', 'api_scope_unconfigured',
           'case_sync_target_missing', 'design_waiting_node', 'prd_only_design_ready', 'prd_sync_waiting_node'].includes(result.status);
-      } catch (_) {
-        if (active === generation) output.textContent = '任务状态查询失败，正在重试。';
+      } catch (error) {
+        if (active !== generation || !current()) return;
+        if ([401,403,404].includes(error.status)) {
+          ++generation;
+          resetReading();
+          links.replaceChildren();
+          output.textContent = '原任务已不可访问，请检查账号和权限。';
+          return;
+        }
+        output.textContent = '任务状态查询失败，正在重试。';
       }
       if (pending) window.setTimeout(() => poll(id, active), document.hidden ? 45000 : fast ? 4000 : 12000);
     }

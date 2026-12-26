@@ -433,10 +433,19 @@ window.WorkflowNavigation = (() => {
     let selected='全部', data=[], timer, generation=0, refreshed='', stale=false;
     const current=()=>page.isConnected && profile===currentAccessProfile &&
       activeWorkflow==='ai_practice' && hasPermission('platform.configure') && hasPermission('ui.view');
+    const running=new Set(['lifecycle_pending','smoke_pending','remaining_pending','joint_api_pending',
+      'joint_api_finishing','qa_report_pending','qa_report_publish_pending','qa_report_link_pending','qa_confirmation_pending']);
+    const failed=new Set(['design_failed','design_inputs_changed','failed','agiletc_create_failed',
+      'joint_api_failed','regression_failed','smoke_blocked','lifecycle_blocked','command_blocked']);
     const group=x=>['completed','qa_completed'].includes(x.status)?'已完成':
-      (x.status==='lifecycle_pending'||window.WorkbenchCompanion.designPending(x))?'处理中':
-      ['design_failed','design_inputs_changed','failed','agiletc_create_failed'].includes(x.status)?'异常':'待核对';
-    const labels={prd_design_coverage_pending:'核对用例覆盖',awaiting_design_confirmation:'选择设计材料',
+      failed.has(x.status)?'异常':(running.has(x.status)||window.WorkbenchCompanion.designPending(x))?'处理中':'待核对';
+    const labels={qa_report_publish_pending:'正在归档 QA 报告',qa_report_link_pending:'报告已提交，等待回读飞书链接',
+      qa_confirmation_pending:'等待回读飞书完成时间',qa_report_pending:'执行已结束，正在准备 QA 报告',qa_completed:'QA 验证已回写',
+      smoke_pending:'冒烟执行中',remaining_pending:'后续回归执行中',joint_api_pending:'正在等待接口结果',
+      joint_api_finishing:'冒烟受阻，正在收集接口结果',joint_api_failed:'接口回归失败',
+      joint_api_blocked:'接口回归待核对',regression_failed:'回归失败',smoke_blocked:'冒烟未通过',
+      lifecycle_blocked:'自动跟进已暂停',command_blocked:'任务受阻',qa_report_incomplete:'报告仍有待核对项',
+      prd_design_coverage_pending:'核对用例覆盖',awaiting_design_confirmation:'选择设计材料',
       prd_only_design_ready:'核对同步范围',design_inputs_changed:'材料已变化',design_failed:'生成受阻',
       design_node_pending:'核对设计节点',agiletc_creation_pending:'核对用例集'};
     function draw() {
@@ -454,7 +463,9 @@ window.WorkflowNavigation = (() => {
         element(link,'strong',x.title||'用例设计 · '+x.id.slice(0,8));
         const when=new Date(x.updated_at*1000);
         element(link,'small',Number.isFinite(+when)?dueFormat.format(when):'更新时间待核');
-        element(link,'span',window.WorkbenchCompanion.deliveryNotice(x)||window.WorkbenchCompanion.designProgress(x)||labels[x.status]||group(x));
+        const restricted=!hasPermission('api.view') && window.WorkbenchCompanion.apiSpecific(x);
+        element(link,'span',restricted?'请打开原任务核对进度':
+          window.WorkbenchCompanion.deliveryNotice(x)||window.WorkbenchCompanion.designProgress(x)||labels[x.status]||group(x));
         element(link,'b',stale?'等待刷新':'查看任务 ›');
       }
       if (!refreshed) return;

@@ -535,3 +535,27 @@ def test_design_approval_cannot_request_an_unavailable_review(tmp_path, monkeypa
         jobs.confirm_prd_sync('user',receipt['id'],revision,finish_review=True)
     saved = jobs.confirm_prd_sync('user',receipt['id'],revision)
     assert not saved['review_requested'] and saved['status']=='prd_only_sync_queued'
+
+
+@pytest.mark.parametrize('outer,expected', [
+    ('lifecycle_pending', 'qa_report_pending'),
+    ('lifecycle_blocked', 'lifecycle_blocked'),
+    ('command_blocked', 'command_blocked'),
+    ('qa_completed', 'qa_completed'),
+])
+def test_completed_execution_does_not_finish_design_lifecycle(tmp_path, monkeypatch, outer, expected):
+    monkeypatch.setattr(designs, '_root', lambda: tmp_path)
+    receipt = jobs.enqueue('user', dict(project='p', app_id='app', intent='design_cases', title='T',
+        status='prepare_cases', requirement_id='123', selection=dict(version_case_design=True)))
+    key = receipt.pop('id')
+    receipt.update(status=outer, full_lifecycle=True, lifecycle_status='completed',
+                   lifecycle_execution=dict(status='completed'))
+    with designs._db() as db:
+        db.execute('UPDATE requirement_commands SET result=? WHERE id=?', (json.dumps(receipt), key))
+    assert jobs.recent_design_tasks('user')[0]['status'] == expected
+    result = jobs.read('user', key)
+    assert result['status'] == outer
+    assert result['lifecycle_status'] == expected
+    with designs._db() as db:
+        raw, = db.execute('SELECT result FROM requirement_commands WHERE id=?', (key,)).fetchone()
+    assert json.loads(raw)['lifecycle_status'] == 'completed'

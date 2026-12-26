@@ -245,7 +245,12 @@ def _live_design_retry(db, row, receipt, cache):
 
 
 def design_delivery_view(receipt):
-    """A finished Feishu node is not an AgileTC delivery receipt."""
+    """Project progress for readers without changing the stored worker receipt."""
+    # A successful execution still has a separate report and QA writeback step.
+    stage = receipt.get('status')
+    if receipt.get('lifecycle_status') == 'completed' and stage in (
+            'lifecycle_pending', 'lifecycle_blocked', 'command_blocked', 'qa_completed'):
+        return dict(receipt, lifecycle_status='qa_report_pending' if stage == 'lifecycle_pending' else stage)
     selection = receipt.get('selection') or {}
     if (selection.get('version_case_design') is True and receipt.get('status') == 'completed'
             and receipt.get('design_node') == 'completed'):
