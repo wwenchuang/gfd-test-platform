@@ -430,7 +430,7 @@ window.WorkflowNavigation = (() => {
     const state=element(box,'p','');
     state.setAttribute('role','status');
     const rows=element(box,'div');
-    let selected='全部', data=[], timer, generation=0, refreshed='';
+    let selected='全部', data=[], timer, generation=0, refreshed='', stale=false;
     const current=()=>page.isConnected && profile===currentAccessProfile &&
       activeWorkflow==='ai_practice' && hasPermission('platform.configure') && hasPermission('ui.view');
     const group=x=>['completed','qa_completed'].includes(x.status)?'已完成':
@@ -449,16 +449,17 @@ window.WorkflowNavigation = (() => {
       for (const x of data) {
         if (selected!=='全部' && group(x)!==selected) continue;
         const link=element(rows,'a');
-        link.href='?workbench_view=home&requirement_command='+x.id;
+        if (!stale) link.href='?workbench_view=home&requirement_command='+x.id;
+        else link.setAttribute('aria-disabled','true');
         element(link,'strong',x.title||'用例设计 · '+x.id.slice(0,8));
         const when=new Date(x.updated_at*1000);
         element(link,'small',Number.isFinite(+when)?dueFormat.format(when):'更新时间待核');
-        element(link,'span',window.WorkbenchCompanion.designProgress(x)||labels[x.status]||group(x));
-        element(link,'b','查看任务 ›');
+        element(link,'span',window.WorkbenchCompanion.deliveryNotice(x)||window.WorkbenchCompanion.designProgress(x)||labels[x.status]||group(x));
+        element(link,'b',stale?'等待刷新':'查看任务 ›');
       }
       if (!refreshed) return;
       const count=selected==='全部'?'个人用例任务 '+data.length+' 条':selected+' '+rows.childElementCount+' 条 · 共 '+data.length+' 条';
-      state.textContent=count+(data.length===20?'（最近 20 条）':'')+' · '+refreshed+' 更新';
+      state.textContent=(stale?'连接中断，显示上次记录，正在重试 · ':'')+count+(data.length===20?'（最近 20 条）':'')+' · '+refreshed+' 更新';
       if (!rows.childElementCount) element(rows,'p',data.length?'此分类暂无任务。':'暂无用例设计记录，可在工作台输入飞书需求。');
     }
     for (const key of ['全部','待核对','处理中','异常','已完成']) {
@@ -478,11 +479,20 @@ window.WorkflowNavigation = (() => {
         if (!current() || ticket!==generation) return;
         if (reply.ok===false || !Array.isArray(reply.items)) throw new Error();
         data=reply.items.filter(x=>/^[a-f0-9]{64}$/.test(x?.id||''));
+        stale=false;
         refreshed=dueFormat.format(Date.now());
         draw();
         if(data.some(x=>group(x)==='处理中')) timer=setTimeout(load,document.hidden?60000:12000);
-      } catch (_) {
+      } catch (error) {
         if(ticket!==generation)return;
+        if (current() && data.length && !error.status &&
+            (error.name==='TypeError' || error.message?.startsWith('请求超时'))) {
+          stale=true;
+          draw();
+          timer=setTimeout(load,document.hidden?60000:12000);
+          return;
+        }
+        stale=false;
         data=[]; refreshed=''; draw();
         state.textContent='未能读取任务，请检查权限或刷新。';
       } finally {if(ticket===generation)refresh.disabled=false;}
@@ -490,7 +500,7 @@ window.WorkflowNavigation = (() => {
     refresh.onclick=load;
     page.addEventListener('workbench:section-selected',e=>{
       if(e.detail==='history') void load();
-      else {generation++;clearTimeout(timer);}
+      else {generation++;clearTimeout(timer);refresh.disabled=false;}
     });
   }
   function attach(page) {

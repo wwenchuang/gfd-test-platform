@@ -7,7 +7,7 @@ import re
 
 from . import agiletc_requirement_sync as agiletc, case_platform_service as case_platform
 from . import feishu_development_design as generation
-from . import feishu_project_client as project
+from . import feishu_project_client as project, design_case_links
 from . import requirement_coverage, requirement_design, requirement_design_review, requirement_intake
 from . import workbench_design_materials as materials
 from .feishu_prd_first import QUALITY_GAPS
@@ -486,14 +486,17 @@ def read_feishu_status(owner, username, identifier):
         return dict(id=identifier, status='unverified', reason='design_scope_unverified')
     case_fields = []
     document_fields = []
-    if expected and can_resume_design_only(receipt, row[3]):
+    checkpoint = receipt.get('delivery_checkpoint') or {}
+    submitted = receipt.get('status') == 'draft_writeback_conflict' and checkpoint.get('phase') == 'submitted'
+    resumable = can_resume_design_only(receipt, row[3])
+    if expected and (resumable or submitted):
         try:
             policies = json.loads(Path(os.environ['MIDSCENE_REQUIREMENT_COMMAND_POLICY']).read_text())
             policy = version_case_policy(policies[project_key], app, story, expected)
             fields = policy.get('case_link_fields')
-            if (not (policy.get('agiletc') or {}).get('case_id') and isinstance(fields, list)
+            if ((submitted or not (policy.get('agiletc') or {}).get('case_id')) and isinstance(fields, list)
                     and fields and all(isinstance(k, str) and KEY.fullmatch(k) for k in fields)):
-                if receipt['status'] != 'version_design_scope_changed' or receipt.get('confirmed_criteria'):
+                if resumable and (receipt['status'] != 'version_design_scope_changed' or receipt.get('confirmed_criteria')):
                     document_fields = [materials.document_field(cfg, policy), 'description']
                     document_fields.extend(cfg[k] for k in ('scenario_field', 'revision_field') if k in cfg)
                 case_fields = fields
@@ -511,7 +514,7 @@ def read_feishu_status(owner, username, identifier):
     versions = _design_versions(item)
     node, active, problem = _node_scope(item, account)
     recovery = dict(available=False)
-    if (case_fields and expected in versions and node and active and not problem
+    if (resumable and case_fields and expected in versions and node and active and not problem
             and not node.get('actual_finish_time') and design == dict(status='active', owner='assigned')
             and not _existing_link(item, case_fields)):
         recovery = dict(available=True, planning_version_ids=versions, design_node_id=str(node['id']),
@@ -534,7 +537,31 @@ def read_feishu_status(owner, username, identifier):
                 recovery = dict(available=False, reason='prd_document_unverified')
         elif receipt['status'] != 'version_design_scope_changed' or receipt.get('confirmed_criteria'):
             recovery = dict(available=False, reason='prd_document_unverified')
-    return dict(id=identifier, status='checked', expected_version=expected, current_version=actual,
+    extra = {}
+    if submitted:
+        extra['link_state'] = 'unverified'
+        if case_fields and not problem and expected in versions and design.get('owner') == 'assigned':
+            try:
+                values = design_case_links.values(item, case_fields)
+                if all(value == '' for value in values.values()):
+                    extra['link_state'] = 'empty'
+                elif None not in values.values():
+                    extra['link_state'] = 'populated'
+            except ValueError:
+                pass
+    if submitted or (receipt.get('design_node') == 'completed' and receipt.get('status') == 'completed'):
+        from .requirement_qa_report import QA_NAMES
+        from .my_test_versions import _link
+        if not issue and expected and not problem and design.get('owner') == 'assigned':
+            extra['story_link'] = _link(item, 'story', story)
+        workflow = item.get('workflow_infos')
+        nodes = workflow.get('workflow_nodes') if isinstance(workflow, dict) else None
+        if isinstance(nodes, list) and all(isinstance(n, dict) for n in nodes):
+            qa = [n.get('name') for n in nodes if ''.join(str(n.get('name')).lower().split()) in QA_NAMES]
+            extra['smoke'] = _node_snapshot(item, '测试冒烟', account)
+            extra['qa'] = (_node_snapshot(item, qa[0] if qa else 'QA测试环境验证', account)
+                           if len(qa) <= 1 else dict(status='unverified'))
+    return dict(id=identifier, status='checked', expected_version=expected, current_version=actual, **extra,
                 story=story, current_versions=versions, recovery=recovery, version_issue=issue, design=design,
                 review=_node_snapshot(item, CASE_REVIEW, account, receipt.get('review_node_id')))
 
@@ -685,11 +712,10 @@ def _design_fields_revision(cfg, policy, item):
 
 
 def _existing_link(item, keys):
-    for key in keys:
-        matches = [field for field in item.get('fields') or [] if field.get('field_key') == key]
-        if len(matches) > 1 or (matches and matches[0].get('field_value') not in (None, '', [])):
-            return True
-    return False
+    try:
+        return any(design_case_links.values(item, keys).values())
+    except ValueError:
+        return True
 
 
 def _design_versions(item):
@@ -1139,7 +1165,13 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         confirmation = _sync_revision(cfg, policy, prior, evidence, item, node['id'],
                                       selected.links, frozen, cases, target)
         if prior.get('prd_sync_approved_revision') != confirmation:
-            return dict(evidence, status='prd_only_design_ready', prd_sync_confirmation_revision=confirmation)
+            from .requirement_command_jobs import CASE_REVIEW
+            snapshot = _node_snapshot(item, CASE_REVIEW, headers.get('X-USER-KEY'), prior.get('review_node_id'))
+            review_option = snapshot['status']
+            if review_option in ('waiting', 'active') and snapshot['owner'] != 'assigned':
+                review_option = 'not_assigned'
+            return dict(evidence, status='prd_only_design_ready', review_option=review_option,
+                        prd_sync_confirmation_revision=confirmation)
     if not active and not (pending and finished):
         return dict(evidence, status='design_waiting_node' if selected.links else 'prd_sync_waiting_node')
     if not (bound or auto):
@@ -1182,16 +1214,14 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
 
     def field_case_ids(latest):
         ids = set()
-        for key in case_fields:
-            value = _value(latest['fields'], key)
-            url = value.get('link') if isinstance(value, dict) else value
+        for url in design_case_links.values(latest, case_fields).values():
             if not url:
                 continue
             link = CASE_LINK.fullmatch(url) if isinstance(url, str) else None
             if not link:
-                raise ValueError('draft_writeback_conflict')
+                raise ValueError('case_link_different')
             if auto and url.split('/')[4] != str(target['product_line_id']):
-                raise ValueError('draft_writeback_conflict')
+                raise ValueError('case_link_different')
             ids.add(int(link[1]))
         return ids
 
@@ -1200,7 +1230,7 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     def verified(*, finishing=False):
         latest = verified_scope(finishing=finishing)
         if field_case_ids(latest) - {case_id}:
-            raise ValueError('draft_writeback_conflict')
+            raise ValueError('case_link_different')
         return latest
 
     try:
@@ -1210,7 +1240,7 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
                 return dict(evidence, status='draft_writeback_conflict')
             linked_ids = field_case_ids(current)
             if len(linked_ids) > 1:
-                raise ValueError('draft_writeback_conflict')
+                raise ValueError('case_link_different')
             requirement_url = f"https://project.feishu.cn/{current['simple_name']}/story/detail/{story}"
             if not FEISHU_LINK.fullmatch(requirement_url):
                 raise _ScopeChanged('design_scope_unverified')
@@ -1241,24 +1271,15 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         if pending and pending['phase'] == 'submitted':
             url = agiletc.readback_bound_case(policy['agiletc'], policy['requirement_url'], story, clean_cases)
             if not url:
-                raise ValueError('draft_writeback_conflict')
+                raise ValueError('case_link_agiletc_mismatch')
             current = verified(finishing=finished)
-            if not _linked(current, case_fields, url):
-                def empty_target():
-                    latest = verified()
-                    for key in case_fields:
-                        matches = [f for f in latest['fields'] if f.get('field_key') == key]
-                        if len(matches) != 1 or 'field_value' not in matches[0]:
-                            raise ValueError('draft_writeback_conflict')
-                    if _existing_link(latest, case_fields) and not _linked(latest, case_fields, url):
-                        raise ValueError('draft_writeback_conflict')
-                    return latest
+            if design_case_links.missing(current, case_fields, url):
                 if finished:
-                    raise ValueError('draft_writeback_conflict')
-                _sync_and_writeback(cfg, story, policy, case_fields, headers, payload, empty_target, prior_url=url)
+                    raise ValueError('case_link_finished')
+                _sync_and_writeback(cfg, story, policy, case_fields, headers, payload, verified, prior_url=url)
         else:
             if finished:
-                raise ValueError('draft_writeback_conflict')
+                raise ValueError('case_link_finished')
             write_policy = policy
             if 'worker_lease' in row:
                 from .requirement_command_jobs import checkpoint_delivery
@@ -1295,6 +1316,8 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     except _ScopeChanged as error:
         return dict(evidence, status=str(error), reason=error.reason)
     except ValueError as error:
+        if str(error).startswith('case_link_') or str(error) == 'feishu_case_link_unverified':
+            return dict(evidence, status='draft_writeback_conflict', reason=str(error))
         if str(error) in {'version_design_scope_changed', 'design_inputs_changed', 'draft_writeback_conflict',
                           'design_case_link_changed', 'agiletc_binding_ambiguous', 'agiletc_scope_mismatch'}:
             return dict(evidence, status=str(error))

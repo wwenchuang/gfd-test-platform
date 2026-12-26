@@ -319,6 +319,8 @@ def recent_design_tasks(owner):
                       else receipt.get('lifecycle_status') or receipt['status'])
             item = dict(id=row['id'], title=receipt.get('title') or row['story'],
                         status=status, updated_at=row['last_update'])
+            if status == 'draft_writeback_conflict':
+                item['reason'] = receipt.get('reason')
             progress.snapshot(db, row, item, history=False)
             items.append(item)
         return items
@@ -568,6 +570,7 @@ def confirm_design_gaps(owner, identifier, revision):
         if _submitted_design_retry(row, value) == revision:
             # Keep the original approval and submitted checkpoint intact. The worker
             # rechecks scope and original content before writing only a missing link.
+            value.pop('reason', None)
             value.update(status='prd_only_sync_queued', updated_at=int(time.time()),
                          delivery_retry_count=value.get('delivery_retry_count', 0) + 1)
             db.execute('UPDATE requirement_commands SET result=?,due=0 WHERE id=? AND owner=?',
@@ -639,6 +642,9 @@ def _confirm_prd(owner, identifier, revision, *, publish, finish_review=False):
             return _receipt(row)
         if prior["status"] != ready:
             raise ValueError("任务已继续处理，请刷新进度")
+        if (publish and (finish_review or prior.get('full_lifecycle')) and
+                prior.get('review_option') not in (None, 'waiting', 'active')):
+            raise ValueError("当前没有可由你处理的独立评审节点，请先核对飞书流程")
         # Keep a running worker's lease. Its result writer checks for a concurrent approval.
         scheduled = prior.get("updated_at", 0) + 300
         due = 0 if row["due"] in (scheduled, TERMINAL_DUE) else row["due"]
@@ -981,7 +987,11 @@ def _finish_review_node(cfg, story, fetch, headers, *, expected_id=None):
 
 
 def _linked(item, fields, url):
-    return all(_value(item["fields"], field) in (url, {"link": url, "text": url}) for field in fields)
+    from . import design_case_links
+    try:
+        return bool(url) and not design_case_links.missing(item, fields, url)
+    except ValueError:
+        return False
 
 
 def _sync_and_writeback(cfg, story, policy, fields, headers, design, fetch, prior_url=None):
@@ -990,11 +1000,13 @@ def _sync_and_writeback(cfg, story, policy, fields, headers, design, fetch, prio
     options = {"before_save": policy["_before_case_save"]} if "_before_case_save" in policy else {}
     url = prior_url or sync_bound_case(policy["agiletc"], policy["requirement_url"],
                                       story, design["result"]["cases"], **options)
+    from . import design_case_links
     current = fetch()
-    if not _linked(current, fields, url):
+    pending = design_case_links.missing(current, fields, url)
+    if pending:
         path = f"/open_api/{cfg['project_key']}/work_item/story/{story}"
         project.project_put_item(path, {"update_fields": [
-            {"field_key": field, "field_value": url} for field in fields
+            {"field_key": field, "field_value": url} for field in pending
         ]}, headers=headers)
     if not _linked(fetch(), fields, url):
         raise ValueError("feishu_case_link_unverified")
@@ -1838,7 +1850,7 @@ def _tick_claimed(row, now, configs, policies):
                 'design_inputs_changed', 'prd_design_coverage_pending', 'awaiting_materials', 'awaiting_design_confirmation'):
             prior['previous_gap_approval'] = prior.pop('design_gap_approval')
         # Confirmation prompts apply to the current draft only.
-        for key in ("reason", "materials", "confirmation_revision", "prd_sync_confirmation_revision",
+        for key in ("reason", "materials", "confirmation_revision", "prd_sync_confirmation_revision", "review_option",
                     "figma_candidates", "section_design_pin"):
             prior.pop(key, None)
         if result["status"] not in {"prd_only_design_synced", "design_node_pending"} and not (

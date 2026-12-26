@@ -167,3 +167,24 @@ def test_no_inference_for_changed_or_ambiguous_table_rows(edit):
         docs[0]['id'] = 'P9'
     layout = model._source_layout(docs, docs, images)
     assert all(k not in layout for k in ('P1.5','P1.6','P1.7','P2.2'))
+
+
+def test_same_source_review_formats_do_not_require_another_model_call(monkeypatch):
+    docs = [dict(id='P1', text='成功后发奖；取消则不扣积分；客服复核申请')]
+    rules = [rule('P1','奖励发放成功')]
+    output, receipt, calls = invoke(monkeypatch,docs,rules,[
+        {' P1.1 ':{'rule_ids':['P1-1']}, 'P1.2':' app ', 'P1.3':['operations']}])
+    assert len(calls) == 1 and receipt['completed']
+    assert receipt['links'] == {'P1.1':['P1-1'],'P1.2':['P1-2'],'P1.3':['P1-3']}
+    assert [row['domain'] for row in output] == ['app','app','operations']
+
+
+@pytest.mark.parametrize('bad', [{'rule_ids':['P2-1']}, {'rule_ids':['app']}, ['app','uncertain'],
+                                 {'rule_ids':['P1-1'],'comment':'private'}, ['context'], ' uncertain '])
+def test_review_normalization_cannot_invent_a_rule_or_drop_a_condition(monkeypatch, bad):
+    docs = [dict(id='P1',text='成功后发奖；取消则不扣积分')]
+    rules = [rule('P1','成功后发奖')]
+    reply = {'P1.2':bad}
+    _, receipt, _ = invoke(monkeypatch,docs,rules,[reply,reply])
+    assert not receipt['completed'] and receipt['pending'] == ['P1.2']
+    assert 'private' not in str(receipt)

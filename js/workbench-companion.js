@@ -11,7 +11,7 @@ globalThis.WorkbenchCompanion = (() => {
   const phases = [['smoke','冒烟'], ['regression','回归']];
   const attention = new Set(['failed','preflight_blocked','interrupted','blocked']);
   const tasks = {
-    joint_api_blocked:'核对本版接口范围与执行权限', joint_api_failed:'查看失败的接口',
+    draft_writeback_conflict:'核对用例同步进度', joint_api_blocked:'核对本版接口范围与执行权限', joint_api_failed:'查看失败的接口',
     awaiting_materials:'补齐需求材料', awaiting_figma:'补充设计稿', awaiting_design_confirmation:'确认是否先按需求文档生成',
     case_sync_target_missing:'关联用例集', prd_only_design_ready:'确认用例是否可以同步',
     prd_design_coverage_pending:'核对遗漏的测试点', case_review_blocked:'核对评审意见',
@@ -42,6 +42,32 @@ globalThis.WorkbenchCompanion = (() => {
   function scopeReason(reason) {
     return typeof reason === 'string' && Object.hasOwn(scopeReasons, reason)
       ? scopeReasons[reason] : tasks.version_design_scope_changed;
+  }
+  function syncChoice(receipt) {
+    const option = receipt.review_option;
+    const review = !receipt.design_only_recovery && (option == null || option === 'active' || option === 'waiting');
+    const hint = option === 'not_configured' ? '飞书流程没有独立评审节点' :
+      option === 'completed' ? '评审节点已完成' : option === 'not_assigned' ?
+      '评审负责人未匹配当前账号' : '未能确认唯一评审节点';
+    if (receipt.full_lifecycle) {
+      return review ? {label:'同步并继续全流程', note:'同步设计后将按原计划跟进评审、冒烟、接口和回归。'} :
+        {note:hint + '，已暂停全流程，请重新核对飞书状态。'};
+    }
+    return {label:receipt.figma_frame_count > 0 ? '仅同步用例并完成设计' : '确认无设计稿并同步',
+      review, note:review || receipt.design_only_recovery ? '' : hint + '，本次只完成设计。'};
+  }
+  function deliveryNotice(result) {
+    if (result?.status !== 'draft_writeback_conflict') return '';
+    switch (result.reason) {
+      case 'case_link_unverified': return '没有读到可核实的用例链接栏，请核对设计节点和字段权限';
+      case 'case_link_ambiguous': return '用例链接栏无法唯一确定，请核对字段配置';
+      case 'case_link_inconsistent': return '需求页和节点的链接不一致，请刷新飞书后核对';
+      case 'case_link_different': return '已有其他链接或格式不符，已保留原值';
+      case 'case_link_finished': return '设计节点已结束，请核对原链接和交付记录';
+      case 'case_link_agiletc_mismatch': return 'AgileTC 内容未通过回读，请核对原用例集';
+      case 'feishu_case_link_unverified': return '飞书链接写入后未核实，请先回读再决定是否续办';
+      default: return '用例同步暂停，请核对 AgileTC 内容和飞书链接';
+    }
   }
   function designReason(reason) {
     if (typeof reason !== 'string') return '';
@@ -352,7 +378,7 @@ globalThis.WorkbenchCompanion = (() => {
       next = '核对独立接口失败记录和本版联测范围';
       flag = true;
     } else if (pending) {
-      next = scopeNotice(pending) || designFailure(pending) || tasks[pending.lifecycle_status] || tasks[pending.status];
+      next = scopeNotice(pending) || deliveryNotice(pending) || designFailure(pending) || tasks[pending.lifecycle_status] || tasks[pending.status];
       flag = true;
     } else if (item.status === 'blocked') {
       next = '检查任务暂停原因';
@@ -542,5 +568,5 @@ globalThis.WorkbenchCompanion = (() => {
       }
     };
   }
-  return {designStages,designProgress,designPending,gapAction,designQuery,apiSpecific,scopeNotice,scopeReason,designReason,designFailure,validCaseUrl,designRecovery,designNotes,designSections,apiDesignLink,checkedJoint,jointRun,releaseReview,checkedBatch,apiStatus,apiLabel,parse,resolve,storyLink,assessment,summary,releaseNumber,buildScope,states,names};
+  return {syncChoice,deliveryNotice,designStages,designProgress,designPending,gapAction,designQuery,apiSpecific,scopeNotice,scopeReason,designReason,designFailure,validCaseUrl,designRecovery,designNotes,designSections,apiDesignLink,checkedJoint,jointRun,releaseReview,checkedBatch,apiStatus,apiLabel,parse,resolve,storyLink,assessment,summary,releaseNumber,buildScope,states,names};
 })();

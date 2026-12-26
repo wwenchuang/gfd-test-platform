@@ -837,11 +837,12 @@ table 给出了原文行号、已逐列匹配的原表行、图片归档摘要�
         record['request_id']=model._metadata_string(request)
         if focus and isinstance(meta,dict) and model._metadata_string(meta.get('id')):
             record['response_id']=meta['id']
-        if (not isinstance(reply, dict) or set(reply)!={'links'} or not isinstance(reply['links'],dict)
-                or reply['links'].keys()-set(page)):
+        votes = (model._source_votes(reply['links'], dict.fromkeys(page))
+                 if isinstance(reply, dict) and set(reply) == {'links'} else None)
+        if votes is None:
             record['reason']='invalid_mapping'
             return {}
-        return reply['links']
+        return votes
 
     def normalize(key, value):
         ref=key.partition('.')[0]

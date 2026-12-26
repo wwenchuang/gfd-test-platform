@@ -373,7 +373,7 @@ def _project_joint(receipt, execution, owner, project, story, version, app, poli
 
 def summarize_command(receipt, *, include_api=False, joint_context=None):
     fields = ('id', 'status', 'agiletc_url', 'updated_at', 'materials', 'case_count', 'design_node', 'reason',
-              'full_lifecycle', 'lifecycle_status', 'design_only_recovery',
+              'full_lifecycle', 'lifecycle_status', 'design_only_recovery', 'review_option',
               'prd_sync_confirmation_revision', 'evidence_changed', 'delivery_unverified', 'completed_design_delivery')
     if include_api and joint_context is None:
         fields += ('api_execution_id', 'api_execution_type', 'api_execution_source',

@@ -1250,6 +1250,24 @@ def _dense_source_pages(keys, by_ref, budget):
     return [keys[:cut], keys[cut:]]
 
 
+def _source_votes(votes, expected):
+    """Normalize transport-only variants. Never interpret text or invent a rule ID."""
+    clean = _review_bindings(votes, expected, allow_missing=True)
+    if clean is None:
+        return None
+    for key, value in clean.items():
+        if isinstance(value, str):
+            clean[key] = value.strip()
+        elif isinstance(value, list) and len(value) == 1 and value[0] in ('app', 'operations', 'uncertain', 'context'):
+            clean[key] = value[0]
+        elif (isinstance(value, dict) and set(value) == {'rule_ids'}
+              and isinstance(value['rule_ids'], list) and value['rule_ids']
+              and all(isinstance(r, str) and re.fullmatch(r'[PV][0-9]+-[0-9]+', r.strip()) for r in value['rule_ids'])):
+            # The regular reference validator still checks every ID against this source.
+            clean[key] = value['rule_ids']
+    return clean
+
+
 def _source_recheck_detail(reason, vote):
     """Classify only structure observed on this read. Never replay the raw reply."""
     if reason not in ('invalid_decision', 'invalid_reference'):
@@ -1406,10 +1424,10 @@ decision_scope 给出各段原句和可以判为背景的编号。context_allowe
         votes = reply.get('links') if isinstance(reply, dict) else None
         if not isinstance(votes, dict) or (recheck and set(reply) != {'links'}):
             failed.update(dict.fromkeys(page, 'invalid_mapping'))
-        elif votes.keys() - page.keys():
+        elif (clean_votes := _source_votes(votes, page)) is None:
             failed.update(dict.fromkeys(page, 'unexpected_keys'))
         else:
-            mapping.update(votes)
+            mapping.update(clean_votes)
 
     def reconcile(proposed, confirmed=()):
         # Keep the exact source and rule IDs on both reads, including repeated-rule checks.
@@ -1466,7 +1484,7 @@ deferred 仍须逐项复核并明确返回类型。
 未提取时用 app 或 operations 记录原句，后续仅能设计待确认的观察项。不要自行回答原文问题。
 只有同一来源中实际存在且表达完整的规则才能引用。不要使用其他段落或未出现在本次 rules 中的编号。""")
         attempt['request_id'] = _metadata_string(identifier)
-        revised = response.get('links') if isinstance(response, dict) else None
+        revised = _source_votes(response.get('links'), pending) if isinstance(response, dict) else None
         if (not isinstance(revised, dict) or not revised or revised.keys() - pending.keys()
                 or set(response) != {'links'}):
             return first
@@ -1525,8 +1543,8 @@ deferred 仍须逐项复核并明确返回类型。
             final['request_id'] = _metadata_string(tag)
             if not isinstance(answer, dict) or set(answer) != {'links'} or not isinstance(answer['links'], dict):
                 return candidate
-            fixes = answer['links']
-            if not fixes or fixes.keys() - todo.keys():
+            fixes = _source_votes(answer['links'], todo)
+            if not fixes:
                 return candidate
             corrected = reconcile({**combined, **fixes}, confirmed)
             left = set(corrected[1]['pending']) | set(corrected[1].get('deferred', {}))

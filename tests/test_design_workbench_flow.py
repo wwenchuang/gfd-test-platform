@@ -205,6 +205,7 @@ def test_description_and_below_threshold_approval_end_to_end(tmp_path,monkeypatc
         fetch()
         events.append(name)
         return 'completed'
+    real_writeback = jobs._sync_and_writeback
     monkeypatch.setattr(jobs,'_sync_and_writeback',sync)
     monkeypatch.setattr(jobs,'_finish_node',finish)
     if disconnect:
@@ -228,6 +229,7 @@ def test_description_and_below_threshold_approval_end_to_end(tmp_path,monkeypatc
             monkeypatch.setattr(flow.agiletc,'readback_bound_case',lambda *a:None)
             stalled,due=tick(due)
             assert due==jobs.TERMINAL_DUE and stalled['status']=='draft_writeback_conflict'
+            assert stalled['reason'] == 'case_link_agiletc_mismatch'
             retry=jobs.read('user',key)['resume_design_delivery']
             for changes in [dict(review_requested=True),dict(full_lifecycle=True),
                             dict(delivery_checkpoint=dict(stalled['delivery_checkpoint'],phase='reading'))]:
@@ -240,6 +242,16 @@ def test_description_and_below_threshold_approval_end_to_end(tmp_path,monkeypatc
             with pytest.raises(ValueError):
                 jobs.confirm_design_gaps('user',key,retry)
             monkeypatch.setattr(flow.agiletc,'readback_bound_case',lambda *a:url)
+            # Feishu omits the empty link on the story but returns it on the design form.
+            item['fields'].pop()
+            form = dict(field_key='all_cases',field_type_key='link',field_value='')
+            item['workflow_infos']['workflow_nodes'][0]['fields'] = [form]
+            def put(path, data, **kwargs):
+                assert data == {'update_fields':[dict(field_key='all_cases',field_value=url)]}
+                assert not form['field_value']
+                form['field_value'] = url
+            monkeypatch.setattr(jobs.project,'project_put_item',put)
+            monkeypatch.setattr(jobs,'_sync_and_writeback',real_writeback)
             due=1000
         done, due = tick(due)
         assert due == jobs.TERMINAL_DUE
@@ -469,3 +481,57 @@ def test_lookup_reads_actual_release_title_without_personal_list(monkeypatch):
     assert result['version_label']=='快速需求2026-11'
     assert result['read_only_reason']=='design_scope_unverified'
     assert not flow.lookup_design('user',[read_only,CFG],LINK)['matches'][0].get('read_only_reason')
+
+
+def test_resume_only_fills_verified_empty_design_fields(monkeypatch):
+    item = story()
+    url = 'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'
+    node = item['workflow_infos']['workflow_nodes'][0]
+    node['fields'] = [dict(field_key='cases', field_type_key='link', field_value='')]
+    item['fields'].append(dict(field_key='other', field_value={'link':url, 'text':'查看全量用例'}))
+    writes = []
+    def update(path, body, **kwargs):
+        writes.append(body['update_fields'])
+        node['fields'][0]['field_value'] = url
+    monkeypatch.setattr(jobs.project, 'project_put_item', update)
+    for _ in range(2):
+        assert jobs._sync_and_writeback(CFG, '123', {}, ['cases', 'other'], {}, {},
+                                        lambda: item, prior_url=url) == url
+    assert writes == [[dict(field_key='cases', field_value=url)]]
+
+
+@pytest.mark.parametrize('issue', ['missing','duplicate','wrong_type','no_value','different','disagree','other_node','bad_value','misleading_label'])
+def test_resume_never_treats_unknown_or_conflicting_fields_as_empty(monkeypatch, issue):
+    item = story()
+    url = 'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'
+    nodes = item['workflow_infos']['workflow_nodes']
+    field = dict(field_key='cases', field_type_key='link', field_value='')
+    nodes[0]['fields'] = [field]
+    if issue == 'missing': nodes[0]['fields'] = []
+    if issue == 'duplicate': nodes[0]['fields'].append(field)
+    if issue == 'wrong_type': field['field_type_key'] = 'text'
+    if issue == 'no_value': field.pop('field_value')
+    if issue == 'different': field['field_value'] = url.replace('/51/', '/52/')
+    if issue == 'bad_value': field['field_value'] = {'text':'hidden'}
+    if issue == 'misleading_label':
+        field['field_value'] = {'link':url, 'text':url.replace('/51/', '/52/')}
+    if issue == 'disagree': item['fields'].append(dict(field, field_value=url))
+    if issue == 'other_node': nodes.append(dict(id='other', name='其他', fields=[dict(field,field_value=url)]))
+    monkeypatch.setattr(jobs.project,'project_put_item',lambda *a, **kw: pytest.fail('unsafe write'))
+    with pytest.raises(ValueError,match='^case_link_'):
+        jobs._sync_and_writeback(CFG, '123', {}, ['cases'], {}, {}, lambda: item, prior_url=url)
+
+
+@pytest.mark.parametrize('option', ['not_configured','unverified','not_assigned','completed'])
+def test_design_approval_cannot_request_an_unavailable_review(tmp_path, monkeypatch, option):
+    monkeypatch.setattr(designs, '_root', lambda: tmp_path)
+    receipt = jobs.enqueue('user',dict(project='p',app_id='app',intent='design_cases',title='T',
+        status='prepare_cases',requirement_id='123',selection=dict(version_case_design=True)))
+    revision = 'b'*64
+    with designs._db() as db:
+        db.execute('UPDATE requirement_commands SET result=?,due=?', (json.dumps(dict(receipt,
+            status='prd_only_design_ready',review_option=option,prd_sync_confirmation_revision=revision)),jobs.TERMINAL_DUE))
+    with pytest.raises(ValueError, match='评审节点'):
+        jobs.confirm_prd_sync('user',receipt['id'],revision,finish_review=True)
+    saved = jobs.confirm_prd_sync('user',receipt['id'],revision)
+    assert not saved['review_requested'] and saved['status']=='prd_only_sync_queued'

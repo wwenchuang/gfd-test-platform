@@ -1538,7 +1538,7 @@ window.WorkbenchProject = (() => {
       draft_writeback_pending: 'PRD 初稿已同步，等待回写核对',
       draft_writeback_unverified: '等待核对飞书用例链接',
       draft_restore_unverified: '等待核对飞书链接恢复',
-      draft_writeback_conflict: '飞书字段已有内容，待核对',
+      draft_writeback_conflict: '用例同步暂停，等待核对',
       awaiting_figma: 'PRD 初稿已保留，等待正式 Figma 画板',
       awaiting_design_confirmation: '需求文档已读，待确认是否先按文档生成',
       design_confirmation_required: '请先在该需求的用例设计任务中确认材料范围，再执行测试。',
@@ -1652,7 +1652,7 @@ window.WorkbenchProject = (() => {
           rows.delete(key);
           step.dataset.seq = key;
           const stamp=new Date(event.updated*1000);
-          const label=window.WorkbenchCompanion.designStages[event.stage]?.replace(/^正在/,'')||
+          const label=window.WorkbenchCompanion.deliveryNotice({status:event.stage,reason:event.reason}) || window.WorkbenchCompanion.designStages[event.stage]?.replace(/^正在/,'')||
             ({queued:'已进入队列',completed:'处理完成',design_failed:'生成受阻',prd_design_coverage_pending:'等待核对用例',
               awaiting_design_confirmation:'等待核对材料',qa_completed:'QA 已完成'})[event.stage]||messages[event.stage]||'任务处理';
           const name = step.querySelector('strong') || line(step,'','strong');
@@ -1981,7 +1981,7 @@ window.WorkbenchProject = (() => {
           agiletc_binding_ambiguous:'找到多个 AgileTC 用例集，请先核对需求关联。',
           agiletc_content_conflict:'AgileTC 已有不同的用例，平台不会覆盖，请核对原内容。',
           design_case_link_changed:'用例链接已变更，请重新核对。',
-          draft_writeback_conflict:'飞书已有不同的用例链接，请重新核对。',
+          draft_writeback_conflict:'用例同步暂停，请核对原内容和当前链接。',
           design_candidate_changed:'待交付的用例已变更，请重新核对。',
           delivery_unverified:'暂时无法核实更新结果，请先核对飞书和 AgileTC 中的实际内容。',
         };
@@ -2060,6 +2060,8 @@ window.WorkbenchProject = (() => {
       control.onclick = async () => {
         if (control.disabled || !visible()) return;
         const active = generation;
+        const delivery = links.querySelector('.wi-delivery');
+        if (delivery) output.textContent = [receipt.title, '上次同步暂停 · ' + window.WorkbenchCompanion.deliveryNotice(receipt)].filter(Boolean).join(' · ');
         control.disabled = true;
         const renew = links.querySelector('[data-renew-completed-design]');
         if (renew) renew.hidden = true;
@@ -2101,6 +2103,33 @@ window.WorkbenchProject = (() => {
             } else {
               line(area, name + ' · ' + states[node.status] + ' · ' +
                 (Object.hasOwn(owners, node.owner) ? owners[node.owner] : '负责人待核实'));
+            }
+          }
+          if (info.link_state) {
+            const text = info.link_state === 'empty' ? '链接栏为空，续办时会先核对 AgileTC 原件' :
+              info.link_state === 'populated' ? '已有内容，续办时只核对原链接并补空栏' : '无法确认链接栏，请核对设计节点和读取权限';
+            if (delivery && info.link_state === 'empty' && matches && info.design?.status === 'active' &&
+                info.design.owner === 'assigned' && receipt.reason !== 'case_link_agiletc_mismatch') {
+              output.textContent = [receipt.title, '飞书设计链接待补充，可核对原用例后回填'].filter(Boolean).join(' · ');
+            }
+            line(area, '设计链接 · ' + text);
+          }
+          for (const [name, node] of [['测试冒烟',info.smoke],['QA 验证',info.qa]]) {
+            if (!node) continue;
+            line(area, name + ' · ' + (node.status === 'not_configured' ? '无独立节点' :
+              Object.hasOwn(states,node.status) ? states[node.status] : '待核实'));
+          }
+          if (matches && planned === receipt.selection?.planning_version_id &&
+              info.design?.owner === 'assigned' && typeof info.story_link === 'string') {
+            const target = window.WorkbenchCompanion.storyLink({id:info.story,link:info.story_link},{id:planned});
+            if (target) {
+              line(area, '打开飞书需求', 'a').href = info.story_link;
+              if (info.design.status === 'completed') {
+                const next = [['评审',info.review],['冒烟',info.smoke],['QA 验证',info.qa]]
+                  .find(([,node]) => node?.status === 'active' && node.owner === 'assigned');
+                const label = next ? '查看本版' + next[0] + '待办' : '查看本版需求与测试记录';
+                line(area, label, 'a').href = '?workbench_view=home' + new URL(target).hash;
+              }
             }
           }
           if (request) offerDesignRecovery(area, control, info, request, active);
@@ -2224,13 +2253,13 @@ window.WorkbenchProject = (() => {
         result.preview ? '预览' : '', result.title, ...(result.nodes || []),
         restricted ? '请核对原任务进度' : independent ? '独立接口执行，仅供参考，不计入需求联测。' :
           draftState || notice || window.WorkbenchCompanion.designProgress(result) ||
-          (result.resume_design_delivery ? '用例已提交，需核对 AgileTC 内容和飞书链接' : '') ||
+          (window.WorkbenchCompanion.deliveryNotice(result) ? '上次同步暂停 · ' + window.WorkbenchCompanion.deliveryNotice(result) : '') ||
           (readbackPending ? 'AgileTC 导出内容与提交版本不一致，飞书回填待核对' : '') ||
           (result.status === 'prd_only_sync_queued' && result.design_gap_approval ? '已确认缺口，等待同步用例设计' : '') ||
           (result.manual_audit && result.design_gap_revision ? '草稿可手动同步，仍有内容待核对' : '') || designError || materialChoice ||
           lifecycleLabels[result.lifecycle_status] || messages[result.lifecycle_status] ||
           lifecycleLabels[result.status] || messages[result.status] || result.status,
-        draftState || notice || restricted || designError || readbackPending || window.WorkbenchCompanion.designReason(result.reason)
+        draftState || notice || restricted || designError || readbackPending || window.WorkbenchCompanion.deliveryNotice(result) || window.WorkbenchCompanion.designReason(result.reason)
           ? '' : result.status === 'design_node_pending' ? messages[result.reason] || result.reason : result.reason,
       ].filter(Boolean).join(' · ');
       const blocked = !restricted && !notice && !result.preview && !draftState &&
@@ -2278,9 +2307,15 @@ window.WorkbenchProject = (() => {
         });
         if (result.status === 'draft_writeback_conflict' && result.design_gap_approval &&
             /^[a-f0-9]{64}$/.test(result.resume_design_delivery || '') && !result.agiletc_url) {
-          const retry = line(links, '核对原用例并继续回填飞书', 'button');
+          const resume = line(links, '', 'section');
+          resume.className = 'wb-intel-panel wi-delivery';
+          resume.setAttribute('aria-label','同步进度');
+          const caseId = result.delivery_checkpoint?.case_id;
+          line(resume, Number.isSafeInteger(caseId) && caseId > 0 ?
+            'AgileTC 用例集 ' + caseId + ' · 飞书待回填' : '已保留原稿 · 飞书待回填', 'strong');
+          const retry = line(resume, '核对原用例并继续回填飞书', 'button');
           retry.type = 'button';
-          const note = line(links, '只核对已提交的用例集。一致后继续完成设计，不重新生成或建库，不覆盖其他链接。');
+          const note = line(resume, '原稿一致时只补空栏，核实后完成设计。不重复建库，不评审或启动测试。', 'p');
           retry.onclick = async () => {
             if (retry.disabled || ticket !== generation || !current()) return;
             retry.disabled = true;
@@ -2359,15 +2394,21 @@ window.WorkbenchProject = (() => {
         }
       }
       if (!notice && !restricted && !result.preview) showDesignCoverage(result);
-      if (!notice && result.status === 'prd_only_design_ready' && /^[a-f0-9]{64}$/.test(result.id || '') &&
+      if (!notice && !restricted && result.status === 'prd_only_design_ready' && /^[a-f0-9]{64}$/.test(result.id || '') &&
           /^[a-f0-9]{64}$/.test(result.prd_sync_confirmation_revision || '')) {
-        line(links, '确认后，平台会在飞书设计节点开始时同步用例并完成该节点。');
+        const choice = window.WorkbenchCompanion.syncChoice(result);
+        if (choice.note) line(links, choice.note);
+        if (choice.label) line(links, '确认后，平台会在飞书设计节点开始时同步用例并完成该节点。');
+        const syncControls = [];
+        const ticket = generation;
         const addSyncAction = (label, finishReview) => {
           const approve = line(links, label, 'button');
           approve.type = 'button';
+          syncControls.push(approve);
           approve.onclick = async () => {
+            if (approve.disabled || !current() || ticket !== generation) return;
             const active = ++generation;
-            approve.disabled = true;
+            syncControls.forEach(control => { control.disabled = true; });
             try {
               const reply = await apiRequest('/platform/requirement-design/command/confirm-prd-sync', {
                 method: 'POST', body: {
@@ -2383,8 +2424,8 @@ window.WorkbenchProject = (() => {
             }
           };
         };
-        addSyncAction(result.figma_frame_count > 0 ? '仅同步用例并完成设计' : '确认无设计稿并同步', false);
-        if (!result.design_only_recovery) addSyncAction('同步并核对飞书用例评审', true);
+        if (choice.label) addSyncAction(choice.label, false);
+        if (choice.review) addSyncAction('同步并核对飞书用例评审', true);
       }
       if (result.selection && !result.selection.version_case_design && !('finish_qa' in result.selection)) {
         const target = {android:'Android', ios:'iOS'}[result.selection.platform];
@@ -2452,6 +2493,11 @@ window.WorkbenchProject = (() => {
         if(uncertain) line(links,result.status==='agiletc_creation_pending' ?
           '用例集创建结果待回读。请保留原任务，避免重复建库。' :
           '先核对飞书回执。只读查询不消耗模型额度，也不会再次提交。','p');
+        if (result.status === 'completed' && result.design_node === 'completed' && !designError &&
+            result.manual_design_delivery && result.manual_design_delivery === result.design_gap_approval?.revision &&
+            window.WorkbenchCompanion.validCaseUrl(result.agiletc_url)) {
+          line(links,'已按人工确认同步设计。审核缺口仍保留，未自动评审或启动测试。可核对飞书查看下一步。','p');
+        }
         addFeishuCheck(result);
       }
       if (/^[a-f0-9]{64}$/.test(result.id || '') && (correction ||
@@ -2678,6 +2724,7 @@ window.WorkbenchProject = (() => {
         }
         if (result.design_gap_revision || (result.saved_gaps_checked && result.status === 'prd_design_coverage_pending') || (result.design_gap_approval &&
             ['design_inputs_changed','command_blocked','prd_design_coverage_pending'].includes(result.status))) return;
+        if (result.status === 'draft_writeback_conflict' && result.material_refresh?.status !== 'queued') return;
         pending = result.material_refresh?.status === 'queued' ||
           (result.full_lifecycle && !['qa_completed', 'lifecycle_blocked'].includes(result.status)) ||
           !['completed', 'joint_api_failed', 'defect_closed', 'smoke_blocked', 'regression_failed', 'regression_unverified', 'stage_changed', 'lifecycle_blocked',

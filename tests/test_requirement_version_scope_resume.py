@@ -270,3 +270,23 @@ def test_design_recovery_cannot_upgrade_unpinned_or_invalid_policy(recovery, sav
     assert "design_sync_policy" not in restored
     assert "prd_sync_approved_revision" not in restored
     assert "review_requested" not in restored
+
+
+def test_read_only_submitted_link_from_design_projection_no_other_nodes(recovery):
+    recovery.persist(status='draft_writeback_conflict', delivery_checkpoint={'phase':'submitted','case_id':51},
+                     full_lifecycle=False, review_requested=False)
+    item = recovery.item
+    item['fields'] = [dict(field_key='planning_version', field_value=[52])]
+    node = item['workflow_infos']['workflow_nodes'][0]
+    node['fields'] = [dict(field_key='case_link', field_type_key='link', field_value='')]
+    item['workflow_infos']['workflow_nodes'] = [node, dict(name='QA测试环境验证', id='qa', owners=['tester'])]
+    before = recovery.rows()
+    status = flow.read_feishu_status('u','qa',recovery.key)
+    assert status['link_state'] == 'empty' and not status['recovery']['available']
+    assert status['smoke']['status'] == 'not_configured' and status['qa']['status'] == 'waiting'
+    node['fields'][0]['field_value'] = 'private-existing-link'
+    status = flow.read_feishu_status('u','qa',recovery.key)
+    assert status['link_state'] == 'populated' and 'private-existing-link' not in str(status)
+    node['fields'].clear()
+    assert flow.read_feishu_status('u','qa',recovery.key)['link_state'] == 'unverified'
+    assert before == recovery.rows()

@@ -259,7 +259,7 @@ window.WorkbenchVersions = (() => {
       const blocked = (result.materials || []).find(row => ['blocked', 'waiting'].includes(row.status));
       const canSelect = result.status === 'awaiting_design_confirmation' && helper.designSections(result).length > 0;
       const retry = helper.designFailure(result);
-      status.textContent = [notice || helper.designProgress(result) || retry || (canSelect ? '待确认共享画布中的画板' : '') ||
+      status.textContent = [notice || helper.deliveryNotice(result) || helper.designProgress(result) || retry || (canSelect ? '待确认共享画布中的画板' : '') ||
         taskStates[result.lifecycle_status] || taskStates[result.status] || '用例任务待核对',
         result.design_only_recovery ? '只继续用例设计' : '',
         !retry && result.case_count ? '已生成 ' + result.case_count + ' 条用例' : '',
@@ -268,7 +268,7 @@ window.WorkbenchVersions = (() => {
       if (taskId.test(result.id || '')) {
         link(actions, !notice && retry ? '打开原任务核对飞书状态' : !notice && canSelect ? '打开原任务选择画板' : '查看用例任务',
           '?workbench_view=home&requirement_command=' + result.id);
-        if (notice || retry) return;
+        if (notice || retry || helper.deliveryNotice(result)) return;
         helper.gapAction(actions, result, apiRequest, reply => {
           item.commands.design_cases = reply;
           show(reply);
@@ -277,7 +277,10 @@ window.WorkbenchVersions = (() => {
         if (hasReview && !result.design_gap_approval && !result.full_lifecycle && !result.design_only_recovery && !['prd_only_design_ready', 'prd_design_coverage_pending',
             'awaiting_design_confirmation','completed'].includes(result.status)) startButton(true);
         if (result.status === 'prd_only_design_ready' && taskId.test(result.prd_sync_confirmation_revision || '')) {
-          const approve = button(actions, result.figma_frame_count > 0 ? '仅同步用例并完成设计' : '确认无设计稿并同步', async () => {
+          const choice = helper.syncChoice(result);
+          if (choice.note) status.textContent += ' · ' + choice.note;
+          if (!choice.label) return;
+          const approve = button(actions, choice.label, async () => {
             approve.disabled = true;
             try {
               const reply = await apiRequest('/platform/requirement-design/command/confirm-prd-sync', {
@@ -303,7 +306,7 @@ window.WorkbenchVersions = (() => {
         if (!next.isConnected) return;
         item.commands.design_cases = result;
         show(result);
-        if (helper.scopeNotice(result)) return;
+        if (helper.scopeNotice(result) || helper.deliveryNotice(result)) return;
         if (!result.design_gap_revision && (helper.designPending(result) ||
             (result.full_lifecycle && !['qa_completed','lifecycle_blocked'].includes(result.status))))
           window.setTimeout(() => poll(id), helper.designPending(result) ? 4000 : 12000);
@@ -405,7 +408,7 @@ window.WorkbenchVersions = (() => {
     add(next, 'h5', '下一步');
     const describe = text => add(next, 'p', text);
     const designJob = item.commands?.design_cases;
-    const notice = helper.scopeNotice(designJob);
+    const notice = helper.scopeNotice(designJob) || helper.deliveryNotice(designJob);
     if (notice && !assessment.issue) {
       describe(notice);
       if (taskId.test(designJob.id || '')) link(next, '查看原任务', '?workbench_view=home&requirement_command=' + designJob.id);
@@ -475,6 +478,14 @@ window.WorkbenchVersions = (() => {
     const manual = (item.steps || []).find(step => step.status === 'todo' && step.mine);
     const url = item.link;
     if (manual && issueUrl.test(url || '')) {
+      if (manual.phase === 'qa' && !item.commands?.qa_report && item.command_configured &&
+          hasPermission('platform.configure') && (currentAccessProfile?.is_superuser ||
+            currentAccessProfile?.scope?.ui_apps === '*')) {
+        describe('QA 验证进行中，先核对本版测试证据和缺陷。准备报告只会填入指令。');
+        button(next,'填写报告指令', () => onCommand('生成 QA 报告 ' + url));
+        link(next,'查看飞书验证节点',url);
+        return;
+      }
       if (manual.phase === 'review') {
         describe('请核对已有用例和需求的对应关系。评审时无需重新生成。');
         const caseUrl = item.agiletc_url || designJob?.agiletc_url || item.commands?.run_tests?.agiletc_url;
@@ -653,7 +664,7 @@ window.WorkbenchVersions = (() => {
         const [intent, receipt] = latest;
         link(controls, '查看当前测试任务', '?workbench_view=home&requirement_command=' + receipt.id);
         const status = !hasPermission('api.view') && helper.apiSpecific(receipt) ? '' :
-          helper.scopeNotice(receipt) || helper.designFailure?.(receipt) || taskStates[receipt.status];
+          helper.scopeNotice(receipt) || helper.deliveryNotice(receipt) || helper.designFailure?.(receipt) || taskStates[receipt.status];
         add(actions, 'p', [taskNames[intent], status].filter(Boolean).join(' · '), 'workbench-version-meta');
         if (receipt.status === 'awaiting_materials') {
           for (const material of (receipt.materials || []).filter(check => check.status === 'blocked')) {

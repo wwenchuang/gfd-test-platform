@@ -2450,3 +2450,94 @@ test('overview read failure can be retried on a deep link without resubmitting t
   await page.locator('.desk-summary').getByText('暂无可汇总的个人需求。').waitFor();
   assert.equal(reads,2);
 });
+
+test('手机续办区分未回读与真实冲突，核对空栏不重复生成或同步', async t=>{
+  const id='a'.repeat(64);
+  const pendingDesign={id,status:'draft_writeback_conflict',reason:'case_link_unverified',title:'设计续办',
+    selection:{version_case_design:true,planning_version_id:'52'},delivery_checkpoint:{phase:'submitted',case_id:51},
+    design_gap_approval:{revision:'c'.repeat(64)},resume_design_delivery:'e'.repeat(64)};
+  const {page}=await open(t,{width:390,pendingDesign,search:'?workbench_view=home&requirement_command='+id});
+  const posts=[];
+  page.on('request',req=>{ if(req.method()==='POST') posts.push(req.url()); });
+  await page.route('**/requirement-design/command/feishu-status*',route=>route.fulfill({json:{
+    id,status:'checked',expected_version:'52',current_version:'52',version_issue:null,link_state:'empty',
+    design:{status:'active',owner:'assigned'},review:{status:'not_configured'},smoke:{status:'not_configured'},
+    qa:{status:'waiting'},story:'123',story_link:'https://project.feishu.cn/team/story/detail/123'}}));
+  await page.getByText(/没有读到可核实的用例链接栏/).first().waitFor();
+  const panel=page.getByRole('region',{name:'同步进度'});
+  await panel.getByText(/AgileTC 用例集 51/).waitFor();
+  await page.getByRole('button',{name:'重新核对飞书状态'}).click();
+  await page.getByText(/链接栏为空/).waitFor();
+  await page.getByText('测试冒烟 · 无独立节点').waitFor();
+  await page.getByText(/飞书设计链接待补充/).waitFor();
+  assert.equal(await page.getByText(/没有读到可核实的用例链接栏/).count(),0);
+  assert.equal(await panel.evaluate(el=>el.scrollWidth>el.clientWidth+1),false);
+  assert.equal(await page.getByText(/飞书字段已有内容|case_link_unverified/).count(),0);
+  assert.deepEqual(posts,[]);
+});
+
+test('仅设计交付后只读定位到同版 QA 待办，不启动评审或联测',async t=>{
+  const id='a'.repeat(64), approval='b'.repeat(64);
+  const pendingDesign={id,status:'completed',design_node:'completed',case_count:5,manual_design_delivery:approval,
+    design_gap_approval:{revision:approval},selection:{version_case_design:true,planning_version_id:'52'},
+    design:{status:'design_completed'},agiletc_url:'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'};
+  const {page}=await open(t,{pendingDesign,search:'?workbench_view=home&requirement_command='+id});
+  await page.route('**/requirement-design/command/feishu-status*',route=>route.fulfill({json:{
+    id,status:'checked',expected_version:'52',current_version:'52',version_issue:null,design:{status:'completed',owner:'assigned'},
+    review:{status:'not_configured'},smoke:{status:'not_configured'},qa:{status:'active',owner:'assigned'},
+    story:'123',story_link:'https://project.feishu.cn/team/story/detail/123'}}));
+  await page.getByText(/未自动评审或启动测试/).waitFor();
+  await page.getByRole('button',{name:'重新核对飞书状态'}).click();
+  assert.equal(await page.getByRole('link',{name:'查看本版QA 验证待办'}).getAttribute('href'),
+    '?workbench_view=home#qa-story=team/123/52');
+});
+
+test('任务中心断网保留只读旧内容，恢复可打开，权限变化后立即清空',async t=>{
+  const {page}=await open(t,{width:390});
+  const item={id:'c'.repeat(64),title:'设计卡片',status:'draft_writeback_conflict',reason:'case_link_different'};
+  let state='ok';
+  await page.route('**/requirement-design/design-tasks',route=>state==='offline'?route.abort():
+    state==='forbidden'?route.fulfill({status:403,json:{error:'forbidden'}}):route.fulfill({json:{ok:true,items:[item]}}));
+  await page.getByRole('button',{name:'全部导航'}).click();
+  await page.getByRole('navigation',{name:'平台导航'}).getByRole('button',{name:'执行记录',exact:true}).click();
+  const center=page.getByRole('region',{name:'用例任务中心'});
+  const reload=center.getByRole('button',{name:'刷新进度'});
+  await center.getByRole('link',{name:/已有其他链接/}).waitFor();
+  state='offline';
+  await reload.click();
+  await center.getByText(/连接中断/).waitFor();
+  await center.getByText('设计卡片').waitFor();
+  assert.equal(await center.locator('a[href]').count(),0);
+  state='ok';
+  await reload.click();
+  await center.getByRole('link',{name:/已有其他链接/}).waitFor();
+  state='forbidden';
+  await reload.click();
+  await center.getByText(/未能读取任务/).waitFor();
+  assert.equal(await center.getByText('设计卡片').count(),0);
+});
+
+test('没有评审节点只提供设计同步，已提交全流程的按钮明确说明范围',async t=>{
+  const draft={id:'c'.repeat(64),title:'用例设计',status:'prd_only_design_ready',review_option:'not_configured',
+    prd_sync_confirmation_revision:'7'.repeat(64)};
+  const {page}=await open(t,{search:'?workbench_view=home&requirement_command='+draft.id,pendingDesign:draft});
+  await page.getByText(/飞书流程没有独立评审节点/).waitFor();
+  await page.getByRole('button',{name:'确认无设计稿并同步'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'同步并核对飞书用例评审'}).count(),0);
+  Object.assign(draft,{review_option:'waiting',full_lifecycle:true});
+  await page.reload();
+  await page.getByRole('button',{name:'同步并继续全流程'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'确认无设计稿并同步'}).count(),0);
+});
+
+test('飞书直接进入 QA 验证时，下一步能准备报告且不代为提交',async t=>{
+  const item=storyItem();
+  item.steps=[{...item.steps[0],status:'done'},{phase:'qa',label:'QA测试环境验证',mine:true,status:'todo'}];
+  const {page}=await open(t,{search:'?workbench_view=requirements',versionResponses:[[storyVersion(item)]]});
+  const posts=[];
+  page.on('request',req=>{if(req.method()==='POST') posts.push(req.url());});
+  await page.getByRole('region',{name:'下一步'}).getByRole('button',{name:'填写报告指令'}).click();
+  assert.equal(
+    await page.locator('input,textarea').evaluateAll((inputs,value)=>inputs.filter(el=>el.value===value).length,'生成 QA 报告 '+item.link),1);
+  assert.deepEqual(posts,[]);
+});
