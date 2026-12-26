@@ -1244,7 +1244,7 @@ function attachRequirementDesign(page,current){
       }finally{if(active())button.disabled=platform.disabled=false;}
     };
   }
-  function renderScenarioReview(row,result){
+  function renderScenarioReview(row,result,warnings){
     const evidence=result.evidence, review=evidence?.scenario_review;
     if(!review)return;
     const final=review.final, first=review.rounds?.[0];
@@ -1252,12 +1252,19 @@ function attachRequirementDesign(page,current){
     row.append(box);
     box.className='wb-intel-panel';
     write(box,'h3',review.complete?'场景审核已完成 · 等待人工核对':'场景审核仍有缺口');
+    if(warnings && Object.keys(warnings).length){
+      write(box,'strong','当前检查仍有风险 · 原始审核分数保留，请勿直接执行');
+      for(const [id,reason] of Object.entries(warnings))write(box,'p',id+'　'+reason);
+    }
     write(box,'p','识别到的对象和动作　'+review.objects.join('、'));
     const score=run=>run ? run.covered+' / '+run.total : '暂无有效审核回执';
     write(box,'p','首次审核 '+score(first)+'　 ·　保留稿 '+score(final)+'　 ·　模型请求 '+review.calls.length+' 次');
     write(box,'p','仅统计本轮场景清单。正式需求覆盖率未知，尚未执行测试。');
     for(const r of evidence.repairs||[]){
       write(box,'p',r.accepted?'自动补写已采纳 · 补齐 '+r.resolved+' 项':'补写或复核未通过，已保留上一稿');
+    }
+    if(review.rounds.length>1){
+      write(box,'p','历次审核（含未采纳稿）　'+review.rounds.map(score).join(' → '));
     }
     const errors=[...(review.validation_issues||[]),...review.calls.filter(c=>c.error)];
     if(errors.length){
@@ -1322,7 +1329,7 @@ function attachRequirementDesign(page,current){
           if(gaps.length)write(row,'p',gaps.join('，')+'。请查看下方的需求与遗漏。');
           if(ready)write(row,'p','部分用例已有脚本，整份设计仍需复核。');
         }
-        renderScenarioReview(row,result);
+        renderScenarioReview(row,result,run.scenario_warnings);
         if(result.coverage){
           const scope=result.coverage.requirements||[];
           const linked=scope.filter(r=>r.case_ids.length);

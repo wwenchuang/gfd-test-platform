@@ -117,6 +117,42 @@ def _compose(reply, goals, source, manifest, rows, prefix, issues):
     return out
 
 
+def _check_case(case, text):
+    """Check a proposed action separately from unconfirmed assertions."""
+    steps = ' '.join(case['steps'])
+    expected = case['expected']
+    proof = steps + ' ' + expected
+    for step in case['steps']:
+        for action in re.finditer(r'(?:发起|开始|执行|启动|提交|下发|点击|尝试|确认|立即|进行|实际|触发|直接|继续)[“「\s]*(?:打印|支付|付款|删除|写卡|解绑)|(?:^|[，。；])\s*(?:打印|写卡|解绑|付款|删除)',step):
+            if not re.search(r'(?:禁止|不可|不要|不得|不能|不|未|避免|无需|仅查看|不允许)\s*$',step[:action.start()]):
+                return '含可能实际执行的操作，限只读核对，不要执行该步骤'
+    for term in ('视觉识别','光学传感器','扫描波点','自动调整','写入标签','库存扣减'):
+        if term in proof and term not in text:
+            return '材料没有说明该实现方式或行为 · '+term
+    for term in ('剩余量','剩余重量','剩余克数','卡槽','芯片ID','批次号','颜色自动匹配','状态更新为'):
+        if term.lower() in expected.lower() and term.lower() not in text.lower():
+            return '预期引入未经材料确认的字段或行为 · '+term
+    for bound in re.findall(r'\d+(?:\.\d+)?\s*(?:毫秒|秒|分钟|小时|ms\b|s\b)',expected):
+        if bound not in text:
+            return '缺少时限依据 · '+bound
+    if '切回' in case.get('_goal','') and not re.search(r'切回|换回|装回|重新装入|再次装入|重新放入|再次放入|恢复原|切换回|再换成|再插入|回到原|→\s*[AaＡ]',steps):
+        return '只验证了更换，缺少切回原对象的动作和结果'
+    return ''
+
+
+def safety_notes(source, result):
+    """Read-only findings against archived drafts. Never rewrite past scores or cases."""
+    text = ' '.join(c['text'] for c in source['clauses'])
+    points = {p['id']:p['title'] for p in result['points']}
+    findings = {}
+    for c in result['cases']:
+        goal = ' '.join(points.get(k,'') for k in c['point_ids'])
+        problem = _check_case(dict(c,_goal=goal),text)
+        if problem:
+            findings[c['id']] = problem
+    return findings
+
+
 def _review(reply, goals, result, source):
     cases = {c['id']:c for c in result['cases']}
     objections = {}
@@ -126,16 +162,12 @@ def _review(reply, goals, result, source):
             raise ValueError('invalid_review_case')
         objections[cid] = engine._string(obj,'reason')
     seen = set()
-    text = ' '.join(c['text'] for c in source['clauses'])
     for key, c in cases.items():
         proof = re.sub(r'\s+','',' '.join(c['steps']) + c['expected'])
         if proof in seen or placeholder_expected(c) or re.fullmatch('(?:显示|识别|读取|操作|请求)?(?:正常|成功|正确)[。！]?',c['expected']):
             objections[key] = '重复操作与结果或缺少可区分的断言'
         seen.add(proof)
-        unsupported = ('剩余量','剩余重量','剩余克数','卡槽','库存扣减','写入标签','芯片ID','批次号',
-                       '颜色自动匹配','自动调整','状态更新为','光学传感器')
-        if any(term.lower() in proof.lower() and term.lower() not in text.lower() for term in unsupported):
-            objections[key] = '预期引入未经材料确认的字段或行为'
+    objections.update(safety_notes(source,result))
     by_id = {}
     for row in engine._array(reply,'checks',None):
         key = engine._string(row,'goal')
@@ -222,10 +254,17 @@ def generate(source, manifest, rows, model, input_hash, start, started_at):
                 issues.extend(dict(goal=g['id'], reason='budget_reserved_for_review') for g in targets[offset:])
                 break
             if prior:
-                payload['objections'] = bad
+                rejected_goals = {g['goal'] for g in batch}
+                relevant = {p['id'] for p in prior['points'] if p['title'] in rejected_goals}
+                rejected = [c for c in prior['cases'] if c['id'] in bad and relevant.intersection(c['point_ids'])]
+                payload['objections'] = {c['id']:bad[c['id']] for c in rejected}
+                payload['rejected'] = rejected
                 payload['previous_titles'] = [c['title'] for c in prior['cases'] if c['id'] not in bad]
             try:
-                piece = ask(stage,DRAFT, payload, lambda obj:_compose(obj,batch,source,manifest,rows,prefix,issues))
+                prompt = DRAFT
+                if prior:
+                    prompt += '本批仅修复 goals 列出的缺口，逐一按原目标设计，避免复述其他目标。修正异议，不复用有问题的步骤和预期。'
+                piece = ask(stage,prompt, payload, lambda obj:_compose(obj,batch,source,manifest,rows,prefix,issues))
             except ValueError as exc:
                 if str(exc).startswith(('model_call_budget','model_http','missing_key')):
                     if answer['cases']:

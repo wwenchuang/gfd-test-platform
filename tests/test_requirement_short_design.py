@@ -137,7 +137,7 @@ def test_authorized_catalog_never_supplies_product_facts(monkeypatch,tmp_path):
             batch=payload['goals']
             used.extend(g['id'] for g in batch)
             return dict(items=[dict(goal=g['id'],title='核对'+g['id'],precondition='准备独立样本',
-                        steps=['读取样本'+g['id']],expected=g['id']+'与实际样本一致') for g in batch],questions=[]),{},'draft'
+                        steps=['读取样本'+g['id']]+(['切回原样本'] if '切回' in g['goal'] else []),expected=g['id']+'与实际样本一致') for g in batch],questions=[]),{},'draft'
         cases=payload['cases']
         return dict(checks=[dict(goal=g['id'],case=c['id'],quote=c['expected'],gap='')
                      for g,c in zip(payload['goals'],cases)],objections=[]),{},'review'
@@ -147,3 +147,22 @@ def test_authorized_catalog_never_supplies_product_facts(monkeypatch,tmp_path):
     assert a['complete'] and len(used)==len(set(used))==len(design.inventory(s))>8
     assert sum(bool(c.get('api_scenarios')) for c in result['cases'])==2
     assert len({c['id'] for c in result['cases']})==len(used)
+
+
+@pytest.mark.parametrize('step,expected,warning',[
+    ('尝试进行后续操作（如开始打印或使用）','记录绑定状态','限只读'),
+    ('分别核对视觉识别结果与读卡结果','两处一致','实现方式'),
+    ('重新接入','3秒内恢复','时限依据'),
+    ('检查是否显示历史剩余量','没有沿用错误的历史数据',''),
+    ('不要开始打印','状态与样本一致',''),
+])
+def test_readback_does_not_edit_the_original(step,expected,warning):
+    from copy import deepcopy
+    result=draft([1])
+    result['cases'][0].update(steps=[step],expected=expected)
+    before=deepcopy(result)
+    notes=design.safety_notes(source(),result)
+    assert result==before
+    assert (warning in notes['C1']) if warning else not notes
+    if '秒' in expected:
+        assert not design.safety_notes(source('要求3秒内恢复'), result)

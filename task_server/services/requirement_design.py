@@ -359,6 +359,11 @@ def overview(owner, sid=None):
         source_owner,source=_source(db,owner,selected)
         rows=db.execute('SELECT * FROM designs WHERE owner=? AND source=? ORDER BY created DESC LIMIT 20',(owner,selected))
         runs = {row['id']: _run(row,source) for row in rows}
+        for run in runs.values():
+            candidate = run.get('result') or {}
+            if (candidate.get('evidence') or {}).get('scenario_review'):
+                from .short_design import safety_notes
+                run['scenario_warnings'] = safety_notes(source, candidate)
         for published in _published_runs(db, source_owner, source):
             runs[published['id']] = published
         from .mobile_linebox_cases import reviewed_source

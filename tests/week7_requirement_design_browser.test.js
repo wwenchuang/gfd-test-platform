@@ -66,7 +66,7 @@ test('workbench previews authorized PNGs, polls to completion and downloads matc
       assert.equal(request.postDataJSON().source_id,id);assert.match(request.postDataJSON().request_id,/^[a-f0-9]{32}$/);
       started=true;return route.fulfill({status:202,json:{ok:true,run}});
     }
-    const runs = !started ? [] : ++runningReads === 1 ? [run] : [{...run,status:'completed',finished:1730000002,result}];
+    const runs = !started ? [] : ++runningReads === 1 ? [run] : [{...run,status:'completed',finished:1730000002,scenario_warnings:{C1:'需核实范围'},result}];
     return route.fulfill({json:{ok:true,source:material,sources:[material],runs}});
   });
   await page.goto('http://127.0.0.1/');
@@ -81,6 +81,8 @@ test('workbench previews authorized PNGs, polls to completion and downloads matc
   await generate.click();await page.getByText('正在生成，页面会自动更新。',{exact:true}).waitFor();
   assert.equal(await generate.isDisabled(),true);
   await page.getByText('已生成 · 待人工复核',{exact:false}).first().waitFor({timeout:8000});
+  await page.getByText(/当前检查仍有风险/).waitFor();
+  await page.getByText(/C1.*需核实范围/).waitFor();
   await page.getByText(/首次审核 0 \/ 2.*保留稿 1 \/ 2/).waitFor();
   await page.getByText(/待补.*没有验证清空/).waitFor();
   await page.getByText(/历史参考 1 项/).click();
