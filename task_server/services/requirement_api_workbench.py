@@ -64,7 +64,7 @@ def _design(receipt, owner, project, app, story, *, archive_rule=None):
 
 
 def command_view(owner, username, identifier):
-    value = jobs.read(owner, identifier)
+    value = jobs.read(owner, identifier, include_story=True)
     if not value.get("design") and not value.get("qa_report"):
         return value
     profile = jobs.designs.identity.get_access_profile(username) or {}

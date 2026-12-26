@@ -439,7 +439,7 @@ window.WorkflowNavigation = (() => {
       'joint_api_failed','regression_failed','smoke_blocked','lifecycle_blocked','command_blocked']);
     const group=x=>['completed','qa_completed'].includes(x.status)?'已完成':
       failed.has(x.status)?'异常':(running.has(x.status)||window.WorkbenchCompanion.designPending(x))?'处理中':'待核对';
-    const labels={qa_report_publish_pending:'正在归档 QA 报告',qa_report_link_pending:'报告已提交，等待回读飞书链接',
+    const labels={awaiting_materials:'等待需求材料 · 打开查看原因',qa_report_publish_pending:'正在归档 QA 报告',qa_report_link_pending:'报告已提交，等待回读飞书链接',
       qa_confirmation_pending:'等待回读飞书完成时间',qa_report_pending:'执行已结束，正在准备 QA 报告',qa_completed:'QA 验证已回写',
       smoke_pending:'冒烟执行中',remaining_pending:'后续回归执行中',joint_api_pending:'正在等待接口结果',
       joint_api_finishing:'冒烟受阻，正在收集接口结果',joint_api_failed:'接口回归失败',

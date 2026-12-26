@@ -691,7 +691,7 @@ def test_workbench_replays_same_order_without_submission(reward, work, monkeypat
     reward.run.update(joint_api=verified,joint_required=True)
     reward.report.update(joint_api=requirement_joint.public_result(verified,details=True))
     reward.attempt['result'].update(account_scope_sha256='4'*64,order_scope_sha256=('5' if match else '6')*64)
-    monkeypatch.setattr(wb.jobs,'read',lambda *_:dict(qa_report=deepcopy(reward.report)))
+    monkeypatch.setattr(wb.jobs,'read',lambda *_,include_story=False:dict(qa_report=deepcopy(reward.report)))
     monkeypatch.setattr(wb.jobs.designs.identity,'get_access_profile',lambda _:work.profile)
     monkeypatch.setattr(wb,'_exact_command',lambda *_:(dict(ROW,intent='run_tests'),reward.run))
     monkeypatch.setattr(wb,'_policy',lambda *_:dict(joint_api=rule))
@@ -724,6 +724,6 @@ def test_empty_platform_slot_is_not_run_and_blocked_scope_is_not_a_test(reward):
 
 def test_missing_permission_does_not_expose_saved_api_cases(reward,monkeypatch):
     from task_server.services import requirement_api_workbench as wb
-    monkeypatch.setattr(wb.jobs,'read',lambda *_:dict(qa_report=reward.report))
+    monkeypatch.setattr(wb.jobs,'read',lambda *_,include_story=False:dict(qa_report=reward.report))
     monkeypatch.setattr(wb.jobs.designs.identity,'get_access_profile',lambda _:dict(user_id='u',permissions=[]))
     assert 'ec1' not in str(wb.command_view('u','qa','report'))

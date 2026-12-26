@@ -1427,7 +1427,7 @@ window.WorkbenchProject = (() => {
   }
   for (const event of ['focus','online','pageshow']) window.addEventListener?.(event,refreshDeliveries);
 
-  function attachCommand(panel, current, openTodos) {
+  function attachCommand(panel, current, openTodos, workbench) {
     if (!hasPermission('platform.configure') || !hasPermission('ui.view') ||
         !(currentAccessProfile?.is_superuser || currentAccessProfile?.scope?.ui_apps === '*')) return;
     const form = line(panel, '', 'form');
@@ -1625,7 +1625,7 @@ window.WorkbenchProject = (() => {
       if (result.status === 'prd_design_coverage_pending') return JSON.stringify([result.id,
         result.design?.design_id, result.design_experience, result.design_gap_revision, result.can_check_saved_gaps, result.coverage_review_findings, result.review_gaps, result.coverage_review, result.design_sync_coverage]);
       // A worker heartbeat must not discard unsaved notes or frame selections.
-      if (result.status === 'awaiting_design_confirmation' || window.WorkbenchCompanion.designFailure(result)) {
+      if (result.status === 'awaiting_materials' || result.status === 'awaiting_design_confirmation' || window.WorkbenchCompanion.designFailure(result)) {
         const {updated_at, design_events, design_progress, ...snapshot} = result;
         return JSON.stringify(snapshot);
       }
@@ -2058,13 +2058,71 @@ window.WorkbenchProject = (() => {
         }
       };
     }
+    const stamp = (value, day=false) => {
+      if (!value) return '';
+      const date = new Date(typeof value === 'number' && value < 1e11 ? value * 1000 : value);
+      if (!Number.isFinite(+date)) return '';
+      return date.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'medium',...(!day && {timeStyle:'medium',hour12:false})});
+    };
+    function syncSummary(receipt) {
+      const box = line(links,'','section');
+      box.className = 'wi-receipt';
+      box.setAttribute('aria-label','用例同步回执');
+      const title = line(box,'同步回执 · 需求 #' + receipt.design_story_id,'h3');
+      const version = receipt.selection?.planning_version_id;
+      if (version) line(title,'版本 #' + version,'small');
+      const accepted = stamp(receipt.design_gap_approval?.confirmed_at ||
+        (receipt.prd_sync_approved_revision && receipt.prd_sync_confirmed_at));
+      const job = receipt.design_events?.find(e=>e.stage==='queued');
+      const url = receipt.agiletc_url;
+      const saved = !receipt.delivery_unverified && window.WorkbenchCompanion.validCaseUrl(url);
+      const pending = receipt.delivery_checkpoint?.case_id;
+      const waiting = receipt.status === 'awaiting_materials' && !pending && !saved;
+      line(box,accepted ? '已收到人工同步确认 · ' + accepted :
+        '已收到设计任务' + (job ? ' · ' + stamp(job.updated) : ''));
+      if (saved) {
+        const a = line(box,'AgileTC 用例集 #' + url.split('/')[5] +
+          (Number.isInteger(receipt.case_count) ? ' · ' + receipt.case_count + ' 条' : ''),'a');
+        a.href=url;
+        a.target='_blank';
+        a.rel='noopener noreferrer';
+      } else line(box,pending ? 'AgileTC #' + pending + ' · 等待核实原件' :
+        receipt.delivery_unverified ? 'AgileTC 回执待核实' : '暂无 AgileTC 同步回执');
+      line(box,receipt.design_node === 'completed' && saved ? '飞书设计节点 · 已记录完成' :
+        waiting ? '等待材料 · 尚未同步' : '飞书设计节点 · 完成情况待核对');
+      if (waiting) {
+        const missing = receipt.materials?.some(x => x.reason === 'prd_document_required');
+        line(box,missing ? '请在飞书补充需求文档或需求描述。平台会继续检查原任务，无需重复提交。' :
+          '请查看下方材料提示，补齐后在本任务查看进度。').className='wi-warning';
+      }
+      return box;
+    }
+    function liveReceipt(area,live) {
+      const labels = {match:'与本任务 AgileTC 链接一致',different:'与本任务不一致，请核对，勿重复提交',
+        partial:'仅部分字段已填写',inconsistent:'需求和节点记录不一致',empty:'尚未填写',
+        present:'已有链接，缺少本任务可比对的回执'};
+      line(area,'全量用例 · ' + (Object.hasOwn(labels,live.link) ? labels[live.link] : '暂时无法核实'));
+      const range=[live.estimate_start_date, live.estimate_end_date].map(t=>stamp(t,true));
+      line(area,'设计排期 · ' + (range.every(Boolean) ? [...new Set(range)].join(' 至 ') : '待核实') +
+        ' · ' + (live.points ? live.points + ' 人天' : '估分待核实'));
+      if (live.finished) line(area,'设计完成 · ' + stamp(live.finished));
+      line(area,'当前进行中 · ' + (Array.isArray(live.active) ? live.active.join('、') || '暂无进行中节点' : '待核实'));
+      const changed=stamp(live.state_updated);
+      line(area,'需求总状态 · ' + (live.state || (changed ? '名称见飞书' : '待核实')) + (changed ? ' · 最后变更 ' + changed : ''));
+      const millis = value => typeof value === 'number' && value < 1e11 ? value * 1000 : new Date(value).getTime();
+      if (live.finished && changed && millis(live.finished) > millis(live.state_updated) && live.active?.length)
+        line(area,'设计完成后需求总状态未变化，请按当前进行中的节点跟进，无需重复同步。').className='wi-warning';
+      if (live.checked_at) line(area,'核对时间 · ' + stamp(live.checked_at));
+    }
     function addFeishuCheck(receipt) {
+      const summary = receipt.design_story_id && syncSummary(receipt);
       const id = receipt.id;
       const control = line(links, '重新核对飞书状态', 'button');
       control.type = 'button';
       control.className = 'wb-feishu-check';
       const area = line(links, '', 'div');
       area.className = 'wb-feishu-snapshot';
+      if (summary) links.prepend(summary,control,area);
       area.setAttribute('role', 'status');
       const visible = () => current() && area.isConnected;
       control.onclick = async () => {
@@ -2080,7 +2138,8 @@ window.WorkbenchProject = (() => {
           const info = await apiRequest('/platform/requirement-design/command/feishu-status?id=' + id,
             {cache:'no-store', timeoutMs:28000});
           if (!visible() || generation !== active) return;
-          if (info.id !== id || !['checked','unverified'].includes(info.status)) throw new Error();
+          if (info.id !== id || (info.status === 'checked' && receipt.design_story_id && info.story !== receipt.design_story_id) ||
+              !['checked','unverified'].includes(info.status)) throw new Error();
           const describe = window.WorkbenchCompanion.scopeReason;
           if (info.status === 'unverified') {
             area.textContent = describe(info.reason);
@@ -2092,6 +2151,7 @@ window.WorkbenchProject = (() => {
           const matches = planned !== '未核实' && planned === live && info.version_issue === null;
           area.replaceChildren();
           line(area, '飞书当前状态 · 只读核对，未修改原任务或节点', 'strong');
+          if (matches && info.sync_receipt && info.design?.owner === 'assigned') liveReceipt(area,info.sync_receipt);
           const request = window.WorkbenchCompanion.designRecovery(info, receipt);
           if (request) {
             line(area, '本次版本 · ' + request.version + '（原任务）');
@@ -2134,6 +2194,13 @@ window.WorkbenchProject = (() => {
             const target = window.WorkbenchCompanion.storyLink({id:info.story,link:info.story_link},{id:planned});
             if (target) {
               line(area, '打开飞书需求', 'a').href = info.story_link;
+              const log = new URL(info.story_link);
+              log.search = '?tabKey=log';
+              log.hash = 'log';
+              const jump = line(area,'查看飞书操作记录','a');
+              jump.href = log.href;
+              jump.target = '_blank';
+              jump.rel = 'noopener noreferrer';
               if (info.design.status === 'completed') {
                 const next = [['评审',info.review],['冒烟',info.smoke],['QA 验证',info.qa]]
                   .find(([,node]) => node?.status === 'active' && node.owner === 'assigned');
@@ -2759,7 +2826,40 @@ window.WorkbenchProject = (() => {
         }
       }
     }
-    let deliveryInProgress;
+    let deliveryInProgress, selectedDesign;
+    function changeTask(id) {
+      ++generation;
+      deliveryInProgress = coverageRenderKey = selectedDesign = null;
+      resetReading();
+      links.replaceChildren();
+      output.textContent = '';
+      const url = new URL(location.href);
+      if (id) {
+        url.searchParams.set('requirement_command',id);
+        url.searchParams.set('workbench_view','home');
+      } else url.searchParams.delete('requirement_command');
+      url.searchParams.delete('report_focus');
+      if (url.hash.startsWith('#qa-story=') || url.hash === '#api-design') url.hash='';
+      if (url.href !== location.href) history.replaceState(history.state,'',url.href);
+    }
+    workbench.addEventListener('workbench:select-story', event => {
+      if (!current()) return;
+      const selection = event.detail;
+      if (!selection) {
+        changeTask();
+        input.value = '';
+        return;
+      }
+      const id = /^[a-f0-9]{64}$/.test(selection.id || '') ? selection.id : '';
+      changeTask(id);
+      input.value = '';
+      selectedDesign = selection;
+      const ticket = generation;
+      selection.stillSelected = () => current() && ticket === generation;
+      output.textContent = selection.title + ' · #' + selection.story +
+        (id ? ' · 正在读取用例任务…' : ' · 已选择需求，暂无可展示的用例任务');
+      if (id) void poll(id,generation);
+    });
     async function poll(id, active, received) {
       if (!current() || !form.isConnected || active !== generation) return;
       let pending = true, fast = false;
@@ -2769,6 +2869,12 @@ window.WorkbenchProject = (() => {
         fast = window.WorkbenchCompanion.designPending(result);
         if (!current() || active !== generation) return;
         if (result.id !== id) throw new Error();
+        if (selectedDesign && (!received || result.design_story_id) && (selectedDesign.story !== result.design_story_id ||
+            selectedDesign.version !== result.selection?.planning_version_id)) {
+          changeTask();
+          output.textContent = '任务与所选需求或版本不一致，已停止展示。请刷新需求列表。';
+          return;
+        }
         if (result.design_gap_approval && fast) deliveryInProgress = id;
         if (deliveryInProgress === id && result.status === 'completed' && result.design_node === 'completed'
             && !result.delivery_unverified && window.WorkbenchCompanion.validCaseUrl(result.agiletc_url)) {
@@ -2910,8 +3016,14 @@ window.WorkbenchProject = (() => {
                   ...(candidate.version_choices ? {version_choices:candidate.version_choices} : {})
                 }});
                 if (!fresh()) return;
+                if (/^[a-f0-9]{64}$/.test(response.id || '')) {
+                  changeTask(response.id);
+                  selectedDesign = {story:candidate.story,version:candidate.version};
+                  output.textContent = candidate.title + ' · 正在核对原任务…';
+                  void poll(response.id,generation);
+                  return;
+                }
                 render(response);
-                if (/^[a-f0-9]{64}$/.test(response.id || '')) void poll(response.id, active);
               } catch (error) {
                 if (fresh()) output.textContent = error.message || '暂时无法确认是否提交，请在需求页核对原任务。';
               } finally {
@@ -2933,7 +3045,8 @@ window.WorkbenchProject = (() => {
       }
     }
     find.onclick = findDesign;
-    form.closest('.ui-practice-page')?.addEventListener('workbench:lookup-design', event => {
+    workbench.addEventListener('workbench:lookup-design', event => {
+      changeTask();
       input.value = event.detail;
       void findDesign();
       form.scrollIntoView?.({block:'nearest'});
@@ -2951,7 +3064,7 @@ window.WorkbenchProject = (() => {
           output.textContent = '请粘贴飞书项目中的需求链接。生成版本报告请先选下方的“生成版本测试报告”。';
           return;
         }
-        if (!reportToggle.hidden) setReading(false);
+        changeTask();
         output.textContent = '只查看需求进度，没有提交测试。';
         page.dispatchEvent(new CustomEvent('workbench:find-story', {detail:input.value.trim()}));
         return;
@@ -2974,15 +3087,15 @@ window.WorkbenchProject = (() => {
         render(result);
         if (!previewOnly && !window.WorkbenchCompanion.scopeNotice(result) && /^[a-f0-9]{64}$/.test(result.id || '')) window.setTimeout(() => poll(result.id, active), 12000);
       } catch (_) {
-        if (current()) output.textContent = '暂时无法确认需求或读取飞书，请检查输入后重试。';
+        if (current() && active === generation) output.textContent = '暂时无法确认需求或读取飞书，请检查输入后重试。';
       } finally {
         button.disabled = preview.disabled = false;
       }
     }
     input.addEventListener('input', () => {
-      if (links.querySelector('[data-design-choices]') || (find.disabled && !button.disabled)) {
-        ++generation;
-        links.replaceChildren();
+      if (selectedDesign || links.childElementCount || find.disabled || button.disabled ||
+          new URLSearchParams(location.search).has('requirement_command')) {
+        changeTask();
         output.textContent = '输入已变更，请重新查找需求。';
       }
       preview.textContent = /^生成版本测试报告[：:]\s*https:\/\/project\.feishu\.cn\//.test(input.value.trim())
@@ -3099,7 +3212,7 @@ window.WorkbenchProject = (() => {
     const brief = document.createElement('section');
     brief.className = 'workbench-project workbench-command';
     brief.dataset.workbenchAreas = 'home';
-    const setCommand = attachCommand(brief, current, () => openTodos?.());
+    const setCommand = attachCommand(brief, current, () => openTodos?.(), page);
     const openTodos = window.WorkbenchVersions?.attach(page, current, command => {
       if (!setCommand || !current()) return;
       page.dispatchEvent(new CustomEvent('workbench:section', {detail: 'home'}));

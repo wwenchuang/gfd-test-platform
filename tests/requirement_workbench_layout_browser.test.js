@@ -2168,13 +2168,14 @@ test('工作台先列出同名候选，选定版本后才提交，真实进度�
   const {page} = await open(t,{width:390});
   const posts = [];
   const id = 'a'.repeat(64), revision = 'b'.repeat(64);
-  const draft = {ok:true,id, title:'EP one 设置',status:'prd_design_coverage_pending',case_count:10,
+  const binding={design_story_id:'456',selection:{version_case_design:true,planning_version_id:'51'}};
+  const draft = {...binding,ok:true,id, title:'EP one 设置',status:'prd_design_coverage_pending',case_count:10,
     design_gap_revision:revision,uncovered_labels:{R2:'旧入口已移除'},
     design_sync_coverage:{covered:1,total:2,met:false,eligible:false,threshold:95,missing:['R2'],origin:'platform'}};
   let running = true;
   await page.route('**/requirement-design/command**', async route => {
     if (route.request().method()==='GET') return route.fulfill({json:running?
-      {ok:true,id,status:'queued',design_progress:{stage:'repairing',calls:3,elapsed:77}}:draft});
+      {...binding,ok:true,id,status:'queued',design_progress:{stage:'repairing',calls:3,elapsed:77}}:draft});
     const body = route.request().postDataJSON();
     posts.push(body);
     if (body.lookup_design) return route.fulfill({json:{ok:true,status:'design_matches',matches:
@@ -2663,4 +2664,76 @@ test('任务中心区分接口查看权限，受限用户仍能打开原任务',
   await center.getByText('受限联测').waitFor();
   assert.doesNotMatch(await center.innerText(),/接口回归失败/);
   assert.match(await center.getByRole('link').innerText(),/请打开原任务核对进度/);
+});
+
+test('切换到 EP7 后旧任务的飞书回执不得覆盖新需求，刷新保留新任务',async t=>{
+  const id='a'.repeat(64),other='b'.repeat(64);
+  const ep7={id:other,title:'EP7 耗材',design_story_id:'654',status:'awaiting_materials',
+    selection:{version_case_design:true,planning_version_id:'23'},
+    materials:[{source:'prd',status:'blocked',reason:'prd_document_required'}]};
+  const pendingDesign={...ep7,id,title:'EPONE 调试',design_story_id:'123',status:'completed',materials:[],
+    design_node:'completed',case_count:41,agiletc_url:'http://qa-agiletc.gongfudou.com/caseManager/1/3807/undefined/0'};
+  const item={...storyItem(),title:ep7.title,commands:{design_cases:ep7}};
+  const {page,nav}=await open(t,{pendingDesign,search:'?workbench_view=home&requirement_command='+id,
+    versionResponses:[[storyVersion(item)]]});
+  const form=page.locator('.workbench-command-form');
+  await form.getByText(/3807 · 41 条/).waitFor({timeout:4000});
+  const writes=[];
+  page.on('request',r=>{if(r.method()==='POST')writes.push(r.url());});
+  let release;
+  const pending = new Promise(resolve=>{release=resolve;});
+  await page.route('**/command/feishu-status*',async route=>{
+    await pending;
+    await route.fulfill({json:{id,status:'checked',story:'123',expected_version:'23',current_version:'23',
+      version_issue:null,design:{status:'completed',owner:'assigned'},sync_receipt:{active:['旧流程']}}});
+  });
+  const started=page.waitForRequest(/feishu-status/);
+  await form.getByText('重新核对飞书状态').click();
+  await started;
+  await page.route('**/command?id='+other,r=>r.fulfill({json:{ok:true,...ep7}}));
+  await page.locator('.wb-queue-row').filter({hasText:item.title}).first().click({timeout:4000});
+  release();
+  await nav.getByRole('button',{name:'我的工作台'}).click();
+  await form.getByText(/请在飞书补充需求文档/).waitFor({timeout:4000});
+  assert.equal(new URL(page.url()).searchParams.get('requirement_command'),other);
+  assert.doesNotMatch(await form.innerText(),/3807|旧流程|EPONE/);
+  await page.reload();
+  await form.getByText(/请在飞书补充需求文档/).waitFor({timeout:4000});
+  assert.deepEqual(writes,[]);
+});
+
+test('同步回执按当前需求核对链接、完成时间和并行节点，轮询不抹掉只读结果',async t=>{
+  const id='d'.repeat(64);
+  const pendingDesign={id,status:'awaiting_materials',title:'新材料',design_story_id:'654',
+    selection:{planning_version_id:'23',version_case_design:true}};
+  const {page}=await open(t,{pendingDesign,width:390,search:'?workbench_view=home&requirement_command='+id});
+  await page.route('**/command/feishu-status*',route=>route.fulfill({json:{
+    id,status:'checked',story:'654',story_link:storyItem().link,current_version:'23',expected_version:'23',version_issue:null,
+    design:{status:'completed',owner:'assigned'},sync_receipt:{link:'different',points:0.5,
+      active:['QA测试环境验证','研发'],finished:'2026-12-26T09:15:31.373Z',state_updated:1796607499131}}}));
+  const check=page.locator('.wb-feishu-snapshot');
+  await page.getByText('重新核对飞书状态').click({timeout:4000});
+  await check.getByText(/需求总状态未变化/).waitFor({timeout:4000});
+  assert.match(await check.innerText(),/QA测试环境验证、研发/);
+  assert.match(await check.innerText(),/与本任务不一致/);
+  assert.match(await check.innerText(),/0.5 人天/);
+  assert.equal(await check.getByText('查看飞书操作记录').getAttribute('href'),storyItem().link+'?tabKey=log#log');
+  await page.waitForResponse(r=>r.url().includes('/command?id='+id),{timeout:17000});
+  await page.waitForFunction(()=>document.querySelector('.wb-feishu-snapshot')?.textContent.includes('与本任务不一致'),null,{timeout:2000});
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+test('版本列表错挂任务时清除旧地址和操作入口，不允许确认到其他需求',async t=>{
+  const id='e'.repeat(64);
+  const pendingDesign={id,status:'completed',design_story_id:'987',title:'错误的旧任务',design_node:'completed',
+    selection:{version_case_design:true,planning_version_id:'23'}};
+  const item={...storyItem(),commands:{design_cases:{id,status:'completed'}}};
+  const {page,nav}=await open(t,{pendingDesign,versionResponses:[[storyVersion(item)]]});
+  await page.locator('.wb-queue-row').filter({hasText:item.title}).first().click();
+  await nav.getByRole('button',{name:'我的工作台'}).click();
+  const form=page.locator('.workbench-command-form');
+  await form.getByText(/任务与所选需求或版本不一致/).waitFor();
+  assert.equal(new URL(page.url()).searchParams.has('requirement_command'),false);
+  assert.equal(await form.locator('.workbench-command-links button').count(),0);
+  assert.doesNotMatch(await form.innerText(),/错误的旧任务/);
 });

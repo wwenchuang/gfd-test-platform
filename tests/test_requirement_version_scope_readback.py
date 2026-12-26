@@ -1,5 +1,6 @@
 """Real HTTP handlers and a command archive. Stub only the Feishu transport."""
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -41,7 +42,7 @@ def check(tmp_path, monkeypatch):
     def read(endpoint, params, *, headers):
         queries.append(endpoint)
         assert endpoint == '/open_api/project/work_item/story/query'
-        assert params['work_item_ids'] == [71] and set(params['fields']) in ({'planning_version', 'current_nodes'}, {'planning_version', 'current_nodes', 'links'})
+        assert params['work_item_ids'] == [71] and 'work_item_status' in params['fields'] and set(params['fields']) - {'work_item_status'} in ({'planning_version', 'current_nodes'}, {'planning_version', 'current_nodes', 'links'})
         assert params['expand']['need_workflow'] is True
         return {'data': [item]}
 
@@ -75,6 +76,10 @@ def test_readback_keeps_original_receipt_and_compares_current_assignments(check)
     before = database.read_bytes()
     code, result = check.call()
     assert code == 200
+    assert result.pop('sync_receipt') == dict(checked_at=pytest.approx(time.time(), abs=3),
+                                               finished=10, active=['测试用例评审'], link='unverified')
+    assert result.pop('story_link') is None
+    assert result.pop('smoke') == result.pop('qa') == dict(status='not_configured')
     assert result == dict(ok=True, id=check.key, status='checked', expected_version='52', current_version='52',
                           story='71', current_versions=['52'], recovery=dict(available=False),
                           version_issue=None, design=dict(status='completed', owner='assigned'),
@@ -223,3 +228,41 @@ def test_design_recovery_requires_exact_live_assignment_and_no_sync(check, monke
 def test_card_reports_design_only_without_exposing_internal_pin():
     from task_server.services.my_test_versions import summarize_command
     assert summarize_command(dict(design_only_recovery=True,design_pin=['secret'])) == {'design_only_recovery':True}
+
+
+@pytest.mark.parametrize('kind', ['match', 'different', 'empty', 'inconsistent', 'unverified'])
+def test_live_design_receipt_compares_real_link_and_shows_parallel_nodes(check, monkeypatch, kind):
+    policy = check.tmp_path / 'rules.json'
+    policy.write_text(json.dumps({'project': {'71': {'case_link_fields': ['links']}}}))
+    monkeypatch.setenv('MIDSCENE_REQUIREMENT_COMMAND_POLICY', str(policy))
+    url = 'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'
+    check.original.update(status='completed', design_node='completed', agiletc_url=url)
+    check.save()
+    check.item.update(simple_name='demo', work_item_status={'updated_at':1796607499131, 'history':['private']})
+    nodes = check.item['workflow_infos']['workflow_nodes']
+    nodes[0].update(actual_finish_time='2026-12-26T09:15:31.373Z', schedules=[
+        dict(owners=['private'], points=0.5, estimate_start_date=1798214400000, estimate_end_date=1798300799999)])
+    nodes.append(dict(id='dev',name='开发'))
+    check.item['current_nodes'].append(dict(id='dev'))
+    if kind != 'unverified':
+        value = '' if kind == 'empty' else url.replace('/51/','/52/') if kind == 'different' else url
+        check.item['fields'].append(dict(field_key='links',field_value=value))
+    if kind == 'inconsistent':
+        nodes[0]['fields'] = [dict(field_key='links', field_type_key='link', field_value='')]
+    data = check.call()[1]
+    live = data['sync_receipt']
+    assert live['link'] == kind and live['points'] == 0.5
+    assert live['active'] == ['测试用例评审','开发'] and 'private' not in json.dumps(data)
+    assert live['state_updated'] == 1796607499131 and live['finished'].endswith('Z')
+    nodes[0]['owners'] = ['different']
+    assert 'sync_receipt' not in check.call()[1]
+
+
+def test_command_projection_binds_story_from_row_not_client_or_stored_payload(check):
+    from task_server.services.requirement_api_workbench import command_view
+    check.original.update(design_story_id='999')
+    check.save()
+    assert command_view('u', 'qa', check.key)['design_story_id'] == '71'
+    assert jobs.read('u', check.key) == dict(check.original, id=check.key)
+    with pytest.raises(jobs.designs.Missing):
+        command_view('other', 'qa', check.key)

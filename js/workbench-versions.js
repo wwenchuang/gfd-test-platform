@@ -245,6 +245,12 @@ window.WorkbenchVersions = (() => {
     }
   }
 
+  function selectDesign(host, item, version, task = item.commands?.design_cases) {
+    const detail = {story:String(item.id), version:String(version.id), title:item.title, id:task?.id};
+    host.closest('.ui-practice-page')?.dispatchEvent(new CustomEvent('workbench:select-story', {detail}));
+    return detail.stillSelected;
+  }
+
   function renderVersionDesign(next, item, version, onCommand) {
     const versionId = version.id;
     const designStep = (item.steps || []).find(step => step.phase === 'design' && step.mine && step.status !== 'done');
@@ -277,6 +283,7 @@ window.WorkbenchVersions = (() => {
         helper.gapAction(actions, result, apiRequest, reply => {
           item.commands.design_cases = reply;
           show(reply);
+          selectDesign(next,item,version,reply);
           window.setTimeout(() => poll(result.id),900);
         });
         if (hasReview && !result.design_gap_approval && !result.full_lifecycle && !result.design_only_recovery && !['prd_only_design_ready', 'prd_design_coverage_pending',
@@ -294,6 +301,7 @@ window.WorkbenchVersions = (() => {
               if (!next.isConnected) return;
               item.commands.design_cases = reply;
               show(reply);
+              selectDesign(next,item,version,reply);
               if (!helper.scopeNotice(reply)) window.setTimeout(() => poll(result.id), 1200);
             } catch (error) {
               if (next.isConnected) status.textContent = error.message || '确认未保存，请刷新版本进度后重试。';
@@ -342,12 +350,14 @@ window.WorkbenchVersions = (() => {
         button(controls, '取消', () => dialog.close()).autofocus = true;
         button(controls, fullLifecycle ? '确认自动跟进' : '确认生成并同步', () => {
           dialog.close();
-          if (next.isConnected && !pendingSubmissions.has(key)) void submit();
+          if (next.isConnected && !pendingSubmissions.has(key)) {
+            void submit(selectDesign(next,item,version,null));
+          }
         });
         dialog.onclose = () => { dialog.remove(); start.focus(); };
         dialog.showModal();
       });
-      async function submit() {
+      async function submit(stillSelected) {
         const controls = [...actions.querySelectorAll('button')];
         controls.forEach(control => { control.disabled = true; });
         status.textContent = fullLifecycle ? '正在提交需求全流程…' : '正在提交用例设计任务…';
@@ -369,6 +379,7 @@ window.WorkbenchVersions = (() => {
             return;
           }
           show(reply);
+          if (stillSelected?.()) selectDesign(next,item,version,reply);
           window.setTimeout(() => poll(reply.id), 1500);
         } catch (error) {
           if (next.isConnected) status.textContent = error.message || '提交失败，请重试。';
@@ -787,6 +798,7 @@ window.WorkbenchVersions = (() => {
 
     function openStory({item,version}) {
       if (!current()) return;
+      selectDesign(page,item,version);
       selectedKey = formatKey(version);
       selectedStatus = 'all';
       jumpToTodo = false;
@@ -906,6 +918,7 @@ window.WorkbenchVersions = (() => {
       window.WorkflowTrace?.versions(page,{versions,partial,openStory,onCommand,checkedAt});
       window.WorkflowNavigation?.assignments(page, assignments, partial, openStory, versions, key=>{
         if(!current() || !hasPermission('ui.view') || !versions.some(version=>formatKey(version)===key))return;
+        page.dispatchEvent(new CustomEvent('workbench:select-story'));
         selectedKey=key;
         selectedStatus='all';
         jumpToTodo=false;
@@ -1074,6 +1087,7 @@ window.WorkbenchVersions = (() => {
             if (compact) {
               let rendered = false;
               const toggle = button(row.querySelector('.workbench-version-story-heading'), '', () => {
+                if (row.dataset.collapsed === 'true') selectDesign(page,item,version);
                 expand(row.dataset.collapsed === 'true');
               }, 'wb-story-toggle');
               function expand(open) {
@@ -1108,6 +1122,7 @@ window.WorkbenchVersions = (() => {
 
       for (const version of versions) {
         const tile = button(nav, '', () => {
+          page.dispatchEvent(new CustomEvent('workbench:select-story'));
           selectedKey = formatKey(version);
           if (['gap','follow'].includes(selectedStatus)) selectedStatus = 'all';
           select(version);

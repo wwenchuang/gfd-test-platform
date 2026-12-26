@@ -897,3 +897,15 @@
 @media(max-width:780px) {
   #editor-area .wi-delivery .wi-read-only {grid-row:4}
 }
+
+#editor-area .workbench-command-links .wi-receipt {
+  flex:1 0 100%;box-sizing:border-box;display:grid;min-width:0;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:8px 20px;
+  padding:16px 18px;border:1px solid #d4e4e7;border-radius:12px;background:#f6fbfa;
+  color:#26485b;font-size:14px;line-height:1.6;overflow-wrap:anywhere;
+}
+#editor-area .wi-receipt h3 {grid-column:1/-1;display:flex;flex-wrap:wrap;gap:6px 16px;align-items:center;margin:0;font-size:15px}
+#editor-area .wi-receipt small {font-weight:400;color:#51687c}
+#editor-area .wi-receipt p {margin:0}
+#editor-area .wi-receipt a {color:#076c61;font-weight:600}
+#editor-area :is(.wi-receipt,.wb-feishu-snapshot) .wi-warning {grid-column:1/-1;color:#894710}

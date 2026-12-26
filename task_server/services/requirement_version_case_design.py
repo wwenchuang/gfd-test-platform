@@ -442,6 +442,56 @@ def _node_snapshot(item, name, account, expected_id=None):
     return dict(status='completed' if finished else 'active' if active else 'waiting', owner=owner)
 
 
+def _delivery_snapshot(item, node, receipt, fields):
+    """Read-only projection. Never use a display label to advance the flow."""
+    from time import time
+    live = dict(checked_at=int(time()), link='unverified')
+    try:
+        values = list(design_case_links.values(item, fields).values())
+        expected = receipt.get('agiletc_url')
+        if values and None not in values:
+            if not any(values):
+                live['link'] = 'empty'
+            elif not isinstance(expected, str) or not CASE_LINK.fullmatch(expected):
+                live['link'] = 'present'
+            elif any(v and v != expected for v in values):
+                live['link'] = 'different'
+            else:
+                live['link'] = 'match' if all(values) else 'partial'
+    except ValueError as exc:
+        if str(exc) == 'case_link_inconsistent':
+            live['link'] = 'inconsistent'
+    schedules = node.get('schedules')
+    if isinstance(schedules, list) and len(schedules) == 1 and isinstance(schedules[0], dict):
+        for key in ('estimate_start_date', 'estimate_end_date', 'points'):
+            value = schedules[0].get(key)
+            if type(value) in (int, float) and 0 < value < 10**14:
+                live[key] = value
+    finish = node.get('actual_finish_time')
+    if finish and _valid_finish_time(finish):
+        live['finished'] = finish
+    status = item.get('work_item_status')
+    if isinstance(status, dict):
+        if type(status.get('updated_at')) is int and 0 < status['updated_at'] < 10**14:
+            live['state_updated'] = status['updated_at']
+        label = status.get('state_name')
+        if isinstance(label, str) and label.isprintable() and 0 < len(label.strip()) <= 80:
+            live['state'] = label.strip()
+    names = []
+    for active in item.get('current_nodes', []):
+        matches = [n for n in item['workflow_infos']['workflow_nodes'] if n.get('id') == active.get('id')]
+        if len(matches) != 1 or matches[0].get('actual_finish_time'):
+            break
+        name = matches[0].get('name')
+        if not isinstance(name, str) or not name.strip() or active.get('name', name) != name:
+            break
+        names.append(name)
+    else:
+        if 'current_nodes' in item:
+            live['active'] = names
+    return live
+
+
 def read_feishu_status(owner, username, identifier):
     """Read only the authenticated command's live scope. Never revise its saved receipt."""
     from contextlib import closing
@@ -489,12 +539,12 @@ def read_feishu_status(owner, username, identifier):
     checkpoint = receipt.get('delivery_checkpoint') or {}
     submitted = receipt.get('status') == 'draft_writeback_conflict' and checkpoint.get('phase') == 'submitted'
     resumable = can_resume_design_only(receipt, row[3])
-    if expected and (resumable or submitted):
+    if expected:
         try:
             policies = json.loads(Path(os.environ['MIDSCENE_REQUIREMENT_COMMAND_POLICY']).read_text())
             policy = version_case_policy(policies[project_key], app, story, expected)
             fields = policy.get('case_link_fields')
-            if ((submitted or not (policy.get('agiletc') or {}).get('case_id')) and isinstance(fields, list)
+            if ((not resumable or submitted or not (policy.get('agiletc') or {}).get('case_id')) and isinstance(fields, list)
                     and fields and all(isinstance(k, str) and KEY.fullmatch(k) for k in fields)):
                 if resumable and (receipt['status'] != 'version_design_scope_changed' or receipt.get('confirmed_criteria')):
                     document_fields = [materials.document_field(cfg, policy), 'description']
@@ -504,7 +554,7 @@ def read_feishu_status(owner, username, identifier):
             pass  # Status remains readable. A missing policy cannot authorize recovery.
     try:
         headers = project.project_headers()
-        item = _story(cfg, story, ['planning_version', 'current_nodes', *case_fields, *document_fields], headers)
+        item = _story(cfg, story, ['planning_version', 'current_nodes', 'work_item_status', *case_fields, *document_fields], headers)
         actual = _id(planning_version(item))
         issue = _version_issue(item, expected)
     except (OSError, project.ProjectUnavailable, project.ProjectRejected, KeyError, TypeError, ValueError):
@@ -549,7 +599,9 @@ def read_feishu_status(owner, username, identifier):
                     extra['link_state'] = 'populated'
             except ValueError:
                 pass
-    if submitted or (receipt.get('design_node') == 'completed' and receipt.get('status') == 'completed'):
+    if not issue and expected and not problem and design.get('owner') == 'assigned':
+        extra['sync_receipt'] = _delivery_snapshot(item, node, receipt, case_fields)
+    if submitted or 'sync_receipt' in extra or (receipt.get('design_node') == 'completed' and receipt.get('status') == 'completed'):
         from .requirement_qa_report import QA_NAMES
         from .my_test_versions import _link
         if not issue and expected and not problem and design.get('owner') == 'assigned':

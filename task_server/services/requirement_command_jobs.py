@@ -331,7 +331,7 @@ def recent_design_tasks(owner):
         return items
 
 
-def read(owner, identifier):
+def read(owner, identifier, *, include_story=False):
     with designs._db() as db:
         _schema(db)
         row = db.execute("SELECT * FROM requirement_commands WHERE id=? AND owner=?",
@@ -349,6 +349,8 @@ def read(owner, identifier):
                     result['design_experience'] = experience
             except (AccessDenied, designs.Missing, sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass  # Advisory context must never hide the command receipt.
+        if include_story and row['intent'] == 'design_cases':
+            result['design_story_id'] = row['story']
         progress.snapshot(db, row, result)
         resume = _submitted_design_retry(row, json.loads(row['result']))
         if resume:
@@ -500,7 +502,7 @@ def confirm_figma_section(owner, identifier, revision, section_revision, frames)
         prior.update(status="queued", design_only_recovery=True, design_pin=pin, confirmed_prd_revision=revision,
                      figma_section_selection=dict(revision=section_revision, frames=frames))
         for key in ("confirmation_revision", "figma_candidates", "section_design_pin", "materials", "reason",
-                    "prd_sync_confirmation_revision", "prd_sync_approved_revision", "coverage_review"):
+                    "prd_sync_confirmation_revision", "prd_sync_approved_revision", "prd_sync_confirmed_at", "coverage_review"):
             prior.pop(key, None)
         db.execute("UPDATE requirement_commands SET result=?,due=0 WHERE id=?",
                    (json.dumps(prior, ensure_ascii=False), identifier))
@@ -655,6 +657,7 @@ def _confirm_prd(owner, identifier, revision, *, publish, finish_review=False):
         due = 0 if row["due"] in (scheduled, TERMINAL_DUE) else row["due"]
         prior[approval] = revision
         if publish:
+            prior["prd_sync_confirmed_at"] = int(time.time())
             prior["status"] = "prd_only_sync_queued"
             prior["review_requested"] = finish_review or prior.get("full_lifecycle", False)
         db.execute("UPDATE requirement_commands SET result=?,due=? WHERE id=?",
