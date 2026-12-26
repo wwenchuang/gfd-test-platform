@@ -21,7 +21,7 @@ def _delivery_permission(method, path):
     if method == 'POST':
         if path in {_VISUAL + '/approve', _VISUAL + '/revoke', _VISUAL + '/check'}:
             return 'ui.edit'
-        if path == _WEB + '/runs':
+        if path in {_WEB + '/runs', _WEB + '/local-usage'}:
             return 'ui.execute'
         if path in {_DELIVERIES + '/withdraw', _DELIVERIES + '/retry'}:
             return 'platform.configure'

@@ -146,6 +146,9 @@ def _db():
             CREATE INDEX IF NOT EXISTS by_state ON runs(status, created);
             CREATE TABLE IF NOT EXISTS images (
                 run TEXT REFERENCES runs(id) ON DELETE CASCADE, item TEXT, content BLOB, PRIMARY KEY(run,item));
+            CREATE TABLE IF NOT EXISTS local_pc_usage (
+                owner TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
+                record TEXT NOT NULL, UNIQUE(owner,digest));
             CREATE TABLE IF NOT EXISTS heartbeat (slot INTEGER PRIMARY KEY, stamp INTEGER NOT NULL);
         """)
         yield db
@@ -182,6 +185,7 @@ def catalog(scope=None):
     def matches(record):
         return all(record.get(k) == v for k, v in scope.items())
 
+    from . import pc_usage
     profile = require_ui_actor(permission='ui.view')
     configured = sites()
     visible = [_public(s) for s in configured.values() if matches(s) and _allowed(profile, s['app_id'])]
@@ -197,7 +201,7 @@ def catalog(scope=None):
                 recent.append(_report(run, detail=False))
                 if len(recent) >= 30:
                     break
-        return dict(configured=bool(configured), worker_online=_online(db),
+        return dict(configured=bool(configured), worker_online=_online(db), local_usage=pc_usage.catalog(profile, scope, db),
                     can_execute='ui.execute' in profile['permissions'], sites=visible, runs=recent)
 
 

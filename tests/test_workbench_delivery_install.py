@@ -14,7 +14,7 @@ class TestDeliveryAssets(unittest.TestCase):
             target=Path(directory)/'runtime'
             for _ in range(2):
                 subprocess.run(['bash', str(ROOT/'deploy/install-delivery-assets.sh'), str(target)], check=True)
-                for entry in ['web-acceptance/run-case.cjs','web-acceptance/midscene-web-acceptance.service',
+                for entry in ['web-acceptance/ai-usage.cjs','web-acceptance/run-case.cjs','web-acceptance/midscene-web-acceptance.service',
                               'web-acceptance/sites.example.json','visual-regression/midscene-visual-regression.service',
                               'visual-regression/midscene-visual-regression.timer']:
                     self.assertEqual((target/'deploy'/entry).read_bytes(),(ROOT/'deploy'/entry).read_bytes())

@@ -472,3 +472,67 @@ def test_story_catalog_filters_before_limit_and_keeps_original_revision(env):
     for bad in [dict(project='qa-team'),dict(scope,extra='x'),dict(scope,version_id='')]:
         with pytest.raises(ValueError):
             web.catalog(bad)
+
+
+def local_sample():
+    from task_server.services import pc_usage as u
+    from datetime import datetime, timezone, timedelta
+    now=web.now_ms()
+    day=datetime.fromtimestamp(now/1000,timezone(timedelta(hours=8))).date().isoformat()
+    numbers={k:['0']*n for k,(_,n) in u.SCHEMA.items()}
+    numbers.update(home=['1','1','0','0'],week=['1','1','0','0'],pages=['1']*3,states=['1','0','0'],
+                   balance=['1'],operations=['1','1'],hours=['24','1'],trend_calls=['0']*6+['1'])
+    for k in (*u.GROUPS,'daily'):
+        numbers[k][:2]=['1','1']
+    return dict(version=1,build=u.BUILD,at=now,finished=now,end=day,checks={k:[v,v.copy()] for k,v in numbers.items()})
+
+
+def test_local_pc_evidence_scoped_deduplicated_and_never_promoted(env):
+    from task_server.services import pc_usage as u
+    sample=local_sample()
+    assert not web.catalog()['local_usage']
+    with pytest.raises(PermissionError):
+        u.save(sample)
+    for user in env[1].values():
+        user['scope']['ui_apps'].append(u.APP)
+    first=u.save(sample)
+    assert u.save(sample)==first
+    c=web.catalog(u.SCOPE)
+    assert not c['worker_online'] and not c['runs']
+    history=c['local_usage']['history']
+    assert len(history)==1 and history[0]['digest']==first['digest']
+    assert all(row['match'] for row in history[0]['rows'])
+    assert not web.catalog(dict(u.SCOPE,version_id='210'))['local_usage']
+    with as_user('other'):
+        assert not web.catalog()['local_usage']['history']
+    env[1]['qa']['permissions']=['ui.view']
+    with pytest.raises(PermissionError):
+        u.save(sample)
+
+
+@pytest.mark.parametrize('invalid',['field','missing','version','future','string','build','number','size','date','unknown'])
+def test_reject_invalid_numeric_receipt(invalid):
+    from task_server.services import pc_usage as u
+    s=local_sample()
+    if invalid=='field':s['private']='example'
+    if invalid=='missing':del s['checks']['pages']
+    if invalid=='version':s['version']=True
+    if invalid=='future':s['finished']+=600000
+    if invalid=='string':s['checks']['tokens'][0][0]='private'
+    if invalid=='build':s['build']='a'*64
+    if invalid=='number':s['checks']['home'][1][0]=1
+    if invalid=='size':s['checks']['week'][0].append('1')
+    if invalid=='date':s['end']='2001-01-01'
+    if invalid=='unknown':s['checks']['injected']=[['1'],['1']]
+    with pytest.raises(ValueError):
+        u.compare(s,web.now_ms())
+
+
+def test_server_reconciles_totals_even_when_client_pairs_match():
+    from task_server.services import pc_usage as u
+    s=local_sample()
+    s['checks']['trend_calls']=[['1']*7,['1']*7]
+    assert not u.compare(s,web.now_ms())['rows'][-1]['match']
+    s['checks']={k:[['0']*n,['1']*n] for k,(_,n) in list(u.SCHEMA.items())[:3]}
+    result=u.compare(s,web.now_ms())
+    assert len(result['rows'])==3 and len(result['missing'])==len(u.SCHEMA)-3

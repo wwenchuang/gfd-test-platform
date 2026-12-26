@@ -63,6 +63,16 @@ def register_routes(route_get, route_post):
             return web.screenshot(qs['id'], qs['case_id'])
         return _serve(handler, load, image=True)
 
+    @route_post(BASE + '/local-usage')
+    def local_usage(handler, qs):
+        def post():
+            from .services import pc_usage
+            _fields(qs)
+            if not 0 < int(handler.headers.get('Content-Length', 0)) <= 16384:
+                raise ValueError()
+            return pc_usage.save(handler._body())
+        return _serve(handler, post)
+
     @route_post(BASE + '/runs')
     def submit(handler, qs):
         def post():

@@ -169,3 +169,27 @@ test('a duplicate click enqueues one task and leaving the page cancels live upda
   assert.equal(await page.locator('.dl-panel').count(),0);
   assert.equal(requests.length,2);
 });
+
+test('PC local report rejects extra data before upload and reads back a separate receipt',async t=>{
+  const history=[];
+  const {page,requests,click,see}=await open(t,(path,b)=>{
+    if(path===web+'/local-usage'){
+      history.push({at:b.at,end:b.end,digest:'abc',rows:[{title:'今日',values:[['1'],['1']],match:true}],missing:[]});
+      return {ok:true,digest:'abc'};
+    }
+    return {ok:true,configured:false,worker_online:false,can_execute:true,sites:[],runs:[],
+      local_usage:{requirement_id:'7203799106',build:'abc',keys:['home'],history}};
+  });
+  await click('PC 网页测试');
+  await see('本机登录验收');
+  const test={at:1,finished:1,end:'2026-12-26',build:'abc',version:1,checks:{home:[['1'],['1']]}};
+  const upload=data=>page.getByLabel('选择 AI 用量核对回执').setInputFiles({
+    name:'receipt.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});
+  await upload({...test,credentials:'forbidden'});
+  await see('请选择本机 PC 执行器');
+  assert.equal(requests.length,1);
+  await upload(test);
+  await see('已回读本人历史记录');
+  await see('一致 1 / 1');
+  assert.equal(requests.filter(([p,b])=>b&&p===web+'/local-usage').length,1);
+});

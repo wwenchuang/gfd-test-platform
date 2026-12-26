@@ -111,6 +111,60 @@
       add(panel,'p',(context.title||'当前需求')+' · 需求 '+context.requirement_id+' · 版本 '+context.version_id);
       button(panel,'查看全部网页测试',()=>WorkbenchDelivery.open('web'));
     }
+    const local=data.local_usage;
+    if(local?.requirement_id && matches(local,context)) {
+      const box=add(panel,'article',null,'dl-card');
+      add(box,'strong','AI 用量统计 · 本机登录验收');
+      add(box,'p','需求 '+local.requirement_id+' · QA · 前端指纹 '+local.build.slice(0,12));
+      add(box,'small','登录只在本机完成。这里复核本机上传的数字，单独保存，不用于自动签收或判定发布。');
+      const guide=add(box,'details');
+      add(guide,'summary','如何采集网页与接口数据');
+      add(guide,'p','在安装了 Playwright 和 Chromium 的平台代码目录运行下方命令。登录 QA 后点击「3D运营中心」的「前往」，保留新窗口，等待生成 JSON。');
+      add(guide,'code','node deploy/web-acceptance/ai-usage.cjs');
+      add(guide,'p','只导入执行器输出的数字回执。请勿选择账号、截图或浏览器数据。仅本人可见，保留最近 30 天内的 30 份，显示最新 5 份。');
+      if(data.can_execute && hasPermission('ui.execute')) {
+        const input=add(box,'input');input.type='file';input.accept='.json';input.hidden=true;
+        input.setAttribute('aria-label','选择 AI 用量核对回执');
+        input.onchange=()=>{
+          const file=input.files[0];input.value='';
+          if(!file)return;
+          void run(async()=>{
+            const invalid='请选择本机 PC 执行器生成的 AI 用量数字回执。';
+            if(file.size>16384)throw new Error(invalid);
+            let receipt;
+            try{receipt=JSON.parse(await file.text())}catch{throw new Error(invalid)}
+            if(!receipt || receipt.build!==local.build || receipt.version!==1 ||
+              Object.keys(receipt).sort().join()!=='at,build,checks,end,finished,version' ||
+              !Number.isSafeInteger(receipt.at)||!Number.isSafeInteger(receipt.finished)||
+              typeof receipt.end!=='string'||!/^\d{4}-\d\d-\d\d$/.test(receipt.end) ||
+              !receipt.checks || !Object.entries(receipt.checks).every(([k,pair])=>
+                local.keys.includes(k)&&Array.isArray(pair)&&pair.length===2&&
+                pair.every(a=>Array.isArray(a)&&a.every(x=>typeof x==='string'&&/^\d+(?:\.\d+)?$/.test(x)))))throw new Error(invalid);
+            const saved=await request(base+'/local-usage',receipt);
+            const refreshed=await request(base+(scope.size?'?'+scope:''));
+            if(!refreshed.local_usage?.history.some(item=>item.digest===saved.digest))throw new Error('未在最近五份记录中确认回执，请刷新后核对。');
+            await render(ui);
+            return '数字回执已核对，已回读本人历史记录。';
+          });
+        };
+        button(box,'导入本机回执并核对',()=>input.click(),'dl-primary');
+      }
+      for(const item of local.history) {
+        const entry=add(box,'details');
+        const n=item.rows.filter(row=>row.match).length;
+        const issue=n!==item.rows.length;
+        add(entry,'summary',when(item.at)+' · 一致 '+n+' / '+item.rows.length+' · 未核 '+item.missing.length,
+          issue||item.missing.length?'dl-warn':'dl-good');
+        add(entry,'p','截至 '+item.end+' · 北京时间 · 回执 '+item.digest.slice(0,12));
+        if(item.missing.length)add(entry,'p','未核项目 · '+item.missing.join('、'),'dl-warn');
+        for(const row of item.rows) {
+          const line=add(entry,'div');
+          add(line,'p',(row.match?'一致':'有差异')+' · '+row.title,row.match?'dl-good':'dl-warn');
+          if(row.values.length)add(line,'small',row.values.map(a=>a.join(' / ')).join(row.match?' ＝ ':' 对比 '));
+        }
+      }
+      add(panel,'h4','服务器浏览器任务');
+    }
     if(!data.configured) add(panel,'p','尚未配置网页场景。请管理员登记测试站点、构建号和经审核的操作步骤。','dl-warn');
     else if(!data.worker_online) add(panel,'p','浏览器执行服务离线。请管理员检查服务，历史报告仍可查看。','dl-warn');
     else if(!allowed) add(panel,'p','当前账号可查看场景和历史报告，执行需开通测试权限。','dl-muted');
