@@ -311,6 +311,12 @@ globalThis.WorkbenchCompanion = (() => {
         batch.report_status === 'failed')) return {...batch,status:'unverified'};
     return batch;
   }
+  function titleChoice(task) {
+    return task?.status === 'awaiting_design_confirmation' &&
+      (task.design_material_source === 'feishu_title' || task.materials?.some(m => m.source === 'title' && m.status === 'verified'))
+      ? (task.prd_only_revision ? '已确认按标题生成，等待处理' : '按标题生成草稿') : '';
+  }
+
   function assessment(item, version, includeApi) {
     const target = releaseNumber(version.title);
     const current = (item.runs || []).filter(run => buildScope(run, target) === 'current');
@@ -378,7 +384,7 @@ globalThis.WorkbenchCompanion = (() => {
       next = '核对独立接口失败记录和本版联测范围';
       flag = true;
     } else if (pending) {
-      next = scopeNotice(pending) || deliveryNotice(pending) || designFailure(pending) || tasks[pending.lifecycle_status] || tasks[pending.status];
+      next = scopeNotice(pending) || deliveryNotice(pending) || designFailure(pending) || titleChoice(pending) || tasks[pending.lifecycle_status] || tasks[pending.status];
       flag = true;
     } else if (item.status === 'blocked') {
       next = '检查任务暂停原因';
@@ -568,5 +574,5 @@ globalThis.WorkbenchCompanion = (() => {
       }
     };
   }
-  return {syncChoice,deliveryNotice,designStages,designProgress,designPending,gapAction,designQuery,apiSpecific,scopeNotice,scopeReason,designReason,designFailure,validCaseUrl,designRecovery,designNotes,designSections,apiDesignLink,checkedJoint,jointRun,releaseReview,checkedBatch,apiStatus,apiLabel,parse,resolve,storyLink,assessment,summary,releaseNumber,buildScope,states,names};
+  return {titleChoice,syncChoice,deliveryNotice,designStages,designProgress,designPending,gapAction,designQuery,apiSpecific,scopeNotice,scopeReason,designReason,designFailure,validCaseUrl,designRecovery,designNotes,designSections,apiDesignLink,checkedJoint,jointRun,releaseReview,checkedBatch,apiStatus,apiLabel,parse,resolve,storyLink,assessment,summary,releaseNumber,buildScope,states,names};
 })();

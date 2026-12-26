@@ -1857,6 +1857,8 @@ def _tick_claimed(row, now, configs, policies):
         if prior_receipt.get('design_gap_approval') and result['status'] in (
                 'design_inputs_changed', 'prd_design_coverage_pending', 'awaiting_materials', 'awaiting_design_confirmation'):
             prior['previous_gap_approval'] = prior.pop('design_gap_approval')
+        if prior.get('design_material_source') == 'feishu_title' and not prior.get('prd_only_revision'):
+            prior.pop('design_material_source', None)
         # Confirmation prompts apply to the current draft only.
         for key in ("reason", "materials", "confirmation_revision", "prd_sync_confirmation_revision", "review_option",
                     "figma_candidates", "section_design_pin"):

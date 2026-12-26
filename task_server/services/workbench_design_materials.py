@@ -82,6 +82,41 @@ def description_source(cfg, item, policy=None):
     return True
 
 
+def title_clauses(cfg, item, policy=None):
+    """Only a verified, explicit version design may offer a title as its source."""
+    if (not cfg.get('_allow_title_draft') or cfg.get('mode') != 'development_design'
+            or cfg.get('work_item_type_key') != 'story' or (policy or {}).get('additional_prd_links')
+            or (policy or {}).get('description_design') or (policy or {}).get('design_target')):
+        return None
+    fields = item.get('fields') or []
+    for key in (document_field(cfg, policy), 'description'):
+        rows = [f for f in fields if isinstance(f, dict) and f.get('field_key') == key]
+        if len(rows) > 1:
+            raise ValueError('prd_document_field_unconfigured')
+        if not rows:
+            continue
+        for attr in ('field_value', 'field_value_markdown', 'field_value_mark_down'):
+            raw = rows[0].get(attr)
+            if isinstance(raw, dict):
+                if attr != 'field_value' and set(raw) == {'markdown'}:
+                    raw = raw['markdown']
+                elif not any(raw.values()):
+                    raw = None
+            if raw in (None, '', []) or isinstance(raw, str) and not raw.strip():
+                continue
+            if key == 'description' and isinstance(raw, str) and re.fullmatch(r'待填(?:写)?|暂无|无|待补充|[-/—]+', raw.strip()):
+                continue
+            return None
+    name = item.get('name')
+    if (not isinstance(name, str) or not 1 <= len(name.strip()) <= 160 or len(name.strip().splitlines()) != 1
+            or re.search(r'https?://|<img\b|[\x00-\x1f]', name.strip(), re.I)
+            or not re.search(r'[a-zA-Z\u4e00-\u9fff]', name)
+            or re.fullmatch(r'待填(?:写)?|暂无|无|待补充|未命名(?:需求)?|新建需求|需求|测试|TBD|N/?A', name.strip(), re.I)):
+        return None
+    _scoped_id(cfg, item)
+    return ['【飞书需求标题】' + name.strip()]
+
+
 def _description(item):
     raw = _value(item['fields'], 'description', rich_text=True)
     if not isinstance(raw, str) or re.search(r'!\[[^\]]*\]\(|<img\b', raw, re.I):
@@ -118,6 +153,8 @@ def _registered_story_prd(cfg, item, link):
 
 
 def document_material(cfg, item, policy=None):
+    if title := title_clauses(cfg, item, policy):
+        return feishu_wiki_acceptance.DocumentMaterial(title)
     if description_source(cfg, item, policy):
         return feishu_wiki_acceptance.DocumentMaterial(_description(item))
     primary, *additional = _document_links(cfg, item, policy)
@@ -145,7 +182,8 @@ def document_material(cfg, item, policy=None):
 
 
 def approval_revision(item, prd, cfg, policy=None, *, images=()):
-    link = urlsplit('description://feishu/description' if description_source(cfg, item, policy)
+    link = urlsplit('title://feishu/title' if title_clauses(cfg, item, policy) else
+                    'description://feishu/description' if description_source(cfg, item, policy)
                     else _document_link(cfg, item, policy))
     planning = _value(item["fields"], "planning_version")
     versions = sorted({str(value) for value in planning if type(value) in (str, int)}) if isinstance(planning, list) else []

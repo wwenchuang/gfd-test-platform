@@ -559,3 +559,74 @@ def test_completed_execution_does_not_finish_design_lifecycle(tmp_path, monkeypa
     with designs._db() as db:
         raw, = db.execute('SELECT result FROM requirement_commands WHERE id=?', (key,)).fetchone()
     assert json.loads(raw)['lifecycle_status'] == 'completed'
+
+def test_title_only_version_design_requires_separate_generation_and_delivery(tmp_path, monkeypatch):
+    monkeypatch.setattr(designs, '_root', lambda: tmp_path)
+    item = story()
+    item.update(name='ep7波点耗材适配+rfid适配')
+    item['fields'].pop()
+    monkeypatch.setattr(flow.project, 'project_headers', lambda: {'X-USER-KEY':'me'})
+    monkeypatch.setattr(jobs, '_story', lambda *args: item)
+    monkeypatch.setattr(materials, 'discover_figma', lambda *a, **k: materials.FigmaDesign([]))
+    policy = dict(case_link_fields=['all_cases'], agiletc=dict(create_for_version='52', product_line_id=1,
+        biz_id='home', username='qa', version_label='V2.0.8'))
+    receipt = flow.start('user', [CFG], LINK, '52')
+    key = receipt['id']
+    calls = []
+    def generate(cfg, event, links):
+        assert event['acceptance_criteria'] == ['【飞书需求标题】' + item['name']]
+        assert cfg['material_scope'] == 'description_only'
+        assert '待确认' in cfg['pilot_focus']
+        calls.append(event['revision'])
+        return dict(status='design_completed', source_id='source', design_id='run')
+    monkeypatch.setattr(flow.generation, 'create_design', generate)
+    monkeypatch.setattr(designs, 'completed_design', lambda *args: (dict(figma_refs=[], prototypes=[]),
+        dict(result=sample(20,20))))
+    def advance(data):
+        return flow.advance(dict(id=key, owner='user', story='123', result=json.dumps(data)), CFG, policy)
+    held = advance(receipt)
+    assert held['status'] == 'awaiting_design_confirmation' and not calls
+    assert held['design_material_source'] == 'feishu_title'
+    assert held['materials'][0]['source'] == 'title'
+    with designs._db() as db:
+        db.execute('UPDATE requirement_commands SET due=?,result=? WHERE id=?',
+                   (jobs.TERMINAL_DUE, json.dumps({**receipt, **held}), key))
+        db.commit()
+    accepted = jobs.confirm_prd_only('user',key,held['confirmation_revision'])
+    title = item['name']
+    item['name'] = 'EP7 新增另一种耗材'
+    assert advance(accepted)['status'] == 'design_inputs_changed' and not calls
+    item['name'] = title
+    item['fields'].append(story()['fields'][2])
+    assert advance(accepted)['status'] == 'design_inputs_changed' and not calls
+    item['fields'].pop()
+    draft = advance(accepted)
+    assert draft['status'] == 'prd_only_design_ready' and len(calls) == 1
+    assert draft['design_material_source'] == 'feishu_title' and not draft.get('agiletc_url')
+    assert draft['prd_sync_confirmation_revision'] != held['confirmation_revision']
+
+
+@pytest.mark.parametrize('text', ['', '待填', '暂无', '未命名需求','https://example.com', '123', '---'])
+def test_empty_or_placeholder_title_does_not_unlock_design(text):
+    item = story()
+    item['fields'].pop()
+    item['name'] = text
+    with pytest.raises(ValueError, match='prd_document_required'):
+        materials.document_material(dict(CFG,_allow_title_draft=True),item)
+
+
+def test_title_fallback_never_replaces_protected_document_or_other_story(monkeypatch):
+    cfg = dict(CFG,_allow_title_draft=True)
+    item = story()
+    assert materials.document_material(cfg,item).clauses == ['切换开关后保存。再次进入显示上次选择。']
+    item['fields'].pop()
+    with pytest.raises(ValueError, match='prd_document_required'):
+        materials.document_material(CFG,item)
+    with pytest.raises(ValueError, match='item_scope_mismatch'):
+        materials.document_material(cfg,dict(item,project_key='other'))
+    assert materials.document_material(cfg,item).clauses == ['【飞书需求标题】Ep one 更多设置']
+    item['fields'][1]['field_value'] = 'https://example.com/wiki/denied'
+    def denied(*args,**kwargs): raise ValueError('prd_document_blocked')
+    monkeypatch.setattr(materials.feishu_wiki_acceptance,'read_wiki_material',denied)
+    with pytest.raises(ValueError, match='prd_document_blocked'):
+        materials.document_material(cfg,item)

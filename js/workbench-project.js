@@ -2089,7 +2089,8 @@ window.WorkbenchProject = (() => {
       } else line(box,pending ? 'AgileTC #' + pending + ' · 等待核实原件' :
         receipt.delivery_unverified ? 'AgileTC 回执待核实' : '暂无 AgileTC 同步回执');
       line(box,receipt.design_node === 'completed' && saved ? '飞书设计节点 · 已记录完成' :
-        waiting ? '等待材料 · 尚未同步' : '飞书设计节点 · 完成情况待核对');
+        waiting ? '等待材料 · 尚未同步' : window.WorkbenchCompanion.titleChoice(receipt) ?
+          '标题已读取 · 尚未同步' : '飞书设计节点 · 完成情况待核对');
       if (waiting) {
         const missing = receipt.materials?.some(x => x.reason === 'prd_document_required');
         line(box,missing ? '请在飞书补充需求文档或需求描述。平台会继续检查原任务，无需重复提交。' :
@@ -2270,7 +2271,12 @@ window.WorkbenchProject = (() => {
           if (frames.length) void submit(select, {section_revision:selected.revision,frames});
         };
       }
-      const prd = line(box, '先按需求文档生成', 'button');
+      const titleChoice = window.WorkbenchCompanion.titleChoice(result);
+      if (titleChoice) {
+        line(box, '一句话需求 · ' + result.title, 'strong');
+        line(box, '飞书未填写文档和描述。按标题拆分场景，未说明的规则列为待确认。生成会使用模型，核对草稿后再由你决定是否同步。');
+      }
+      const prd = line(box, titleChoice || '先按需求文档生成', 'button');
       prd.type = 'button';
       prd.onclick = () => submit(prd);
       const shownAt = generation;
@@ -2307,9 +2313,10 @@ window.WorkbenchProject = (() => {
       const notice = window.WorkbenchCompanion.scopeNotice(result);
       const designError = window.WorkbenchCompanion?.designFailure?.(result);
       const sections = window.WorkbenchCompanion.designSections(result);
-      const materialChoice = result.status === 'awaiting_design_confirmation' && result.confirmation_revision &&
+      const materialChoice = window.WorkbenchCompanion.titleChoice(result) ||
+        (result.status === 'awaiting_design_confirmation' && result.confirmation_revision &&
         result.prd_only_revision === result.confirmation_revision ? '等待按已确认的需求文档生成用例'
-        : sections.length ? '需求文档已读，请核对对应的共享画布分区' : '';
+        : sections.length ? '需求文档已读，请核对对应的共享画布分区' : '');
       const canApi = hasPermission('api.view');
       const restricted = !canApi && window.WorkbenchCompanion.apiSpecific(result);
       const independent = canApi && result.status === 'api_passed' && !result.joint_api;
@@ -2521,7 +2528,7 @@ window.WorkbenchProject = (() => {
         if (result.prd_only_revision === result.confirmation_revision) {
           const scope = line(links, '', 'p');
           scope.className = 'wi-scope';
-          scope.textContent = '已确认按需求文档生成，视觉效果待核对。';
+          scope.textContent = window.WorkbenchCompanion.titleChoice(result) || '已确认按需求文档生成，视觉效果待核对。';
         } else {
           offerMaterialChoice(result, sections);
         }
@@ -2583,6 +2590,8 @@ window.WorkbenchProject = (() => {
         render(saved);
         output.textContent += ' · 补录已保存';
       });
+      if (result.design_material_source === 'feishu_title' && result.status !== 'awaiting_design_confirmation')
+        line(links, '文字依据为飞书需求标题，未明确的验收条件请单独核对。');
       if (result.design_material_source === 'feishu_description') line(links, '用例依据为飞书需求描述');
       if (result.design_only_recovery === true && result.status === 'queued') {
         line(links, '用例设计已按原任务排队，尚未完成飞书节点。本次不推进评审，不启动测试。');
@@ -3000,7 +3009,7 @@ window.WorkbenchProject = (() => {
             modal.onclose = () => modal.remove();
             line(modal, candidate.title, 'h3');
             line(modal, '#' + candidate.story + ' · ' + label);
-            line(modal,'读取需求文档及设计稿。没有文档时使用飞书需求描述，生成后等你确认。');
+            line(modal,'读取需求文档及设计稿。没有文档时使用飞书描述。只有标题时，可确认按标题生成草稿，再单独确认同步。');
             line(modal,'按飞书业务线和规划版本匹配用例目录。首次匹配会等你确认再同步，已有任务可查看进度。不发起测试。');
             if (!candidate.active) line(modal,'设计节点暂未开启，生成后会等待节点开启。');
             const controls = line(modal,'','div');
@@ -3260,6 +3269,7 @@ window.WorkbenchProject = (() => {
         action.onclick = () => {
           if (!current() || !hasPermission('ui.view') || !destination.isConnected) return;
           page.dispatchEvent(new CustomEvent('workbench:section',{detail:'requirements'}));
+          if (destination === versionPanel) page.dispatchEvent(new CustomEvent('workbench:locate-version'));
           const heading = destination.querySelector('h2');
           if (heading) {
             heading.tabIndex = -1;

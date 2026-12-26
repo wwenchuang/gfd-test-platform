@@ -2739,3 +2739,31 @@ test('版本列表错挂任务时清除旧地址和操作入口，不允许确�
   assert.equal(await form.locator('.workbench-command-links button').count(),0);
   assert.doesNotMatch(await form.innerText(),/错误的旧任务/);
 });
+
+test('标题需求在当前版本和待办首页显示，生成确认不提交同步',async t=>{
+  const id='c'.repeat(64);
+  const pendingDesign={id,title:'ep7波点耗材适配+rfid适配',design_story_id:'654',status:'awaiting_design_confirmation',
+    selection:{version_case_design:true,planning_version_id:'23'},design_material_source:'feishu_title',
+    confirmation_revision:'f'.repeat(64), materials:[{source:'title',status:'verified'}]};
+  const item={...storyItem(),title:pendingDesign.title,commands:{design_cases:pendingDesign}};
+  const top={...storyVersion(storyItem(),'66','智小白3D-v2.1.1'),updated_at:1796191200000,
+    requirements:Array.from({length:9},(_,i)=>({...storyItem(),id:String(100+i),title:'其他待办'+i}))};
+  const {page,nav}=await open(t,{pendingDesign, search:'?workbench_view=home&requirement_command='+id,
+    versionResponses:[[top,storyVersion(item,'23','快速需求2026-12')]]});
+  const form=page.locator('.workbench-command-form');
+  const confirm=form.getByRole('button',{name:'按标题生成草稿'});
+  await confirm.waitFor({timeout:3500});
+  assert.doesNotMatch(await form.innerText(),/需求文档已读|先按需求文档生成/);
+  const first=page.locator('.wb-queue-row').first();
+  await first.waitFor({timeout:3500});
+  assert.match(await first.innerText(),/ep7波点耗材适配/);
+  const writes=[];
+  page.on('request',r=>{if(r.method()==='POST')writes.push(new URL(r.url()).pathname);});
+  await page.getByRole('button',{name:'查看版本进度',exact:true}).click();
+  await page.locator('.workbench-version-detail-heading').getByText('快速需求2026-12').waitFor({timeout:3500});
+  assert.match(await page.locator('.workbench-version-stories').innerText(),/按标题生成/);
+  await nav.getByRole('button',{name:'我的工作台',exact:true}).click();
+  await confirm.click();
+  await form.getByText(/已确认按标题生成/).first().waitFor({timeout:3500});
+  assert.deepEqual(writes,['/api/platform/requirement-design/command/confirm-prd-only']);
+});

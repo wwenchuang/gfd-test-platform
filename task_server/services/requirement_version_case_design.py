@@ -1020,9 +1020,14 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         if issue:
             return dict(status='awaiting_materials', materials=[
                 dict(source='figma', status='blocked', reason=issue)])
+    # Never turn a missing document into a paid generation during background polling.
+    if (prior['selection'].get('version_case_design') is True and not prior.get('design_only_recovery')
+            and not prior.get('full_lifecycle') and (active or pending)):
+        cfg = dict(cfg, _allow_title_draft=True)
     try:
         material = materials.document_material(cfg, item, policy)
         prd = material.clauses
+        title_only = bool(materials.title_clauses(cfg, item, policy))
     except ValueError as error:
         if not str(error).startswith('prd_document_'):
             raise
@@ -1030,6 +1035,11 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
             dict(source='prd', status='blocked', reason=str(error))])
 
     revision = materials.approval_revision(item, prd, cfg, policy, images=material.images)
+    if title_only and not _same_design_title(item, prior):
+        return dict(status='design_inputs_changed')
+    if (prior.get('design_material_source') == 'feishu_title' and prior.get('prd_only_revision')
+            and (not title_only or prior['prd_only_revision'] != revision)):
+        return dict(status='design_inputs_changed')
     from . import confirmed_design_rules as decisions_book
     policy = decisions_book.recalled_policy(policy, row['owner'], dict(row).get('config_key'), story, version, revision)
     choice = prior.get('figma_section_selection')
@@ -1058,6 +1068,14 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     if (pending or prior.get('design_gap_check') or prior.get('design_gap_approval')) and (
             prior.get('prd_review_revision') != revision or prior.get('design_fields_revision') != field_revision):
         return dict(status='design_inputs_changed')
+    if title_only and prior.get('prd_only_revision') != revision:
+        if pending or prior.get('design_gap_approval') or prior.get('prd_sync_approved_revision'):
+            return dict(status='design_inputs_changed')
+        sources = [dict(source='title', status='verified')]
+        if selected.links:
+            sources.append(dict(source='figma', status='verified', origin=selected.origin))
+        return dict(status='awaiting_design_confirmation', confirmation_revision=revision,
+                    design_material_source='feishu_title', materials=sources, planning_version_ids=[version])
     if not selected.links and prior.get('prd_only_revision') != revision and not description:
         confirmation = materials.confirmation(item, prd, selected, cfg, policy)
         confirmation['confirmation_revision'] = revision
@@ -1077,6 +1095,12 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         decisions = _design_clarifications(policy, story, version, revision)
     except ValueError:
         return dict(status='design_inputs_changed')
+    if title_only:
+        source_cfg.update(acceptance_field='description', pilot_focus=(
+            '飞书需求标题是本次唯一文字依据。逐项拆分标题中的对象、适配场景和动作，分别设计可观察的验证。'
+            '不推断接口路径、字段、阈值、硬件协议或异常提示。未说明的行为列为待确认，不作为确定预期。'))
+        if not selected.links:
+            source_cfg['material_scope'] = 'description_only'
     if decisions:
         source_cfg['design_clarifications'] = decisions
     if selected.links and figma_field:
@@ -1111,7 +1135,9 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
                     prd_review_revision=revision, prd_image_count=len(material.images),
                     design_fields_revision=field_revision, figma_frame_count=len(selected.links),
                     figma_origin=selected.origin, figma_unavailable=selected.unavailable)
-    if description:
+    if title_only:
+        evidence['design_material_source'] = 'feishu_title'
+    elif description:
         evidence['design_material_source'] = 'feishu_description'
     if source_cfg.get('design_target'):
         evidence['design_target'] = source_cfg['design_target']
@@ -1213,7 +1239,7 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         return dict(evidence, status='design_inputs_changed')
     if not waiver and (not cases or (not stats.get('eligible') and any(gap['code'] in design_gaps for gap in gaps))):
         return dict(evidence, status='prd_design_coverage_pending', review_gaps=gaps)
-    if not waiver and (not selected.links or manual or description):
+    if not waiver and (not selected.links or manual or description or title_only):
         confirmation = _sync_revision(cfg, policy, prior, evidence, item, node['id'],
                                       selected.links, frozen, cases, target)
         if prior.get('prd_sync_approved_revision') != confirmation:
