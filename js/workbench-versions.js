@@ -798,11 +798,11 @@ window.WorkbenchVersions = (() => {
 
     function openStory({item,version}) {
       if (!current()) return;
-      selectDesign(page,item,version);
       selectedKey = formatKey(version);
       selectedStatus = 'all';
       jumpToTodo = false;
       page.dispatchEvent(new CustomEvent('workbench:section', {detail: 'requirements'}));
+      selectDesign(page,item,version);
       render(item.id);
     }
     function showStoryMatches(text) {

@@ -928,6 +928,7 @@ test('companion requires one assigned review and a separate confirmation before 
     versionResponses:[[{...storyVersion(),requirements:[item,unassigned]}]]});
   await page.getByRole('heading',{name:'未分配'}).waitFor();
   assert.equal(await page.getByRole('button',{name:'提交需求全流程'}).count(),1);
+  const id = 'a'.repeat(64);
   const posts = [];
   let release;
   const wait = new Promise(resolve=>{release=resolve;});
@@ -950,6 +951,7 @@ test('companion requires one assigned review and a separate confirmation before 
   assert.equal(await page.getByRole('button',{name:'生成并同步用例'}).first().isDisabled(),true);
   release();
   await page.getByRole('link',{name:'查看用例任务'}).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('requirement_command'),id);
   assert.deepEqual(posts,[{command:item.link,version_case_design:'23',full_lifecycle:true}]);
 });
 

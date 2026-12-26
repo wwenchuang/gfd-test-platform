@@ -2858,7 +2858,14 @@ window.WorkbenchProject = (() => {
       selection.stillSelected = () => current() && ticket === generation;
       output.textContent = selection.title + ' · #' + selection.story +
         (id ? ' · 正在读取用例任务…' : ' · 已选择需求，暂无可展示的用例任务');
-      if (id) void poll(id,generation);
+      // The version card already polls while visible. Defer the full task until the user returns.
+      if (id && workbench.dataset.workbenchView === 'home') void poll(id,generation);
+      else if (id) selection.pendingRead = true;
+    });
+    workbench.addEventListener('workbench:section-selected', event => {
+      if (event.detail !== 'home' || !selectedDesign?.pendingRead || !selectedDesign.stillSelected()) return;
+      selectedDesign.pendingRead = false;
+      void poll(selectedDesign.id,generation);
     });
     async function poll(id, active, received) {
       if (!current() || !form.isConnected || active !== generation) return;
