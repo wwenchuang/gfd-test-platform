@@ -6707,6 +6707,12 @@ def _get_ui_schedules(handler, qs):
     _schedule_response(handler, lambda: {"schedules": list_schedules()})
 
 
+@route_get_regex(r"^/api/ui-schedules/(android|ios)/readiness$")
+def _get_ui_schedule_readiness(handler, qs, match):
+    from .services.ui_schedule_service import inspect_schedule
+    _schedule_response(handler, lambda: inspect_schedule(match.group(1), qs.get("version")))
+
+
 @route_get_regex(r"^/api/ui-schedules/(android|ios)/history$")
 def _get_ui_schedule_history(handler, qs, match):
     from .services.ui_schedule_service import schedule_run

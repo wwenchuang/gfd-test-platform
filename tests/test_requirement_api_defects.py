@@ -313,3 +313,11 @@ def test_joint_executor_to_linked_issue_uses_only_the_verified_failed_field(work
     text = json.dumps(creates(flow), ensure_ascii=False)
     assert all(value in text for value in ("应等于 19", "实际为 17", "$.data.balance", "P1", "executionCaseId=ec1"))
     assert all(value not in text for value in ("新增积分", "$.data.income", "hidden-raw-response", "fixture-token"))
+
+
+def test_same_order_failure_cannot_use_legacy_eligibility(flow):
+    flow.result['api_plan'][0]['scenarios'][0]['title']='同一订单奖励只发放一次'
+    flow.result['api_cases'][0]['scenarios'][0]['title']='同一订单奖励只发放一次'
+    with pytest.raises(ValueError):
+        preview(flow)
+    assert not flow.remote.calls

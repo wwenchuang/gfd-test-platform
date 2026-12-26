@@ -131,3 +131,14 @@ test('successful completed inspection, running and stale execution remain distin
   await panel.getByText('登录已过期，请重新登录。').waitFor();
   assert.equal(await page.evaluate(() => Boolean(sessionStorage.getItem('sessionToken'))), true);
 });
+
+test('read-only patrol links the exact original failure and never changes the verdict after baseline replacement',async t=>{
+  const {panel,reply}=await openHome(t,{saved:'ai_practice'});
+  await panel.getByText(item.job_name,{exact:true}).waitFor();
+  reply({json:{data:{items:[{...item,issues:[{execution_case_id:'case-335',ordinal:335,status:'FAILED',
+    baseline_changed:true,reason:'业务结果不符合预期'}]}]}}});
+  await panel.getByRole('button',{name:'刷新巡检状态'}).click();
+  await panel.getByText('查看 1 条失败与异常的原因').click();
+  assert.match(await panel.innerText(),/当前基线已更换，本次结果保留/);
+  assert.equal(await panel.getByText('查看原始证据').getAttribute('href'),'/api-test/#/runs?executionId='+executionId+'&executionCaseId=case-335');
+});

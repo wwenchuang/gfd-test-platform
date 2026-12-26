@@ -880,7 +880,7 @@ window.WorkbenchProject = (() => {
       if (!panel.isConnected || !allowed()) return;
       panel.replaceChildren();
       line(panel, queryOnly ? '正在核对回执…' : fingerprint ? '正在提交飞书缺陷…' : '正在核对失败证据…');
-      const url = '/platform/requirement-design/command/api-defect-' + (fingerprint ? 'submit' : 'preview');
+      const url = '/platform/requirement-design/command/api-defect-' + (queryOnly ? 'recheck' : fingerprint ? 'submit' : 'preview');
       try {
         const body = fingerprint ? {...target, fingerprint} : target;
         const reply = await apiRequest(url, {method:'POST', body, timeoutMs:30000});
@@ -933,6 +933,7 @@ window.WorkbenchProject = (() => {
     const state = ['api_passed','api_failed'].includes(api.status) && !verified ? 'api_coverage_blocked' : api.status;
     area.dataset.state = state;
     line(area, '接口回归 · ' + (jointLabels[state] || '待核验'), 'strong');
+    if(api.same_order_unverified) line(area,'缺少同一账号和订单的执行凭据。保留接口原始结果，暂不能判断同单业务是否通过。','p');
     const help = {
       api_scope_unconfigured:'请为这条需求绑定本版已评审的 QA 接口用例。确实不涉及接口时，请登记原因。配置后原任务会自动复查。',
       api_coverage_blocked:'请核对接口范围、执行权限和本次用例的业务断言。正式回执核对通过后才能签收。',
@@ -989,6 +990,46 @@ window.WorkbenchProject = (() => {
     }
   }
 
+  function showScenarioMatrix(parent, report, joint) {
+    if (!hasPermission('api.view')) return;
+    const pane=line(parent,'','section');
+    pane.className='wb-intel-panel wi-matrix';
+    pane.setAttribute('aria-label','场景联测');
+    line(pane,'场景联测','h4');
+    const rows=report.scenario_matrix?.rows;
+    if (!Array.isArray(rows) || !rows.length) {
+      line(pane,'暂无可按场景核对的记录。请分别查看分端证据，不能仅凭相同标题合并成绩。');
+      return;
+    }
+    const labels={passed:'通过',failed:'失败',blocked:'受阻',not_run:'未执行',not_applicable:'不适用',unverified:'待核对',
+      preflight_blocked:'预检受阻',running:'执行中'};
+    const table=line(pane,'','div');
+    const head=line(table,'','div');
+    for (const title of ['业务场景','Android','iOS','API']) line(head,title,'strong');
+    for (const r of rows) {
+      const row=line(table,'','div');
+      line(row,r.title || r.id || '待核对场景','strong');
+      for (const key of ['android','ios','api']) {
+        const detail=r[key] || {};
+        const cell=line(row,'','div');
+        line(cell,qaTargets[key]||'API','small');
+        const api=key==='api';
+        const phase=!api && report.platforms.filter(p=>p.platform===key).flatMap(p=>[p.smoke,p.regression])
+          .find(x=>x?.id===detail.batch_id && x?.archived===true && /^[a-f0-9]{64}$/.test(x?.report_revision||''));
+        const match=api ? (joint.api_evidence_verified===true && apiRunId.test(detail.execution_id||'') &&
+          detail.execution_id===joint.api_execution_id && apiCaseId.test(detail.execution_case_id||'') &&
+          joint.api_cases?.some(x=>x.execution_case_id===detail.execution_case_id)) :
+          (phase && /^uib_[a-f0-9]{32}$/.test(detail.batch_id||'') && apiCaseId.test(detail.attempt_id||''));
+        const status=!match && ['passed','failed'].includes(detail.status)?'unverified':detail.status;
+        const node=line(cell,labels[status]||'待核对',match?'a':'span');
+        node.dataset.outcome=status;
+        if(match && api) node.href='/api-test/#/runs?executionId='+detail.execution_id+'&executionCaseId='+detail.execution_case_id;
+        if(match && !api) bindEvidence(node,detail.batch_id,phase.report_revision,detail.attempt_id);
+      }
+      line(row,'联测'+(labels[r.status]||'待核对')+(r.reason?' · '+r.reason:''),'small');
+    }
+  }
+
   function renderQaReport(host, result, save) {
     const report = result.qa_report;
     const area = line(host, '', 'section');
@@ -1017,7 +1058,7 @@ window.WorkbenchProject = (() => {
     verdict.className = 'workbench-qa-verdict';
     const joint = window.WorkbenchCompanion.checkedJoint(report.joint_api,report);
     const scope = report.scope;
-    const apiReady = scope?.status === 'confirmed' && (
+    const apiReady = !joint.same_order_unverified && scope?.status === 'confirmed' && (
       (scope.api === 'not_applicable' && joint.status === 'api_not_applicable') ||
       (scope.api === 'required' && joint.status === 'api_passed'));
     const accepted = report.accepted === true && report.automation_accepted !== false &&
@@ -1025,6 +1066,12 @@ window.WorkbenchProject = (() => {
     verdict.dataset.accepted = String(Boolean(accepted));
     line(verdict, '测试结论', 'h4');
     line(verdict, accepted ? '本批 QA 验收通过' : '本批 QA 验收尚未达标', 'strong');
+    if (report.defect_statistics && Number.isInteger(report.defect_statistics.filed)) {
+      line(verdict,'已登记缺陷 '+report.defect_statistics.filed+' 项 · 未提单 '+
+        (report.defect_statistics.unfiled==null?'未统计':report.defect_statistics.unfiled+' 项'),'p');
+    }
+    if(joint.same_order_unverified) line(verdict,'同一账号和订单的凭据待核对。','p');
+    if (report.scenario_matrix || report.joint_api) showScenarioMatrix(verdict,report,joint);
     if (report.joint_api) {
       if (!apiReady && ['api_passed','api_not_applicable'].includes(joint.status)) {
         line(verdict, hasPermission('api.view') ? '接口结果与本版测试范围尚未核对一致，请核对原任务。' : '测试范围待核对。', 'p');
@@ -1388,7 +1435,7 @@ window.WorkbenchProject = (() => {
     input.maxLength = 1000;
     input.setAttribute('aria-label', '输入需求测试指令');
     input.required = true;
-    input.placeholder = '粘贴飞书需求链接查进度，或输入你想做的事';
+    input.placeholder = '输入需求名称、编号或飞书链接，先查找再选择';
     const examples = line(form, '', 'div');
     examples.className = 'workbench-command-examples';
     for (const [labelText, example] of [
@@ -1412,6 +1459,8 @@ window.WorkbenchProject = (() => {
     }
     const actions = line(form, '', 'div');
     actions.className = 'workbench-command-actions';
+    const find = line(actions, '查找需求并生成用例', 'button');
+    find.type = 'button';
     const preview = line(actions, '预览计划', 'button');
     preview.type = 'button';
     const button = line(actions, '提交指令', 'button');
@@ -1485,6 +1534,7 @@ window.WorkbenchProject = (() => {
       queued: '任务已提交',
       smoke_already_completed: '飞书冒烟已通过，未重复发起',
       design_running: '正在生成用例',
+      design_busy: '等待生成资源',
       draft_writeback_pending: 'PRD 初稿已同步，等待回写核对',
       draft_writeback_unverified: '等待核对飞书用例链接',
       draft_restore_unverified: '等待核对飞书链接恢复',
@@ -1515,7 +1565,7 @@ window.WorkbenchProject = (() => {
       command_story_policy_unconfigured: '此需求尚未配置回写和同步范围',
       feishu_command_mapping_unconfigured: '此需求尚未配置飞书节点与字段',
       command_blocked: '任务暂时受阻',
-      case_sync_target_missing: '用例已生成，等待绑定 AgileTC 用例集',
+      case_sync_target_missing: '尚未匹配到唯一的用例目录，请核对飞书应用和规划版本',
       prd_only_design_ready: '用例草稿已就绪，待确认同步',
       prd_only_sync_queued: '已确认无设计稿，等待同步',
       prd_sync_waiting_node: '已确认无设计稿，飞书设计节点开始后继续',
@@ -1563,16 +1613,164 @@ window.WorkbenchProject = (() => {
     };
     const coverageKey = result => {
       if (result.status === 'prd_design_coverage_pending') return JSON.stringify([result.id,
-        result.design?.design_id, result.coverage_review_findings, result.review_gaps, result.coverage_review, result.design_sync_coverage]);
+        result.design?.design_id, result.design_experience, result.design_gap_revision, result.can_check_saved_gaps, result.coverage_review_findings, result.review_gaps, result.coverage_review, result.design_sync_coverage]);
       // A worker heartbeat must not discard unsaved notes or frame selections.
       if (result.status === 'awaiting_design_confirmation' || window.WorkbenchCompanion.designFailure(result)) {
-        const {updated_at, ...snapshot} = result;
+        const {updated_at, design_events, design_progress, ...snapshot} = result;
         return JSON.stringify(snapshot);
       }
     };
     let coverageRenderKey, focusApiDesign = location.hash === '#api-design';
+    function timeline(result, saved) {
+      const previous = links.querySelector('[data-timeline]');
+      if (!Array.isArray(result.design_events) || !result.design_events.length) {
+        previous?.remove();
+        return;
+      }
+      const pane = previous || line(links,'','section');
+      let list = pane.querySelector('.wi-events');
+      if (!list) {
+        pane.dataset.timeline = result.id;
+        pane.className = 'wb-intel-panel';
+        pane.setAttribute('aria-label','任务进度');
+        const head = line(pane,'','div');
+        head.className = 'wi-head';
+        line(head,'任务进度','h3');
+        const latest = line(head,'查看最新进度','button');
+        latest.type = 'button';
+        list = line(pane,'','ol');
+        list.className = 'wi-events';
+        list.tabIndex = 0;
+        latest.onclick = () => { list.scrollTop = list.scrollHeight; };
+      }
+      pane.dataset.stage = result.design_events.at(-1).stage;
+      const top = saved ?? (previous ? list.scrollTop : null);
+      const rows = new Map(Array.from(list.children, el => [el.dataset.seq,el]));
+      for (const [index,event] of result.design_events.entries()) {
+          const key = String(event.seq ?? index);
+          const step = rows.get(key) || line(list,'','li');
+          rows.delete(key);
+          step.dataset.seq = key;
+          const stamp=new Date(event.updated*1000);
+          const label=window.WorkbenchCompanion.designStages[event.stage]?.replace(/^正在/,'')||
+            ({queued:'已进入队列',completed:'处理完成',design_failed:'生成受阻',prd_design_coverage_pending:'等待核对用例',
+              awaiting_design_confirmation:'等待核对材料',qa_completed:'QA 已完成'})[event.stage]||messages[event.stage]||'任务处理';
+          const name = step.querySelector('strong') || line(step,'','strong');
+          if (name.textContent !== label) name.textContent = label;
+          const date=Number.isFinite(+stamp)?stamp.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):'';
+          const text = [date,event.attempt>0 && '第 '+event.attempt+' 轮',Number.isInteger(event.completed) && event.total>0 && '关联 '+event.completed+' / '+event.total,event.calls>0 && '本轮请求 '+event.calls+' 次'].filter(Boolean).join(' · ');
+          const info = step.querySelector('small') || line(step,'','small');
+          if (info.textContent !== text) info.textContent = text;
+      }
+      rows.forEach(el => el.remove());
+      if (top === null) list.scrollTop = list.scrollHeight;
+      else if (list.scrollTop !== top) list.scrollTop = top;
+    }
+    function auditIndex(result) {
+      const run=result.design.design_id;
+      const ctl=line(links,'查看逐条审核依据','button');
+      ctl.type='button';
+      const card=line(links,'','section');
+      card.hidden=true;
+      ctl.onclick=async()=>{
+        if (ctl.disabled || !current()) return;
+        if (card.childElementCount) {card.hidden=!card.hidden;return;}
+        const active=generation;
+        ctl.disabled=true;
+        try {
+          const data=await apiRequest('/platform/requirement-design/audit-index?id='+result.id+'&run='+run);
+          if (!current() || active!==generation || !ctl.isConnected) return;
+          if (data.id!==result.id || data.run!==run || !Array.isArray(data.items)) throw new Error();
+          card.className='wb-intel-panel';card.hidden=false;card.replaceChildren();
+          line(card,'规则与关联用例 · '+data.items.length+' 项','h3');
+          if (!data.items.length) {line(card,'此稿没有逐条审核索引，请查看原稿。');return;}
+          const names={incomplete:'复核未完成',boundary:'边界待补',api:'接口依据待补',disputed:'仍有异议',uncovered:'未关联'};
+          const filter=line(card,'只看有待核对项','button');
+          filter.type='button';
+          let gaps=false;
+          const rows=line(card,'','div');
+          rows.className='wi-evidence';
+          function show(){
+            rows.replaceChildren();
+            for(const r of data.items) {
+              if(gaps&&!r.objections.length)continue;
+              const note=r.objections.map(x=>names[x]||'需复核').join('、')||'已关联';
+              line(rows,[r.rule,r.locations.join('、')||r.source,r.cases.join('、')||'无可核用例',note].join(' · '),'div')
+                .className='wi-note '+(r.objections.length?'wi-amber':'wi-blue');
+            }
+            if(!rows.childElementCount)line(rows,'此索引中没有待核对项，请以完整审核结论为准。');
+          }
+          filter.onclick=()=>{gaps=!gaps;filter.textContent=gaps?'显示全部':'只看有待核对项';show();};
+          show();
+        } catch (_) {card.replaceChildren();card.hidden=false;card.textContent='审核依据读取失败，请刷新原任务后重试。';}
+        finally {ctl.disabled=false;}
+      };
+    }
+    function showExperience({confirmed, suggestions, conflicts} = {}) {
+      const rows = values => Array.isArray(values) ? values.filter(x=>x && typeof x === 'object') : [];
+      const accepted = rows(confirmed), advice = rows(suggestions), different = rows(conflicts);
+      if (!accepted.length && !advice.length && !different.length) return;
+      const pane = line(links,'','section');
+      pane.className = 'wb-intel-panel';
+      pane.setAttribute('aria-label','测试经验');
+      line(pane,'测试经验','h3');
+      for (const x of accepted) {
+        line(pane,'本版已确认 · ' + x.source + '\n' + x.text,'div').className='wi-note wi-blue';
+      }
+      for (const x of different) {
+        line(pane,'历史与本版有差异，请以本版为准\n本版 · ' + x.source + '　' + x.text +
+          '\n历史 · ' + x.historical_source + '　' + x.historical_text,'div').className='wi-note wi-amber';
+      }
+      if (!advice.length) return;
+      const group = line(pane,'','details');
+      line(group,'历史建议 · ' + advice.length + ' 条，仅提醒补测，不计入覆盖','summary');
+      for (const x of advice) {
+        const entry = line(group,'','article');
+        line(entry,x.title || '历史记录','strong');
+        line(entry,[x.story_id && '需求 #' + x.story_id, x.version_id && '版本 #' + x.version_id, x.applicability].filter(Boolean).join(' · '),'small');
+        line(entry,x.summary || '请查看原记录');
+        const report = /^\/task-manager\.html\?ui_batch=uib_[a-f0-9]{32}&ui_attempt=[a-zA-Z0-9_-]{1,128}&report_revision=[a-f0-9]{64}$/.test(x.source_url);
+        if (report || window.WorkbenchCompanion.validCaseUrl(x.source_url)) {
+          const link = line(entry,report?'查看原复测报告':'查看历史用例集','a');
+          link.href = x.source_url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+        }
+      }
+    }
+    function renderRuleComparison(parent, rows) {
+      const pane = line(parent, '', 'section');
+      pane.className = 'wb-intel-panel';
+      pane.setAttribute('aria-label','用例核对');
+      line(pane, '用例核对 · ' + rows.length + ' 项需要处理', 'h3');
+      for (const item of rows) {
+        const group = line(pane, '', 'article');
+        const match = /^(cases|manual_cases)\[(\d+)\]$/.exec(item.location || '');
+        const where = match ? (match[1] === 'cases' ? '用例 ' : '人工用例 ') + (Number(match[2]) + 1) : '';
+        const conflict = item.verdict === 'conflict';
+        line(group, [where, conflict ? '与已确认规则冲突' : item.verdict === 'insufficient' ? '依据不足' : '需要确认'].filter(Boolean).join(' · '), 'strong');
+        const box = (tone, title, text) => {
+          if (!text) return;
+          const box = line(group, '', 'div');
+          box.className = 'wi-note wi-' + tone;
+          line(box, title, 'strong');
+          line(box, text, 'p');
+        };
+        box('blue','已确认的业务规则',item.subject);
+        box(conflict ? 'red':'amber','原草稿',item.sentence);
+        box(conflict ? 'red':'amber','核对结果',item.reason);
+        box('green','建议核对',item.suggestion || (conflict ?
+          '按已确认的规则修订相关用例，再核对操作和预期结果。' : '检查是否遗漏了条件或预期。不能凭这条记录确认覆盖。'));
+      }
+    }
     function addReviewGaps(parent, gaps) {
       if (!Array.isArray(gaps) || !gaps.length) return;
+      const confirmed = gaps.filter(gap=>gap?.code === 'confirmed_rule_conflict');
+      if (confirmed.length) {
+        renderRuleComparison(parent, confirmed);
+        gaps = gaps.filter(gap=>gap?.code !== 'confirmed_rule_conflict');
+        if (!gaps.length) return;
+      }
       const labels = {scope_uncovered:'场景未覆盖', source_unused:'材料未引用', point_uncovered:'测试点未关联用例',
         expectations_unresolved:'预期待确认', case_not_automated:'缺少可执行方案', script_not_ready:'脚本尚未通过校验',
         platform_not_ready:'该端没有可执行脚本', design_incomplete:'当前设计资料不足'};
@@ -1607,7 +1805,8 @@ window.WorkbenchProject = (() => {
       line(box, '校验来源 · ' + origins[origin]);
       let status = (met ? '已达到 ' : '未达到 ') + threshold + '% 覆盖要求';
       if (['prd_design_coverage_pending', 'prd_only_design_ready'].includes(result.status)) {
-        if (eligible) status += '，具备同步资格';
+        if (result.review_gaps?.some(g => g?.code === 'confirmed_rule_conflict')) status += '，请先处理业务规则问题';else if (result.design_gap_revision) status += '，你可以核对并接受剩余缺口，仅同步设计';
+        else if (eligible) status += '，具备同步资格';
         else if (!met) status += '，还需覆盖 ' + (Math.ceil(total * threshold / 100) - covered) + ' 条规则';
         else if (result.status === 'prd_design_coverage_pending') status += '，其他同步条件待核对';
       }
@@ -1991,8 +2190,7 @@ window.WorkbenchProject = (() => {
         }
       }
     }
-    function render(result) {
-      coverageRenderKey = coverageKey(result);
+    function updateHeadline(result) {
       const lifecycleLabels = {
         awaiting_smoke_node: '设计和评审已完成，等待测试冒烟节点',
         feishu_command_mapping_unconfigured: '等待配置该需求的自动执行范围',
@@ -2016,16 +2214,88 @@ window.WorkbenchProject = (() => {
         queued:'正在重读材料并生成新草稿', blocked:'新草稿生成受阻，请查看下方原因',
         draft_ready:'新草稿已生成，请核对覆盖后再更新链接',
       }[result.material_refresh.status] : '';
-      output.textContent = [
+      const progress = !restricted && !notice && !draftState && !result.preview &&
+        window.WorkbenchCompanion.designProgress(result);
+      const confirmed = !restricted && !notice && !result.preview && result.status === 'awaiting_design_confirmation' &&
+        result.confirmation_revision && result.confirmation_revision === result.prd_only_revision;
+      const state = result.design_progress;
+      const headline = [
         result.preview ? '预览' : '', result.title, ...(result.nodes || []),
         restricted ? '请核对原任务进度' : independent ? '独立接口执行，仅供参考，不计入需求联测。' :
-          draftState || notice || designError || materialChoice ||
+          draftState || notice || window.WorkbenchCompanion.designProgress(result) ||
+          (result.status === 'prd_only_sync_queued' && result.design_gap_approval ? '已确认缺口，等待同步用例设计' : '') ||
+          (result.manual_audit && result.design_gap_revision ? '草稿可手动同步，仍有内容待核对' : '') || designError || materialChoice ||
           lifecycleLabels[result.lifecycle_status] || messages[result.lifecycle_status] ||
           lifecycleLabels[result.status] || messages[result.status] || result.status,
         draftState || notice || restricted || designError || window.WorkbenchCompanion.designReason(result.reason)
           ? '' : result.status === 'design_node_pending' ? messages[result.reason] || result.reason : result.reason,
       ].filter(Boolean).join(' · ');
+      const blocked = !restricted && !notice && !result.preview && !draftState &&
+        result.status === 'design_failed' && !progress && result.design_events?.length && designError;
+      const busy = !restricted && !notice && !result.preview && !draftState && result.status === 'design_busy';
+      if (progress || confirmed || blocked || busy) {
+        const queued = !progress || state.stage === 'queued';
+        const parts = (progress || blocked || (busy ? messages.design_busy : materialChoice)).split(' · ');
+        const previous = output.querySelector('.wi-live');
+        if (!previous || output.dataset.headline !== headline) {
+          output.replaceChildren();
+          output.dataset.headline = headline;
+          const box = line(output,'','span');
+          box.className = 'wi-live';
+          box.dataset.tone = blocked ? 'blocked' : queued ? 'waiting' : state.idle >= 180 ? 'slow' : 'active';
+          line(box,blocked ? '需核对' : queued ? '已排队' : state.idle >= 180 ? '等待响应' : '处理中','span').className = 'wi-tag';
+          line(box,result.title || '用例设计','strong');
+          line(box,parts.shift(),'span').className = 'wi-phase';
+          if (busy && !progress) parts.push('平台会自动重查，请勿重复提交');
+          if (blocked && result.reason === 'prd_audit_incomplete') {
+            parts.push('原文审核未完成。尚未核实可手动同步的草稿，请等待平台核对结果。');
+            if (/^[a-f0-9]{64}$/.test(result.id||'') && /^[a-f0-9]{32,64}$/.test(result.design?.design_id||'')) {
+              parts.push('请查看下方逐条审核依据');
+            }
+          }
+          if (parts.length) line(box,parts.join(' · '),'span').className = 'wi-timing';
+        }
+      } else if (output.textContent !== headline || output.querySelector('.wi-live')) output.textContent = headline;
+      return {notice, restricted, designError, sections, canApi, correction};
+    }
+    function render(result) {
+      const last = links.querySelector('[data-timeline]');
+      const scroll = last && last.dataset.timeline === result.id ? last.querySelector('.wi-events').scrollTop : null;
+      coverageRenderKey = coverageKey(result);
+      const {notice, restricted, designError, sections, canApi, correction} = updateHeadline(result);
       links.replaceChildren();
+      if (!restricted && !notice && !result.preview) {
+        const ticket = generation;
+        window.WorkbenchCompanion.gapAction(links, result, apiRequest, reply => {
+          if (!current() || ticket !== generation) return;
+          const active = ++generation;
+          render(reply);
+          window.setTimeout(() => poll(result.id,active), 900);
+        });
+        if (result.can_check_saved_gaps && result.design?.design_id) {
+          const check = line(links, '核对原草稿能否同步（不重新生成）', 'button');
+          check.type = 'button';
+          check.onclick = async () => {
+            check.disabled = true;
+            try {
+              const reply = await apiRequest('/platform/requirement-design/command/check-design-gaps',
+                {method:'POST',body:{id:result.id,run:result.design.design_id}});
+              if (ticket !== generation || !current()) return;
+              const active = ++generation;
+              render(reply);
+              window.setTimeout(() => poll(result.id,active),900);
+            } catch (error) {
+              if (ticket === generation) output.textContent = error.message || '核对失败，请刷新任务。';
+              check.disabled = false;
+            }
+          };
+        }
+        if (result.design_gap_approval) line(links,result.design_gap_approval.manual_audit && !result.design_sync_coverage ?
+          '已人工接受未核实项，仅同步设计。原文复核仍未完成。' : '已确认保留未覆盖项，仅同步设计。覆盖率按原始结果显示。');
+        if (window.WorkbenchCompanion.designPending(result) && /^[a-f0-9]{64}$/.test(result.id || '')) {
+          line(links,'重新打开此任务查看进度','a').href = '?workbench_view=home&requirement_command=' + result.id;
+        }
+      }
       if (result.version_report) renderVersionReport(links, result.version_report, result.preview, result.report_document);
       if (result.version_candidates?.length) {
         const choices = line(links, '', 'ul');
@@ -2042,9 +2312,11 @@ window.WorkbenchProject = (() => {
       }
       if (result.materials?.length) {
         const review = line(links, '', 'ul');
+        review.className = 'wi-materials';
         for (const material of result.materials) {
-          line(review, window.WorkbenchVersions?.describeMaterial(material) ||
+          const item = line(review, window.WorkbenchVersions?.describeMaterial(material) ||
             (material.source === 'prd' ? '需求文档待核对' : 'Figma 待核对'), 'li');
+          item.dataset.ready = String(material.status === 'verified');
         }
         if (result.preview && result.materials.some(material => material.status === 'blocked')) {
           line(links, '可以保存为等待任务，配置更新后自动继续。');
@@ -2053,7 +2325,9 @@ window.WorkbenchProject = (() => {
       if (!notice && !result.preview && result.status === 'awaiting_design_confirmation' && /^[a-f0-9]{64}$/.test(result.id || '') &&
           /^[a-f0-9]{64}$/.test(result.confirmation_revision || '')) {
         if (result.prd_only_revision === result.confirmation_revision) {
-          line(links, '已确认按需求文档生成，正在等待工作台处理。');
+          const scope = line(links, '', 'p');
+          scope.className = 'wi-scope';
+          scope.textContent = '已确认按需求文档生成，视觉效果待核对。';
         } else {
           offerMaterialChoice(result, sections);
         }
@@ -2086,7 +2360,7 @@ window.WorkbenchProject = (() => {
         addSyncAction(result.figma_frame_count > 0 ? '仅同步用例并完成设计' : '确认无设计稿并同步', false);
         if (!result.design_only_recovery) addSyncAction('同步并核对飞书用例评审', true);
       }
-      if (result.selection && !('finish_qa' in result.selection)) {
+      if (result.selection && !result.selection.version_case_design && !('finish_qa' in result.selection)) {
         const target = {android:'Android', ios:'iOS'}[result.selection.platform];
         const build = result.selection.sequence ? 'Build ' + result.selection.sequence : result.selection.id;
         line(links, [target, build, result.selection.issue ? '复测后关闭缺陷 #' + result.selection.issue : ''].filter(Boolean).join(' · '));
@@ -2124,12 +2398,34 @@ window.WorkbenchProject = (() => {
       if (Number.isInteger(result.prd_image_count) && result.prd_image_count > 0) {
         line(links, '已读取 PRD 内嵌图片 ' + result.prd_image_count + ' 张');
       }
+      if (!notice && !restricted && !result.preview) {
+        timeline(result,scroll);
+        if (/^[a-f0-9]{64}$/.test(result.id||'') && /^[a-f0-9]{32,64}$/.test(result.design?.design_id||'') &&
+            result.status!=='design_inputs_changed') auditIndex(result);
+      }
+      if (!notice && !restricted && !result.preview && result.design_experience) showExperience(result.design_experience);
+      if (!notice && !restricted && !result.preview && Array.isArray(result.design_repairs) && result.design_repairs.length) {
+        const panel=line(links,'','section');
+        panel.className='wb-intel-panel';
+        panel.setAttribute('aria-label','补漏记录');
+        line(panel,'自动补漏 · 独立复核','h3');
+        for (const [i,r] of result.design_repairs.entries()) {
+          const detail=r?.completed ? [Number.isInteger(r.resolved) && '解决 '+r.resolved+' 项',
+            Number.isInteger(r.introduced) && '新增 '+r.introduced+' 项'].filter(Boolean).join('，') : '审核未完成';
+          const accepted=r?.completed && r.accepted;
+          line(panel,'第 '+(i+1)+' 次 · '+(accepted?'已采纳':'保留原稿')+'　'+detail,'div').className='wi-note '+(accepted?'wi-green':'wi-amber');
+        }
+      }
       addReviewGaps(links, result.review_gaps);
       if (/^[a-f0-9]{64}$/.test(result.design?.source_id || '')) {
         line(links, '查看用例设计与材料依据', 'a').href = '?design_source=' + result.design.source_id;
       }
-      if (!result.preview && /^[a-f0-9]{64}$/.test(result.id || '') &&
-          (notice || designError || result.selection?.version_case_design || result.design_node === 'completed')) {
+      const uncertain=['design_node_pending','agiletc_creation_pending','schedule_unverified'].includes(result.status);
+      if (!restricted && !result.preview && /^[a-f0-9]{64}$/.test(result.id || '') &&
+          (uncertain || notice || designError || result.selection?.version_case_design || result.design_node === 'completed')) {
+        if(uncertain) line(links,result.status==='agiletc_creation_pending' ?
+          '用例集创建结果待回读。请保留原任务，避免重复建库。' :
+          '先核对飞书回执。只读查询不消耗模型额度，也不会再次提交。','p');
         addFeishuCheck(result);
       }
       if (/^[a-f0-9]{64}$/.test(result.id || '') && (correction ||
@@ -2327,16 +2623,23 @@ window.WorkbenchProject = (() => {
     }
     async function poll(id, active) {
       if (!current() || !form.isConnected || active !== generation) return;
-      let pending = true;
+      let pending = true, fast = false;
       try {
         const result = await apiRequest('/platform/requirement-design/command?id=' + id);
+        fast = window.WorkbenchCompanion.designPending(result);
         if (!current() || active !== generation) return;
         if (result.id !== id) throw new Error();
         const key = coverageKey(result);
         if (!key || key !== coverageRenderKey) render(result);
+        else {
+          const {notice,restricted} = updateHeadline(result);
+          if (!notice && !restricted && !result.preview) timeline(result);
+        }
         if (result.material_refresh?.repair_draft) {
           if (result.material_refresh.status !== 'queued') return;
         } else if (window.WorkbenchCompanion.scopeNotice(result)) return;
+        if (result.design_gap_revision || (result.saved_gaps_checked && result.status === 'prd_design_coverage_pending') || (result.design_gap_approval &&
+            ['design_inputs_changed','command_blocked','prd_design_coverage_pending'].includes(result.status))) return;
         pending = result.material_refresh?.status === 'queued' ||
           (result.full_lifecycle && !['qa_completed', 'lifecycle_blocked'].includes(result.status)) ||
           !['completed', 'joint_api_failed', 'defect_closed', 'smoke_blocked', 'regression_failed', 'regression_unverified', 'stage_changed', 'lifecycle_blocked',
@@ -2348,10 +2651,140 @@ window.WorkbenchProject = (() => {
       } catch (_) {
         if (active === generation) output.textContent = '任务状态查询失败，正在重试。';
       }
-      if (pending) window.setTimeout(() => poll(id, active), 12000);
+      if (pending) window.setTimeout(() => poll(id, active), document.hidden ? 45000 : fast ? 4000 : 12000);
     }
+    async function findDesign() {
+      if (!current() || button.disabled) return;
+      const query = window.WorkbenchCompanion.designQuery(input.value);
+      if (!query) {
+        output.textContent = '请输入飞书需求名称、编号或详情链接。';
+        input.focus();
+        return;
+      }
+      const active = ++generation;
+      const original = input.value;
+      const fresh = () => current() && active === generation && input.value === original;
+      resetReading();
+      links.replaceChildren();
+      output.textContent = '正在查找可读需求，包含历史版本，不会生成用例…';
+      find.disabled = true;
+      try {
+        const reply = await apiRequest('/platform/requirement-design/command', {method:'POST',timeoutMs:60000,body:{command:query,lookup_design:true}});
+        if (!fresh()) return;
+        if (!reply.matches?.length) {
+          output.textContent = reply.reason ? window.WorkbenchCompanion.scopeReason(reply.reason) :
+            ({feishu_unavailable:'飞书暂时无法读取，请稍后再查。',project_not_configured:'请先配置飞书项目和账号。'}[reply.status] ||
+             '已接入的飞书项目里没有匹配的可读需求。请核对关键词，或粘贴需求详情链接。');
+          return;
+        }
+        output.textContent = (reply.partial ? '部分需求未能读取，可用详情链接直接查找。' : '找到 ' + reply.matches.length + ' 个匹配项。') +
+          '已包含历史需求。请选择需求和规划版本，确认前不会生成。';
+        const choices = line(links,'','div');
+        choices.dataset.designChoices = '';
+        choices.style.cssText = 'display:grid;gap:10px;grid-column:1/-1;overflow-wrap:anywhere;max-height:55vh;overflow-y:auto;overscroll-behavior:contain';
+        const labels = [];
+        for (const candidate of reply.matches) {
+          const parsed = window.WorkbenchCompanion.parse(candidate.link);
+          if (!parsed || parsed.story !== candidate.story) continue;
+          const row = line(choices,'','article');
+          row.className = 'workbench-version-links';
+          row.style.cssText = 'padding:8px 12px;border:1px solid #dbe4f1;border-radius:8px;align-items:center;flex-wrap:wrap';
+          const title = line(row, candidate.title + ' · #' + candidate.story, 'a');
+          title.style.flex = '1 1 310px';
+          title.href = candidate.link;
+          title.target = '_blank';
+          title.rel = 'noopener noreferrer';
+          let label = candidate.version ? [candidate.version_label, '版本 #' + candidate.version].filter(Boolean).join(' · ') : '请先在飞书补充规划版本';
+          const subtitle = line(row, label, 'span');
+          if (candidate.version) labels.push(versions => {
+            const matches = window.WorkbenchCompanion.resolve(versions, {...parsed,version:candidate.version});
+            if (matches.length !== 1) return;
+            const {version,item} = matches[0];
+            if (version.title) {
+              label = version.title + ' · #' + candidate.version;
+              subtitle.textContent = label;
+            }
+            const previous = item.commands?.design_cases;
+            if (previous?.selection?.planning_version_id === candidate.version && /^[a-f0-9]{64}$/.test(previous.id)) {
+              line(row,'查看原任务','a').href = '?workbench_view=home&requirement_command=' + previous.id;
+            }
+          });
+          if (candidate.read_only_reason) {
+            line(row, '仅查看 · ' + window.WorkbenchCompanion.scopeReason(candidate.read_only_reason), 'strong');
+            continue;
+          }
+          if (candidate.completed || !candidate.version) {
+            if (candidate.completed) line(row,'设计已完成，不重复提交','strong');
+            continue;
+          }
+          const select = line(row, '选择此需求', 'button');
+          select.type = 'button';
+          select.onclick = () => {
+            if (!fresh()) return;
+            const modal = line(row,'','dialog');
+            modal.className = 'wb-submit-plan';
+            modal.setAttribute('aria-label','确认生成用例');
+            modal.onclose = () => modal.remove();
+            line(modal, candidate.title, 'h3');
+            line(modal, '#' + candidate.story + ' · ' + label);
+            line(modal,'读取需求文档及设计稿。没有文档时使用飞书需求描述，生成后等你确认。');
+            line(modal,'按飞书业务线和规划版本匹配用例目录。首次匹配会等你确认再同步，已有任务可查看进度。不发起测试。');
+            if (!candidate.active) line(modal,'设计节点暂未开启，生成后会等待节点开启。');
+            const controls = line(modal,'','div');
+            controls.className = 'workbench-version-links';
+            const back = line(controls,'返回选择','button');
+            back.type = 'button';
+            back.onclick = () => modal.close();
+            const confirm = line(controls,'生成并同步用例','button');
+            confirm.type = 'button';
+            confirm.onclick = async () => {
+              if (!fresh() || confirm.disabled) return;
+              confirm.disabled = true;
+              modal.close();
+              button.disabled = preview.disabled = find.disabled = true;
+              choices.inert = true;
+              output.textContent = '正在核对所选需求和原有任务…';
+              try {
+                const response = await apiRequest('/platform/requirement-design/command', {method:'POST', body:{
+                  command:candidate.link, version_case_design:candidate.version,
+                  ...(candidate.version_choices ? {version_choices:candidate.version_choices} : {})
+                }});
+                if (!fresh()) return;
+                render(response);
+                if (/^[a-f0-9]{64}$/.test(response.id || '')) void poll(response.id, active);
+              } catch (error) {
+                if (fresh()) output.textContent = error.message || '暂时无法确认是否提交，请在需求页核对原任务。';
+              } finally {
+                choices.inert = false;
+                button.disabled = preview.disabled = find.disabled = false;
+              }
+            };
+            modal.showModal();
+          };
+        }
+        if (labels.length) form.closest('.ui-practice-page')?.dispatchEvent(
+          new CustomEvent('workbench:design-labels', {detail:versions => {
+            if (fresh() && choices.isConnected) labels.forEach(update => update(versions));
+          }}));
+      } catch (error) {
+        if (fresh()) output.textContent = error.message || '飞书查询暂未成功，请重试。';
+      } finally {
+        find.disabled = false;
+      }
+    }
+    find.onclick = findDesign;
+    form.closest('.ui-practice-page')?.addEventListener('workbench:lookup-design', event => {
+      input.value = event.detail;
+      void findDesign();
+      form.scrollIntoView?.({block:'nearest'});
+    });
     async function send(previewOnly) {
       if (!current() || button.disabled || !form.reportValidity()) return;
+      const command = input.value.trim();
+      if (!previewOnly && command && !/^(?:https?:|#qa-story=)/i.test(command) &&
+          !/(?:生成|执行|检查|查询|帮我|测试一下|跑一下|重跑|预览|提测|用例|进度|进展|报告|提单|复测|回归|冒烟|测试需求|请|查一下|测到|哪了|下一步|怎么|什么|[？?]|Build |^测|^跑|^查|^看)/i.test(command)) return findDesign();
+      if (!previewOnly && /(?:生成|编写|设计)(?:这条需求的)?(?:测试)?用例/.test(command) &&
+          !/(?:接口|冒烟|回归|执行|报告|评审|同时|全流程)/.test(command)) return findDesign();
       if (/^(?:https?:|#qa-story=)/i.test(input.value.trim())) {
         const page = form.closest('.ui-practice-page');
         if (!window.WorkbenchCompanion?.parse(input.value) || !page?.querySelector('.wb-queue')) {
@@ -2373,6 +2806,11 @@ window.WorkbenchProject = (() => {
           method: 'POST', body: {command: input.value, ...(previewOnly ? {preview: true} : {})},
         });
         if (!current()) return;
+        if (active !== generation) return;
+        if (!previewOnly && ['requirement_not_found','ambiguous_requirement'].includes(result.status)) {
+          button.disabled = false;
+          return findDesign();
+        }
         render(result);
         if (!previewOnly && !window.WorkbenchCompanion.scopeNotice(result) && /^[a-f0-9]{64}$/.test(result.id || '')) window.setTimeout(() => poll(result.id, active), 12000);
       } catch (_) {
@@ -2382,6 +2820,11 @@ window.WorkbenchProject = (() => {
       }
     }
     input.addEventListener('input', () => {
+      if (links.querySelector('[data-design-choices]') || (find.disabled && !button.disabled)) {
+        ++generation;
+        links.replaceChildren();
+        output.textContent = '输入已变更，请重新查找需求。';
+      }
       preview.textContent = /^生成版本测试报告[：:]\s*https:\/\/project\.feishu\.cn\//.test(input.value.trim())
         ? '预览版本报告' : '预览计划';
       button.textContent = window.WorkbenchCompanion?.parse(input.value) ? '查看进度' : '提交指令';

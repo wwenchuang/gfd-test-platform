@@ -618,7 +618,7 @@ test('design task offers one version-bound PRD-only confirmation when Figma is u
   await page.getByText('需求文档 · 正文已读', {exact: true}).waitFor();
   await page.getByText('Figma · 在已授权范围内未找到匹配的设计稿', {exact: true}).waitFor();
   await page.getByRole('button', {name: '先按需求文档生成'}).click();
-  await page.getByText('已确认按需求文档生成，正在等待工作台处理。', {exact: true}).waitFor();
+  await page.getByText('已确认按需求文档生成，视觉效果待核对。', {exact: true}).waitFor();
 });
 
 
@@ -995,6 +995,7 @@ test('平台导航从 API 正确返回，保留输入，并且只指向本次正
   const rows=page.locator('.desk-daily .desk-run');
   await rows.nth(1).waitFor();
   assert.match(await rows.first().innerText(),/Android[\s\S]*2026-12-14[\s\S]*通过 42 · 失败 1/);
+  assert.equal(await rows.first().locator(".wi-track").count(),1);
   assert.match(await rows.nth(1).innerText(),/iOS[\s\S]*2026-12-13[\s\S]*执行受阻[\s\S]*设备未就绪/);
   assert.equal(await rows.locator('a').count(),1);
   assert.equal(await rows.getByRole('link',{name:'查看首个异常尝试'}).getAttribute('href'),
@@ -1228,6 +1229,7 @@ test('发布前核对只列本人范围，一键定位指定需求，刷新失�
   await page.getByRole('button',{name:'刷新版本'}).click();
   await page.locator('.workbench-version-notice').getByText(/刷新失败/).waitFor();
   assert.equal(await pane.locator('.wb-release-review').count(),0);
+  assert.equal(await page.getByText(/你可以核对并接受剩余缺口/).count(),0);
   assert.ok(await check.isDisabled());
   assert.deepEqual(writes,[]);
 });
@@ -1257,6 +1259,7 @@ test('发布前核对在部分读取、时间缺失和权限撤销时停用，�
     await reload();
     assert.ok(await check.isDisabled());
     assert.equal(await pane.locator('.wb-release-review').count(),0);
+  assert.equal(await page.getByText(/你可以核对并接受剩余缺口/).count(),0);
   }
   payload.checked_at=1797225790000;
   data.requirements[0].title='更新后的需求';
@@ -1447,6 +1450,7 @@ test('joint receipt query never creates an additional preview or links to anothe
   await section.getByText(/飞书缺陷 #321/).waitFor();
   assert.equal(await section.locator('a[href*="invalid.example"]').count(),0);
   assert.equal(calls.length,2);
+  assert.match(calls[1][1],/api-defect-recheck$/);
   assert.equal(calls[1][2].fingerprint,defectDraft.fingerprint);
   assert.equal(await section.getByRole('button').count(),0);
 });
@@ -1618,6 +1622,7 @@ test('joint story view hides API fields without api.view',async t=>{
   const pane=page.locator('.workbench-version-detail');
   await pane.locator('h4').waitFor();
   assert.equal(await pane.locator('[data-joint-api],.wb-api-reference,a[href*="executionId="]').count(),0);
+  assert.equal(await page.getByText(/你可以核对并接受剩余缺口/).count(),0);
   assert.doesNotMatch(await pane.innerText(),/重复领取不增加次数|预览飞书缺陷|接口回归/);
 });
 
@@ -2157,4 +2162,248 @@ test('只读核对后续办结果晚于新任务返回，旧状态不能覆盖�
   await (await finished).finished();
   assert.match(await status.innerText(),/新的需求/);
   assert.doesNotMatch(await page.locator('.workbench-command-form').first().innerText(),/已按原任务排队/);
+});
+
+test('工作台先列出同名候选，选定版本后才提交，真实进度与低覆盖确认分开显示', async t => {
+  const {page} = await open(t,{width:390});
+  const posts = [];
+  const id = 'a'.repeat(64), revision = 'b'.repeat(64);
+  const draft = {ok:true,id, title:'EP one 设置',status:'prd_design_coverage_pending',case_count:10,
+    design_gap_revision:revision,uncovered_labels:{R2:'旧入口已移除'},
+    design_sync_coverage:{covered:1,total:2,met:false,eligible:false,threshold:95,missing:['R2'],origin:'platform'}};
+  let running = true;
+  await page.route('**/requirement-design/command**', async route => {
+    if (route.request().method()==='GET') return route.fulfill({json:running?
+      {ok:true,id,status:'queued',design_progress:{stage:'repairing',calls:3,elapsed:77}}:draft});
+    const body = route.request().postDataJSON();
+    posts.push(body);
+    if (body.lookup_design) return route.fulfill({json:{ok:true,status:'design_matches',matches:
+      ['123','456','789'].map((story,i)=>({story,link:'https://project.feishu.cn/test/story/detail/'+story,
+        ...(i===2?{read_only_reason:'design_owner_mismatch'}:{}),
+        title:'EP one 设置',active:true,version:String(i+50),version_label:'V2.'+i}))}});
+    if (body.accept_uncovered) return route.fulfill({json:{ok:true,id,status:'prd_only_sync_queued',design_gap_approval:{revision}}});
+    return route.fulfill({json:{ok:true,id,status:'queued'}});
+  });
+  await page.getByRole('textbox',{name:'输入需求测试指令'}).fill('帮我生成这条需求的测试用例：EP one 设置');
+  await page.getByRole('button',{name:'查找需求并生成用例'}).click();
+  const choices = page.getByRole('button',{name:'选择此需求'});
+  await page.getByText(/仅查看 · 当前同步账号/).waitFor();
+  assert.equal(await choices.count(),2);
+  await choices.nth(1).click();
+  await page.getByRole('button',{name:'返回选择'}).click();
+  assert.deepEqual(posts,[{command:'EP one 设置',lookup_design:true}]);
+  await choices.nth(1).click();
+  await page.getByRole('dialog').getByRole('button',{name:'生成并同步用例'}).click();
+  const status=page.locator('.workbench-command-status');
+  await status.filter({hasText:'正在补写遗漏场景'}).waitFor();
+  assert.match(await status.innerText(),/1 分 17 秒.*3 次/);
+  assert.deepEqual(posts[1],{command:'https://project.feishu.cn/test/story/detail/456',version_case_design:'51'});
+  running=false;
+  const button=page.getByRole('button',{name:/同步到 AgileTC 和飞书/});
+  await button.waitFor({timeout:7000});
+  await page.getByText('查看 1 项未覆盖规则').click();
+  assert.match(await page.getByRole('region',{name:'手动同步用例'}).innerText(),/旧入口已移除/);
+  assert.equal(posts.length,2);
+  await button.click();
+  await page.getByText(/已确认保留未覆盖项/).waitFor();
+  assert.deepEqual(posts[2],{id,revision,accept_uncovered:true});
+});
+
+test('候选按飞书项目、需求编号和版本显示已读取的中文名称与原任务',async t=>{
+  const link='https://project.feishu.cn/example/story/detail/208';
+  const item={id:'208',title:'设备异常',status:'todo',link,steps:[{phase:'design',status:'todo',mine:true}],
+    commands:{design_cases:{id:'e'.repeat(64),selection:{version_case_design:true,planning_version_id:'23'},status:'prd_design_coverage_pending'}}};
+  const {page}=await open(t,{width:390,versionResponses:[[
+    {id:'23',project:'example',title:'智小白3D-V2.0.6',updated_at:1796151200000,requirements:[item]}
+  ]]});
+  await page.route('**/requirement-design/command',r=>r.fulfill({json:{ok:true,status:'design_matches',
+    matches:['23','25'].map(version=>({version,link,story:'208',title:'设备异常',active:true}))}}));
+  const input=page.getByRole('textbox',{name:'输入需求测试指令'});
+  await input.fill('设备异常');
+  await page.getByRole('button',{name:'查找需求并生成用例'}).click();
+  const choices=page.locator('[data-design-choices]');
+  await choices.getByText('智小白3D-V2.0.6 · #23',{exact:true}).waitFor();
+  assert.equal(await choices.getByRole('link',{name:'查看原任务'}).count(),1);
+  assert.equal(await choices.getByText('版本 #25',{exact:true}).count(),1);
+  await input.fill('另外的需求');
+  assert.equal(await choices.count(),0);
+});
+
+test('核对用例分列业务依据、草稿与数量冲突，不能手动放行',async t=>{
+  const draft={id:'5'.repeat(64),title:'历史记录',status:'prd_design_coverage_pending',
+    design:{design_id:'1'.repeat(32),source_id:'6'.repeat(64)},review_gaps:[
+      {code:'confirmed_rule_conflict',subject:'首行包含在 10 行内',sentence:'<b>首行</b>另列十条',
+        verdict:'conflict',reason:'1 + 10 = 11',location:'cases[0]'},
+      {code:'confirmed_rule_conflict',subject:'灯语',verdict:'insufficient',reason:'缺少断言'},
+      {code:'confirmed_rule_conflict',subject:'网络恰好为 -60',verdict:'pending',reason:'尚未确定'}],
+      design_sync_coverage:{met:false,total:45,covered:41,threshold:95,eligible:false,origin:'platform',missing:['P1','P2','P3','P4']},design_gap_revision:'a'.repeat(64)};
+  const {page}=await open(t,{width:390,pendingDesign:draft,search:'?workbench_view=home&requirement_command='+draft.id});
+  const pane=page.getByRole('region',{name:'用例核对'});
+  await pane.waitFor({timeout:1800});
+  const content=await pane.innerText();
+  for (const label of ['首行包含在 10 行内','<b>首行</b>另列十条','1 + 10 = 11','依据不足','用例 1']) assert.ok(content.includes(label),label);
+  assert.equal(await pane.locator('b').count(),0);
+  assert.equal(await page.getByText(/你可以核对并接受剩余缺口/).count(),0);
+  await pane.getByText('需要确认',{exact:true}).waitFor();
+  assert.equal(await pane.locator('.wi-red').count(),2);
+  assert.equal(await pane.locator('.wi-amber').count(),2);
+  assert.equal(await page.getByRole('button',{name:/同步到 AgileTC 和飞书/}).count(),0);
+  assert.equal(await page.getByRole('button',{name:/接受缺口并同步/}).count(),0);
+  assert.ok(await pane.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+});
+
+test('区分本版口径和历史建议，危险链接不可点且冲突展开',async t=>{
+  const draft={id:'3'.repeat(64),status:'prd_design_coverage_pending',title:'更多设置',
+    design_experience:{confirmed:[{source:'P3',text:'故障灯红色常亮'}],
+      conflicts:[{source:'P3',text:'红色常亮',historical_source:'P1',historical_text:'红色慢闪'}],
+      suggestions:[{title:'历史灯语',summary:'旧固件',source_url:'javascript:alert(1)',version_id:'15',story_id:'101'}]}};
+  const {page}=await open(t,{width:390,pendingDesign:draft,search:'?workbench_view=home&requirement_command='+draft.id});
+  const pane=page.getByRole('region',{name:'测试经验'});
+  await pane.waitFor({timeout:1300});
+  assert.match(await pane.innerText(),/P3.*故障灯红色常亮/s);
+  assert.match(await pane.innerText(),/红色慢闪/);
+  await pane.getByText(/历史建议.*不计入覆盖/).click();
+  assert.match(await pane.innerText(),/旧固件/);
+  assert.equal(await pane.locator('a').count(),0);
+});
+
+test('独立审核区分已采纳修订、倒退和未完成',async t=>{
+  const draft={id:'b'.repeat(64),status:'prd_design_coverage_pending',title:'设置',
+    design_repairs:[{accepted:false,completed:false},{accepted:false,completed:true,resolved:2,introduced:1},
+      {accepted:true,completed:true,resolved:3,introduced:0}]};
+  const {page}=await open(t,{width:390,pendingDesign:draft,search:'?workbench_view=home&requirement_command='+draft.id});
+  const pane=page.getByRole('region',{name:'补漏记录'});
+  await pane.waitFor({timeout:1400});
+  const output=await pane.innerText();
+  for(const msg of ['审核未完成','新增 1 项','保留原稿','已采纳','解决 3 项']) assert.ok(output.includes(msg),msg);
+});
+
+test('任务中心只读查看并从服务端恢复设计阶段',async t=>{
+  const draft={id:'c'.repeat(64),status:'prd_design_coverage_pending',title:'绑定引导',
+    design_events:[{stage:'reading',updated:1781010000,seq:1,attempt:1,calls:0},{stage:'checking',updated:1781010010,seq:2,attempt:1,calls:5}]};
+  const {page}=await open(t,{width:1280,pendingDesign:draft});
+  await page.route('**/requirement-design/design-tasks',route=>route.fulfill({json:{ok:true,items:[draft]}}));
+  await page.getByRole('navigation',{name:'平台导航'}).getByRole('button',{name:'执行记录',exact:true}).click();
+  const link=page.getByRole('link',{name:/绑定引导/});
+  await link.waitFor({timeout:1400});
+  const center=page.getByRole('region',{name:'用例任务中心'});
+  const summary=center.getByRole('status');
+  assert.match(await summary.innerText(),/个人用例任务 1 条/);
+  await center.getByRole('button',{name:'已完成 0'}).click();
+  assert.match(await summary.innerText(),/已完成 0 条.*共 1 条/);
+  await center.getByRole('button',{name:'全部 1'}).click();
+  assert.match(await link.getAttribute('href'),new RegExp('requirement_command='+draft.id+'$'));
+  await link.click();
+  const events=page.getByRole('region',{name:'任务进度'});
+  await events.waitFor({timeout:2200});
+  assert.equal(await events.locator('li').count(),2);
+  assert.match(await events.innerText(),/读取飞书需求.*检查覆盖情况/s);
+  await page.reload();
+  await events.waitFor({timeout:2200});
+  assert.equal(await events.locator('li').count(),2);
+});
+
+test('同步中断只读核对原版本并按需查规则依据',async t=>{
+  const draft={id:'b'.repeat(64),title:'授权复验',status:'design_node_pending',
+    design:{design_id:'a'.repeat(32),source_id:'a'.repeat(64)}};
+  const {page}=await open(t,{width:390,pendingDesign:draft,search:'?workbench_view=home&requirement_command='+draft.id});
+  const writes=[];
+  page.on('request',r=>{if(r.method()==='POST') writes.push(r.url());});
+  await page.route('**/audit-index?*',r=>r.fulfill({json:{ok:true,id:draft.id,run:draft.design.design_id,
+    items:[{rule:'P1-1',source:'P1',cases:['caseA'],locations:['P1.2'],objections:['disputed']}]}}));
+  await page.getByText(/先核对飞书回执/).waitFor({timeout:1200});
+  await page.getByRole('button',{name:'查看逐条审核依据'}).click();
+  await page.getByText(/P1-1.*P1.2.*caseA.*异议/).waitFor({timeout:1000});
+  assert.equal(await page.getByRole('button',{name:'重新核对飞书状态'}).count(),1);
+  assert.deepEqual(writes,[]);
+});
+
+test('场景联测按同一报告展示，接口异常与端上通过并列', async t=>{
+  const id='c'.repeat(64),api='abc12345-0000-1111-2222-0123456789ab',batch='uib_'+'1'.repeat(32);
+  const report={planning_version_id:'8',accepted:false,platforms:[{platform:'android',regression:{
+    id:batch,status:'passed',archived:true,report_revision:'a'.repeat(64)}}],
+    joint_api:{status:'api_failed',api_execution_id:api,api_evidence_verified:true,
+      api_cases:[{name:'晒单',status:'FAILED',execution_case_id:'case_1',assertions_checked:1}]},
+    scenario_matrix:{rows:[{title:'晒单奖励',status:'failed',reason:'同单奖励重复',
+      android:{status:'passed',batch_id:batch,attempt_id:'try_1'},ios:{status:'not_run'},
+      api:{status:'failed',execution_id:api,execution_case_id:'case_1'}}]}};
+  const {page}=await open(t,{width:390,search:'?workbench_view=home&requirement_command='+id,qaReport:{
+    id,title:'种草激励',status:'qa_report_incomplete',qa_report:report}});
+  const grid=page.getByRole('region',{name:'场景联测'});
+  await grid.waitFor({timeout:1500});
+  assert.match(await grid.innerText(),/晒单奖励.*通过.*未执行.*失败.*同单奖励重复/s);
+  assert.match(await grid.locator('a').first().getAttribute('href'),/report_revision=a+&ui_attempt=try_1/);
+  assert.match(await grid.locator('a').last().getAttribute('href'),/executionCaseId=case_1/);
+  assert.ok(await grid.evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+});
+
+test('confirmed PRD live progress replaces waiting copy and follows model stages', async t => {
+  const pendingDesign = {id:'6'.repeat(64), title:'调试入口', status:'awaiting_design_confirmation',
+    confirmation_revision:'7'.repeat(64), prd_only_revision:'7'.repeat(64),
+    design_progress:{stage:'generating', elapsed:510, calls:14, idle:1}};
+  const {page}=await open(t, {pendingDesign, search:'?workbench_view=home&requirement_command='+pendingDesign.id});
+  await page.getByText(/正在生成用例.*14 次模型请求/).waitFor({timeout:5000});
+  assert.equal(await page.getByText(/正在等待工作台处理/).count(),0);
+  pendingDesign.design_progress={stage:'checking', elapsed:728, calls:22, idle:10};
+  await page.getByText(/正在检查覆盖情况.*22 次模型请求/).waitFor({timeout:8500});
+  assert.equal(await page.getByRole('button',{name:'先按需求文档生成'}).count(),0);
+});
+
+for(const width of [1520,390]) test('progress scroll stays at the selected row across updates '+width,async t=>{
+  const pendingDesign={id:'8'.repeat(64),title:'任务',status:'awaiting_design_confirmation',
+    confirmation_revision:'9'.repeat(64),prd_only_revision:'9'.repeat(64),
+    design_progress:{stage:'repairing',elapsed:840,calls:24,idle:5},
+    design_events:Array.from({length:17},(_,i)=>({seq:i+1,attempt:2,stage:'generating',updated:1796191200+i,calls:i+1}))};
+  const {page}=await open(t,{width,pendingDesign,search:'?workbench_view=home&requirement_command='+pendingDesign.id});
+  const list=page.locator('[data-timeline] .wi-events');
+  await list.waitFor();
+  const y=await list.evaluate(e=>{e.scrollTop=158;window.listBefore=e;return e.scrollTop;});
+  assert.ok(y>0);
+  pendingDesign.design_events.push({seq:18,attempt:2,stage:'checking',updated:1796191309,calls:25});
+  await list.getByText(/本轮请求 25 次/).waitFor({timeout:9000});
+  assert.equal(await list.evaluate(e=>e.scrollTop),y);
+  assert.equal(await list.evaluate(e=>window.listBefore===e),true);
+  await page.getByRole('button',{name:'查看最新进度'}).click();
+  assert.ok(await list.evaluate(e=>e.scrollHeight-e.clientHeight-e.scrollTop<2));
+  await list.evaluate(e=>e.scrollTop=100);
+  pendingDesign.status='completed';
+  delete pendingDesign.design_progress;
+  pendingDesign.design_events.push({seq:19,attempt:2,stage:'completed',updated:1796191409,calls:26});
+  await list.getByText(/本轮请求 26 次/).waitFor({timeout:9000});
+  assert.equal(await list.evaluate(e=>e.scrollTop),100);
+});
+
+for (const status of ['design_busy','design_failed']) test('sync eligibility explains '+status+' without offering an unsafe write',async t=>{
+  const pendingDesign={id:'c'.repeat(64),title:'调试入口',status,
+    design_events:[{seq:1,stage:status,attempt:2,updated:1796191200,calls:0}],
+    ...(status==='design_failed'?{reason:'prd_audit_incomplete',design:{design_id:'d'.repeat(32)}}:{})};
+  const {page}=await open(t,{width:390,pendingDesign,search:'?workbench_view=home&requirement_command='+pendingDesign.id});
+  const card=page.locator('.wi-live');
+  await card.waitFor({timeout:2200});
+  assert.match(await card.innerText(),status==='design_busy'?/等待生成资源/:/审核未完成.*手动同步/s);
+  assert.equal(await page.getByRole('button',{name:/同步到 AgileTC 和飞书|接受缺口并同步设计/}).count(),0);
+  assert.equal(await page.getByRole('button',{name:'查看逐条审核依据'}).count(),status==='design_failed'?1:0);
+  assert.ok(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+});
+
+for (const width of [390,1500]) test('incomplete audit shows an explicit one-click design-only action '+width,async t=>{
+  const id='8'.repeat(64),revision='7'.repeat(64);
+  const pendingDesign={id,title:'测试助手增加epone调试',status:'prd_design_coverage_pending',design_gap_revision:revision,
+    case_count:54,design:{design_id:'a'.repeat(32),status:'design_failed',reason:'prd_audit_incomplete'},
+    manual_audit:{rules:136,pending:70,disputed:16}};
+  const {page}=await open(t,{width,pendingDesign,search:'?workbench_view=home&requirement_command='+id});
+  const posts=[];
+  await page.route('**/requirement-design/command/confirm-design-gaps',route=>{
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({json:{ok:true,id,status:'prd_only_sync_queued',design_gap_approval:{revision,manual_audit:pendingDesign.manual_audit}}});
+  });
+  const panel=page.getByRole('region',{name:'手动同步用例'});
+  await panel.waitFor({timeout:3000});
+  assert.match(await panel.innerText(),/54 条用例.*暂无正式覆盖率.*70 处原文.*16 条用例.*完成飞书设计.*不推进评审/s);
+  assert.ok(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+1 && e.getBoundingClientRect().right<=innerWidth+1));
+  assert.equal(posts.length,0);
+  const action=panel.getByRole('button',{name:'同步到 AgileTC 和飞书'});
+  await action.evaluate(el=>{el.click();el.click()});
+  await page.getByText(/已人工接受未核实项/).waitFor({timeout:2500});
+  assert.deepEqual(posts,[{id,revision,accept_uncovered:true}]);
 });

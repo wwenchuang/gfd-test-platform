@@ -150,6 +150,11 @@ def _design(row, username, cfg, policy, prior, version, headers, confirmation):
     result = saved['result']
     cases = result['cases']
     view = dict(old, source_id=sid, design_id=rid, case_count=len(cases))
+    from . import confirmed_design_rules
+    registered = confirmed_design_rules.match(story, version, prior.get('prd_review_revision'))
+    conflicts = coverage.confirmed_rule_gaps(registered, result)
+    if conflicts:
+        return dict(view, status='blocked', reason='prd_design_coverage_pending', review_gaps=conflicts)
     gaps = [g for g in coverage.review_gaps(result) if g['code'] in QUALITY_GAPS]
     audit = (result.get('evidence') or {}).get('embedded_prd_audit') or {}
     if (gaps or not cases or not coverage.audit_complete(result)

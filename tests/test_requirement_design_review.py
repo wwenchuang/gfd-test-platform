@@ -71,3 +71,81 @@ def test_workbench_saves_review_for_owned_active_draft(monkeypatch, tmp_path):
     assert result['coverage_review']['findings'][finding['id']]['reviewer'] == 'qa'
     with db() as con:
         assert con.execute("SELECT due FROM requirement_commands").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize('mode', ['recover', 'isolate', 'duplicate', 'regression', 'unchanged', 'timeout', 'conflict'])
+def test_revision_rechecks_each_rule_and_only_promotes_strict_gains(monkeypatch, mode):
+    from copy import deepcopy
+    from task_server.services import requirement_design_revision as revision
+
+    source = dict(title='分组', app='test', version='1', prototypes=[],
+                  clauses=[dict(id='P1', text='点击蓝色分组后只显示蓝色。点击绿色分组后只显示绿色。')])
+    manifest = {'P1': dict(kind='clause', sha256='a'*64)}
+    case = dict(id='C1', title='蓝色分组', point_ids=['T1'], precondition='已有两种颜色',
+                steps=['点击蓝色分组'], expected='只显示蓝色', self_score='自评满分')
+    rules = [dict(id=f'P1-{i}', source='P1', text=f'选择{color}后只显示{color}', self_score='自评满分')
+             for i, color in enumerate(('蓝色', '绿色'), 1)]
+    proposal = dict(parent='b'*32, parent_digest='c'*64, rules=rules, references=[],
+                    source_review=dict(links={'P1.1':['P1-1'], 'P1.2':['P1-2']}, added=[]),
+                    draft=dict(points=[dict(id='T1', title=case['title'], refs=['P1'], expected=case['expected'])],
+                               cases=[case], questions=[]))
+    original = deepcopy(proposal)
+    calls = []
+
+    def call(_, blocks, *, system_prompt):
+        body = json.loads(blocks[-1]['text'])
+        calls.append(body)
+        if 'required_rules' in body:
+            assert [r['id'] for r in body['required_rules']] == ['P1-2']
+            fix = dict(rule_ids=['P1-2'], replaces=[], title='绿色分组', precondition='已有两种颜色',
+                       steps=['点击绿色分组'], expected='只显示绿色', evidence='筛选后截图')
+            if mode == 'duplicate':
+                fix.update(steps=case['steps'], expected=case['expected'])
+            bad = dict(fix, rule_ids=['P99-1'], title='无效关联')
+            return dict(checks=[bad, fix] if mode == 'isolate' else [fix], questions=[]), {}, 'fix'
+        assert '独立审核' in system_prompt and '自评满分' not in blocks[-1]['text']
+        if mode == 'recover' and len(calls) == 1:
+            links = {'P1-1':['C1'], 'P1-2':['C999']}
+        elif mode == 'recover' and len(calls) == 2:
+            assert list(body['review_template']['coverage']) == ['P1-2']
+            links = {'P1-2':[]}
+        elif len(calls) == 1:
+            links = {'P1-1':['C1'], 'P1-2':[]}
+        else:
+            assert set(body['review_template']['coverage']) == {'P1-1', 'P1-2'}
+            if mode == 'timeout':
+                raise TimeoutError()
+            links = {'P1-1':[] if mode == 'regression' else ['C1'],
+                     'P1-2':[] if mode == 'unchanged' else ['RepairC1']}
+        issues = {'C1':['新增无依据主张']} if mode == 'conflict' and len(calls)>1 else {}
+        return dict(coverage=links, unsupported=issues), {}, 'audit'
+
+    monkeypatch.setattr(revision.model, '_call', call)
+    result = revision.compile_review(source, proposal, [dict(type='text', text=json.dumps(source))],
+                                     manifest, 'd'*64)
+    assert original == proposal
+    evidence = result['evidence']
+    assert evidence['audit_sha256'] == revision.coverage.audit_fingerprint(result)
+    if mode == 'isolate':
+        assert evidence['repairs'][0]['rejected_checks'] == 1
+    accepted = mode in ('recover', 'isolate')
+    assert evidence['repairs'][-1]['accepted'] is accepted
+    assert [c['title'] for c in result['cases']] == (['蓝色分组', '绿色分组'] if accepted else ['蓝色分组'])
+    assert evidence['embedded_prd_audit']['uncovered_rule_ids'] == ([] if accepted else ['P1-2'])
+
+
+def test_rule_evidence_is_source_bound_and_hides_private_fields():
+    from test_design_sync_threshold import sample, seal
+    draft = sample(3, 1)
+    audit = draft['evidence']['embedded_prd_audit']
+    audit.update(suspended_links={'P1-2':['C1']}, boundary_gaps={'P1-2':'内部异议'},
+                 pending_api_rules=['P1-3'])
+    audit['source_review'].update(checked=2, links={'P1.1':['P1-1'], 'P1.2':['P1-2', 'P1-3']})
+    rows = review.rule_evidence(seal(draft))
+    assert rows[0] == dict(rule='P1-1', source='P1', cases=['C1'], locations=['P1.1'], objections=[])
+    assert rows[1]['locations'] == ['P1.2'] and set(rows[1]['objections']) == {'boundary', 'disputed'}
+    assert rows[2]['objections'] == ['api']
+    assert '内部异议' not in str(rows) and '筛选蓝色' not in str(rows)
+    draft['cases'][0]['expected'] = '修改过的结果'
+    assert all(not row['cases'] and row['objections'] == ['incomplete'] for row in review.rule_evidence(draft))
+    assert review.rule_evidence(sample_design()) == []

@@ -9,6 +9,7 @@ import time
 from uuid import uuid4
 
 from . import requirement_joint
+from . import requirement_design_progress as progress
 from . import feishu_project_client as project, requirement_design as designs
 from .feishu_requirement_sync import KEY, _config, _item, _scoped_id, _value
 from .operation_attribution import actor_context, actor_from_trusted_username
@@ -24,6 +25,7 @@ API_TERMINAL = {"api_passed", "api_failed", "api_generation_failed", "api_covera
 
 
 def _schema(db):
+    progress.schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS requirement_commands (
         id TEXT PRIMARY KEY, owner TEXT NOT NULL, config_key TEXT NOT NULL,
         story TEXT NOT NULL, intent TEXT NOT NULL, result TEXT NOT NULL,
@@ -39,7 +41,7 @@ def _receipt(row):
 
 
 def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_description=False,
-            resume_completed_design=False, full_lifecycle=False):
+            resume_completed_design=False, full_lifecycle=False, design_pin=None):
     if result["status"] not in COMMAND_ACTIONS:
         return result
     key = (owner, result["project"], result["app_id"], str(result["requirement_id"]), result["intent"])
@@ -53,6 +55,8 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
         initial["joint_required"] = True
     if selection:
         initial["selection"] = selection
+    if design_pin:
+        initial.update(design_only_recovery=True, design_pin=design_pin)
     if full_lifecycle:
         if not selection or not selection.get("version_case_design") or result["intent"] != "design_cases":
             raise ValueError("请选择版本中的需求提交全流程")
@@ -60,13 +64,24 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
     with designs._db() as db:
         _schema(db)
         db.execute("BEGIN IMMEDIATE")
-        db.execute("INSERT OR IGNORE INTO requirement_commands VALUES(?,?,?,?,?,?,?)", (
+        if design_pin:
+            siblings = db.execute("SELECT id,result FROM requirement_commands WHERE owner=? AND config_key=? AND story=? AND intent=?",
+                                  (owner,json.dumps(key[1:3]),key[3],key[4]))
+            for sibling in siblings:
+                if sibling['id'] != identifier or json.loads(sibling['result']).get('design_pin') != design_pin:
+                    raise ValueError("此需求已有设计任务，请先回到原任务核对关联版本")
+        inserted = db.execute("INSERT OR IGNORE INTO requirement_commands VALUES(?,?,?,?,?,?,?)", (
             identifier, owner, json.dumps(key[1:3]), key[3], key[4],
             json.dumps(initial), 0))
+        if inserted.rowcount and result["intent"] == "design_cases":
+            progress.record(db, identifier, "queued", initial["updated_at"])
         row = db.execute("SELECT * FROM requirement_commands WHERE id=?", (identifier,)).fetchone()
-        if result["intent"] == "design_cases" and json.loads(row["result"]).get("design_only_recovery"):
+        if result["intent"] == "design_cases" and any(json.loads(row["result"]).get(k) for k in (
+                "design_only_recovery", "design_gap_approval", "design_gap_revision")):
             if full_lifecycle or resume_completed_design:
                 raise ValueError("已按仅恢复设计处理，不能在原任务追加评审或自动测试")
+            return _receipt(row)
+        if result["intent"] == "design_cases" and json.loads(row["result"]).get("delivery_checkpoint"):
             return _receipt(row)
         if full_lifecycle:
             previous = json.loads(row["result"])
@@ -236,7 +251,12 @@ def design_delivery_view(receipt):
             and receipt.get('design_node') == 'completed'):
         from .requirement_version_report import CASE_LINK
         ref = receipt.get('design') or {}
-        if not (ref.get('status') == 'design_completed' and ref.get('design_id') and ref.get('source_id')
+        approval = receipt.get('design_gap_approval') or {}
+        accepted = (ref.get('status') == 'design_failed' and ref.get('reason') == 'prd_audit_incomplete'
+                    and receipt.get('manual_audit') and receipt['manual_audit'] == approval.get('manual_audit')
+                    and approval.get('design') == ref.get('design_id') and approval.get('revision')
+                    and receipt.get('manual_design_delivery') == approval['revision'])
+        if not ((ref.get('status') == 'design_completed' or accepted) and ref.get('design_id') and ref.get('source_id')
                 and type(receipt.get('case_count')) is int and receipt['case_count'] > 0
                 and isinstance(receipt.get('agiletc_url'), str) and CASE_LINK.fullmatch(receipt['agiletc_url'])):
             return dict(receipt, delivery_unverified=True)
@@ -283,6 +303,27 @@ def _historical_design_coverage(db, row, result):
         return  # A legacy or partial archive cannot supply a verified percentage.
 
 
+def recent_design_tasks(owner):
+    with designs._db() as db:
+        _schema(db)
+        db.execute("BEGIN")
+        rows = db.execute("""SELECT c.*, max(coalesce(json_extract(c.result, '$.updated_at'),0),
+                             coalesce(p.updated,0)) AS last_update FROM requirement_commands c
+                             LEFT JOIN design_progress p ON p.job=c.id AND p.lease=c.due
+                             WHERE c.owner=? AND c.intent='design_cases'
+                             ORDER BY last_update DESC, c.rowid DESC LIMIT 20""", (owner,))
+        items, cache = [], {}
+        for row in rows:
+            receipt = design_delivery_view(display_design_retry(db, row, _receipt(row), cache))
+            status = ('delivery_unverified' if receipt.get('delivery_unverified')
+                      else receipt.get('lifecycle_status') or receipt['status'])
+            item = dict(id=row['id'], title=receipt.get('title') or row['story'],
+                        status=status, updated_at=row['last_update'])
+            progress.snapshot(db, row, item, history=False)
+            items.append(item)
+        return items
+
+
 def read(owner, identifier):
     with designs._db() as db:
         _schema(db)
@@ -292,6 +333,18 @@ def read(owner, identifier):
             raise designs.Missing()
         result = design_delivery_view(display_design_retry(db, row, _receipt(row), {}))
         _historical_design_coverage(db, row, result)
+        result.pop("design_experience", None)
+        if row['intent'] == 'design_cases' and (result.get('design') or {}).get('source_id'):
+            from . import delivery_knowledge
+            try:
+                experience = delivery_knowledge.design_experience(db, row, result)
+                if experience:
+                    result['design_experience'] = experience
+            except (AccessDenied, designs.Missing, sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
+                pass  # Advisory context must never hide the command receipt.
+        progress.snapshot(db, row, result)
+        if _can_check_saved_gaps(result, row['due']):
+            result['can_check_saved_gaps'] = True
         report = result.get("qa_report")
         if (row["due"] == TERMINAL_DUE and report and result["status"] != "qa_completed"
                 and not result.get("feishu_report_submitted")):
@@ -315,7 +368,7 @@ def can_resume_design_only(receipt, due):
                  or (status == "design_inputs_changed" and receipt.get("design_only_recovery") is True))
             and not any(receipt.get(key) for key in (
                 "agiletc_url", "design_node", "review_node", "prd_only_completed", "design_node_requested",
-                "material_refresh", "lifecycle_execution", "qa_report", "feishu_report_submitted", "builds")))
+                "material_refresh", "delivery_checkpoint", "lifecycle_execution", "qa_report", "feishu_report_submitted", "builds")))
 
 
 def resume_design_only(owner, username, identifier, version, versions, node, *, prd_revision=None, confirmed_notes=None):
@@ -389,6 +442,10 @@ def resume_design_only(owner, username, identifier, version, versions, node, *, 
                               row["story"], row["due"], row["result"]))
         if changed.rowcount != 1:
             raise ValueError("任务已有新进度，请刷新后查看")
+        if queued.get("confirmed_criteria"):
+            from .confirmed_design_rules import remember
+            remember(db, owner, row["config_key"], row["story"], version, prd_revision,
+                     queued["confirmed_criteria"]["notes"])
         db.execute("""CREATE TABLE IF NOT EXISTS requirement_design_recoveries (
                       command_id TEXT NOT NULL, owner TEXT NOT NULL, config_key TEXT NOT NULL,
                       story TEXT NOT NULL, result TEXT NOT NULL, design_pin TEXT NOT NULL,
@@ -438,6 +495,77 @@ def confirm_figma_section(owner, identifier, revision, section_revision, frames)
         db.execute("UPDATE requirement_commands SET result=?,due=0 WHERE id=?",
                    (json.dumps(prior, ensure_ascii=False), identifier))
         return {"id": identifier, "status": "queued", "design_only_recovery": True}
+
+
+def _can_check_saved_gaps(receipt, due):
+    draft = receipt.get('design') or {}
+    stats = receipt.get('design_sync_coverage') or {}
+    return (receipt.get('status') == 'prd_design_coverage_pending'
+            and due in (TERMINAL_DUE, receipt.get('updated_at', 0) + 300)
+            and (receipt.get('selection') or {}).get('version_case_design') is True
+            and draft.get('status') == 'design_completed' and draft.get('design_id')
+            and draft.get('source_id') and stats.get('met') is False and stats.get('missing')
+            and all(receipt.get(k) for k in ('design_fields_revision','material_revision','prd_review_revision'))
+            and not any(receipt.get(k) for k in ('design_gap_revision','design_gap_approval','design_gap_check','saved_gaps_checked',
+                'agiletc_url','review_node','design_node','lifecycle_execution','_joint_reservation')))
+
+
+def check_saved_gaps(owner, identifier, run):
+    # Older drafts have no challenge. An explicit, read-only check may issue one.
+    with designs._db() as db:
+        _schema(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM requirement_commands WHERE id=? AND owner=? AND intent='design_cases'",
+                         (identifier, owner)).fetchone()
+        if not row:
+            raise designs.Missing()
+        value = json.loads(row['result'])
+        if not _can_check_saved_gaps(value, row['due']) or run != value['design']['design_id']:
+            raise ValueError('原草稿已变化或正在重新核对，请刷新任务')
+        value.update(status='prd_design_rechecking', design_gap_check=run, updated_at=int(time.time()))
+        db.execute('UPDATE requirement_commands SET result=?,due=0 WHERE id=?', (json.dumps(value),identifier))
+        return dict(value,id=identifier)
+
+
+def confirm_design_gaps(owner, identifier, revision):
+    """One approval is bound to one immutable draft and does not advance review or testing."""
+    if not isinstance(revision, str) or not re.fullmatch('[0-9a-f]{64}', revision):
+        raise ValueError('请刷新任务并重新核对缺口')
+    with designs._db() as db:
+        _schema(db)
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("SELECT * FROM requirement_commands WHERE id=? AND owner=? AND intent='design_cases'",
+                         (identifier,owner)).fetchone()
+        if not row:
+            raise designs.Missing()
+        value = json.loads(row['result'])
+        if (value.get('design_gap_approval') or {}).get('revision') == revision and not value.get('design_gap_revision'):
+            return _receipt(row)
+        stats = value.get('design_sync_coverage') or {}
+        draft = value.get('design') or {}
+        partial = (value.get('manual_audit') and draft.get('status') == 'design_failed'
+                   and draft.get('reason') == 'prd_audit_incomplete' and not stats
+                   and value.get('case_count', 0) > 0 and not value.get('design_node'))
+        if (value.get('status') != 'prd_design_coverage_pending' or value.get('design_gap_revision') != revision
+                or (value.get('selection') or {}).get('version_case_design') is not True
+                or not value.get('design_sync_audit')
+                or (not partial and (not stats.get('missing') or stats.get('met') is not False))
+                or any(g.get('code') == 'confirmed_rule_conflict' for g in value.get('review_gaps') or [])
+                or value.get('agiletc_url') or value.get('lifecycle_execution') or value.get('_joint_reservation')
+                or row['due'] not in (TERMINAL_DUE,value.get('updated_at',0)+300)):
+            raise ValueError('草稿已变化或正在复核，请刷新后再确认')
+        value['design_gap_approval'] = dict(revision=revision, owner=owner, confirmed_at=int(time.time()),
+                                            design=draft['design_id'], missing=stats.get('missing', []),
+                                            was_full_lifecycle=bool(value.get('full_lifecycle')))
+        if value.get('manual_audit'):
+            value['design_gap_approval']['manual_audit'] = value['manual_audit']
+        value.pop('design_gap_revision')
+        value.pop('design_gap_check',None)
+        value.update(status='prd_only_sync_queued', review_requested=False, full_lifecycle=False,
+                     updated_at=int(time.time()))
+        db.execute('UPDATE requirement_commands SET result=?,due=0 WHERE id=?',
+                   (json.dumps(value,ensure_ascii=False),identifier))
+        return dict(value,id=identifier)
 
 
 def confirm_prd_only(owner, identifier, revision):
@@ -720,7 +848,7 @@ def _preview_design_materials(cfg, story, policy):
         cfg = dict(cfg, acceptance_field=rule["acceptance_field"])
     scope = {**policy, **rule}
     try:
-        keys = ["planning_version", design_materials.document_field(cfg, scope), design_materials.design_field(cfg, scope)]
+        keys = ["description", "planning_version", design_materials.document_field(cfg, scope), design_materials.design_field(cfg, scope)]
         item = _story(cfg, str(story), [key for key in keys if key], project.project_headers())
         prd = design_materials.document_material(cfg, item, scope).clauses
     except ValueError as error:
@@ -738,7 +866,7 @@ def _preview_design_materials(cfg, story, policy):
     else:
         selected = design_materials.discover_figma(cfg, item, prd, scope)
     return [
-        {"source": "prd", "status": "verified"},
+        {"source": "description" if design_materials.description_source(cfg, item, scope) else "prd", "status": "verified"},
         {"source": "figma", "status": "linked", "origin": selected.origin}
         if selected.links else {"source": "figma", "status": "waiting", "reason": selected.reason},
     ]
@@ -825,8 +953,9 @@ def _linked(item, fields, url):
 def _sync_and_writeback(cfg, story, policy, fields, headers, design, fetch, prior_url=None):
     from .agiletc_requirement_sync import sync_bound_case
 
+    options = {"before_save": policy["_before_case_save"]} if "_before_case_save" in policy else {}
     url = prior_url or sync_bound_case(policy["agiletc"], policy["requirement_url"],
-                                      story, design["result"]["cases"])
+                                      story, design["result"]["cases"], **options)
     current = fetch()
     if not _linked(current, fields, url):
         path = f"/open_api/{cfg['project_key']}/work_item/story/{story}"
@@ -1520,6 +1649,18 @@ def _advance_lifecycle(row, rules, policy, prior):
             "lifecycle_status": execution["status"] if failed else stage}
 
 
+def checkpoint_delivery(row, evidence, checkpoint):
+    """Persist the approved draft before any editor write, fenced by the current worker lease."""
+    saved = dict(json.loads(row["result"]), **evidence, delivery_checkpoint=checkpoint)
+    serialized = json.dumps(saved, ensure_ascii=False)
+    with designs._db() as db:
+        if not db.execute("""UPDATE requirement_commands SET result=?
+                WHERE id=? AND owner=? AND story=? AND intent='design_cases' AND due=? AND result=?""",
+                (serialized, row["id"], row["owner"], row["story"], row["worker_lease"], row["result"])).rowcount:
+            raise ValueError("design_inputs_changed")
+    row["result"] = serialized
+
+
 def _try_version_design_lock(row):
     """Serialize all versions and owners targeting one Feishu story on this host."""
     import fcntl
@@ -1567,7 +1708,8 @@ def tick():
             else:
                 return
         # The model lock ends before writeback. Keep this one through the final receipt.
-        _tick_claimed(dict(row, worker_lease=now + 600), now, configs, policies)
+        with progress.track(row, now + 600):
+            _tick_claimed(dict(row, worker_lease=now + 600), now, configs, policies)
     finally:
         if lock is not None:
             os.close(lock)
@@ -1580,6 +1722,7 @@ def _tick_claimed(row, now, configs, policies):
     project_policies = policies.get(project_key, {})
     policy = project_policies.get(row["story"])
     prior_receipt = json.loads(row["result"])
+    delivery_denied = False
     if (prior_receipt.get("material_refresh") or {}).get("status") == "queued":
         _tick_material_refresh(row, rules, policy or {}, now + 600, project_policies)
         return
@@ -1603,10 +1746,15 @@ def _tick_claimed(row, now, configs, policies):
         error = str(exc)
         safe_code = error if len(error) <= 80 and error.isascii() and error.replace("_", "").isalnum() else type(exc).__name__
         result = {"status": "command_blocked", "reason": safe_code}
+        delivery_denied = isinstance(exc, PermissionError) and bool(json.loads(row["result"]).get("delivery_checkpoint"))
     completed = {"completed", "joint_api_failed", "defect_closed", "smoke_blocked", "regression_failed", "regression_unverified", "stage_changed", "lifecycle_blocked",
                  "figma_design_synced", "draft_writeback_conflict", "version_design_scope_changed"} | qa_report.TERMINAL | API_TERMINAL
     if result.get("reason") == "description_changed" and policy and policy.get("description_design") is True:
         result = {"status": "description_changed"}
+    if delivery_denied:
+        completed.add("command_blocked")
+    if prior_receipt.get("delivery_checkpoint"):
+        completed.update({"design_inputs_changed", "agiletc_scope_mismatch", "agiletc_binding_ambiguous"})
     if prior_receipt.get("design_only_recovery") and result.get("status") == "design_inputs_changed":
         completed.add("design_inputs_changed")
     # Paused desktop reviews must not redownload the full PRD or start a new
@@ -1617,6 +1765,14 @@ def _tick_claimed(row, now, configs, policies):
             and selection.get("version_case_design") is True):
         completed.update({"prd_only_design_ready", "prd_design_coverage_pending", "design_failed",
                           "command_blocked", "design_inputs_changed"})
+    if prior_receipt.get('design_gap_check'):
+        completed.add(result['status'])
+    if result.get('design_gap_revision') or (prior_receipt.get('design_gap_approval') and
+            result.get('status') in {'design_inputs_changed','prd_design_coverage_pending','command_blocked'}):
+        completed.add(result['status'])
+    # An approved delivery that lost its acknowledgement may still need a read-only reconciliation.
+    if not delivery_denied and json.loads(row["result"]).get("delivery_checkpoint"):
+        completed.discard("command_blocked")
     waiting = {"joint_api_blocked", "awaiting_figma", "awaiting_design_confirmation", "prd_only_design_synced", "prd_design_coverage_pending",
                "case_sync_target_missing", "design_waiting_node", "prd_sync_waiting_node", "prd_only_design_ready", "agiletc_creation_pending"}
     delay = 300 if result.get("lifecycle_status", result["status"]) in waiting or result["status"].startswith(("case_review_", "defect_")) else 60
@@ -1640,6 +1796,13 @@ def _tick_claimed(row, now, configs, policies):
                 result["status"] = "prd_design_rechecking"
             delay = 0
         retry = result["status"] not in completed | {"description_changed", "design_case_link_changed"}
+        if result.get('status') != 'prd_design_rechecking':
+            prior.pop('design_gap_revision', None)
+        if prior_receipt.get('design_gap_check'):
+            prior['saved_gaps_checked'] = prior.pop('design_gap_check', None)
+        if prior_receipt.get('design_gap_approval') and result['status'] in (
+                'design_inputs_changed', 'prd_design_coverage_pending', 'awaiting_materials', 'awaiting_design_confirmation'):
+            prior['previous_gap_approval'] = prior.pop('design_gap_approval')
         # Confirmation prompts apply to the current draft only.
         for key in ("reason", "materials", "confirmation_revision", "prd_sync_confirmation_revision",
                     "figma_candidates", "section_design_pin"):
@@ -1648,7 +1811,7 @@ def _tick_claimed(row, now, configs, policies):
                 prior.get("design_node_requested") or prior.get("design_material_source") == "feishu_description"):
             prior.pop("review_gaps", None)
         if (result["status"] in {"awaiting_design_confirmation", "design_inputs_changed", "awaiting_materials"}
-                and row["intent"] == "design_cases"):
+                and row["intent"] == "design_cases" and not prior.get("delivery_checkpoint")):
             for key in ("design", "case_count", "agiletc_url", "material_revision", "prd_only_completed"):
                 prior.pop(key, None)
         if prior.get("audit_before_sync") and result["status"] not in {"prd_design_rechecking", "prd_design_coverage_pending"}:
@@ -1658,14 +1821,19 @@ def _tick_claimed(row, now, configs, policies):
                                      "awaiting_materials", "awaiting_design_confirmation",
                                      "prd_only_design_ready", "prd_design_coverage_pending"}
                 or ("design" in result and result["design"] != prior.get("design"))):
+            prior.pop("manual_audit", None)
             prior.pop("design_sync_coverage", None)
             prior.pop("design_sync_audit", None)
+        if result.get("design_node") == "completed" and result.get("agiletc_url"):
+            prior.pop("delivery_checkpoint", None)
         if result.get("builds") and result.get("joint_api"):
             prior.pop("_joint_reservation", None)
         updated = int(time.time())
         db.execute("UPDATE requirement_commands SET result=?,due=? WHERE id=? AND due=?", (
             json.dumps({**prior, **result, "updated_at": updated}, ensure_ascii=False),
             updated + delay if retry else TERMINAL_DUE, row["id"], now + 600))
+        if row["intent"] == "design_cases":
+            progress.outcome(db, row["id"], result, updated, retry)
     # Project only committed receipts. Index failure must not resubmit a completed Feishu action.
     if (result.get("review_node") == "completed" or result.get("status") == "qa_completed"):
         try:

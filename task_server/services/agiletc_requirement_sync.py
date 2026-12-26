@@ -125,6 +125,32 @@ def editor_patch(before, merged):
     return patch
 
 
+def reviewed_text_patch(before, replacements):
+    """Replace reviewed labels by stable node ID, never by repeated display text."""
+    if not replacements:
+        raise ValueError("agiletc_empty_correction")
+    updated, seen, patches = copy.deepcopy(before), set(), []
+
+    def visit(node, path):
+        data = node["data"]
+        key = data.get("id")
+        if key in replacements:
+            old, new = replacements[key]
+            if (not key or key in seen or data.get("text") != old or not isinstance(new, str)
+                    or not new.strip() or old == new or path == "/root"):
+                raise ValueError("agiletc_content_conflict")
+            seen.add(key)
+            data["text"] = new
+            patches.append({"op": "replace", "path": path + "/data/text", "value": new})
+        for i, child in enumerate(node.get("children", [])):
+            visit(child, f"{path}/children/{i}")
+
+    visit(updated["root"], "/root")
+    if seen != set(replacements):
+        raise ValueError("agiletc_content_conflict")
+    return updated, patches
+
+
 class Editor:
     """Use the same open/edit/save events as the AgileTC brain-map editor."""
 
@@ -159,7 +185,7 @@ class Editor:
         socket.disconnect()
         return document
 
-    def save(self, before, merged):
+    def save(self, before, merged, *, corrections=None, before_save=None):
         socket, latest = self._connect()
         try:
             if latest != before:
@@ -169,8 +195,15 @@ class Editor:
             socket.on("edit_ack_event", lambda data: (accepted.append(data), outcome.set()))
             socket.on("warning", lambda _: outcome.set())
             socket.on("edit_notify_event", lambda _: outcome.set())
-            patch = editor_patch(before, merged)
+            if corrections is None:
+                patch = editor_patch(before, merged)
+            else:
+                checked, patch = reviewed_text_patch(before, corrections)
+                if checked != merged:
+                    raise ValueError("agiletc_content_conflict")
             value = dict(merged, base=str(int(before["base"]) + 1))
+            if before_save:
+                before_save()
             socket.emit("edit", dict(caseContent=json.dumps(value, ensure_ascii=False),
                                      patch=json.dumps(patch, ensure_ascii=False), caseVersion=value["base"]))
             if not outcome.wait(8) or not accepted:
@@ -212,7 +245,7 @@ def _verified_bound_case(rule, requirement_url):
             or (rule.get("product_line_id") is not None and item.get("productLineId") != rule["product_line_id"])
             or not any(b.get("bizId") == rule["biz_id"] for b in item.get("biz", []))):
         raise ValueError("agiletc_scope_mismatch")
-    if label := _quick_label(rule):
+    if label := (_quick_label(rule) or (rule.get('verified_business') and rule['version_label'])):
         # A matching requirement URL alone cannot authorize replacing another release's map.
         text = item.get("description")
         lines = text.splitlines() if isinstance(text, str) else []
@@ -224,14 +257,27 @@ def _verified_bound_case(rule, requirement_url):
 
 def verify_review_cases(rule, requirement_url, story, cases):
     item = _verified_bound_case(rule, requirement_url)
+    return _matches_export(item, rule, story, cases)
+
+
+def readback_bound_case(rule, requirement_url, story, cases):
+    """Read the durable export only. Never open an editor when reconciling a lost receipt."""
+    item = _verified_bound_case(rule, requirement_url)
+    if not _matches_export(item, rule, story, cases):
+        return None
+    return f"{DEFAULT_CASE_PLATFORM_BASE_URL}/caseManager/{item['productLineId']}/{rule['case_id']}/undefined/0"
+
+
+def _matches_export(item, rule, story, cases):
     draft = merge_design({'base': 0, 'root': _node('review', item.get('name') or '测试用例')}, story, cases)
     _, expected = _outline(draft['root'])
-    _, saved = persisted_outline(rule['case_id'])
+    root, saved = persisted_outline(rule['case_id'])
     generated_titles = {title for title, _ in expected}
-    return [topic for topic in saved if topic[0] in generated_titles] == expected
+    return (not rule.get("root_title") or root == rule["root_title"].strip()) and (
+        [topic for topic in saved if topic[0] in generated_titles] == expected)
 
 
-def sync_bound_case(rule, requirement_url, story, cases):
+def sync_bound_case(rule, requirement_url, story, cases, *, before_save=None):
     item = _verified_bound_case(rule, requirement_url)
     case_id = rule["case_id"]
     editor = Editor(case_id, rule["username"])
@@ -239,14 +285,42 @@ def sync_bound_case(rule, requirement_url, story, cases):
     merged = merge_design(before, story, cases, title=rule.get("root_title"))
     expected = _outline(merged["root"])
     if before != merged:
-        editor.save(before, merged)
+        editor.save(before, merged, **({"before_save": before_save} if before_save else {}))
+    elif before_save:
+        # No editor mutation is necessary. Future retries must still verify this exact export.
+        before_save()
     # The editor acknowledgement can precede the durable XMind export.
     # Recheck the persisted artifact without replaying the save.
     for delay in (0, 1, 2, 4):
         if delay:
             time.sleep(delay)
         if persisted_outline(case_id) == expected:
-            if _quick_label(rule):
+            if rule.get("verified_business") or _quick_label(rule):
                 _verified_bound_case(rule, requirement_url)
             return f"{DEFAULT_CASE_PLATFORM_BASE_URL}/caseManager/{item['productLineId']}/{case_id}/undefined/0"
+    raise ValueError("agiletc_persisted_readback_mismatch")
+
+def correct_bound_text(rule, requirement_url, original, replacements):
+    """Correct only approved nodes, verifying both collaboration and persisted export."""
+    expected, _ = reviewed_text_patch(original, replacements)
+    _verified_bound_case(rule, requirement_url)
+    editor = Editor(rule["case_id"], rule["username"])
+    live = editor.read()
+    if persisted_outline(rule["case_id"]) != _outline(live["root"]):
+        raise ValueError("agiletc_persisted_readback_mismatch")
+    if live["root"] == expected["root"]:
+        return live
+    if live != original:
+        raise ValueError("agiletc_concurrent_update")
+    _verified_bound_case(rule, requirement_url)
+    editor.save(original, expected, corrections=replacements)
+    for delay in (0, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        stored = editor.read()
+        if stored["root"] != expected["root"]:
+            raise ValueError("agiletc_concurrent_update")
+        if persisted_outline(rule["case_id"]) == _outline(expected["root"]):
+            _verified_bound_case(rule, requirement_url)
+            return stored
     raise ValueError("agiletc_persisted_readback_mismatch")

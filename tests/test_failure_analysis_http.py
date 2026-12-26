@@ -20,6 +20,13 @@ def test_report_analysis_http_uses_actual_sessions_and_owner_scope(setup, monkey
         status, data, headers = request(server, 'GET', base + '?source=ui&run_id=run-one', token)
         assert status == 200 and data['task'] is None
         assert headers['Cache-Control'] == 'private, no-store'
+        assert request(server, 'GET', '/api/failure-analysis/recheck?source=ui&run_id=private', token)[0] == 403
+        assert request(server, 'GET', '/api/failure-analysis/exploration?run_id=sample')[0] == 401
+        status, data, headers = request(server, 'GET', '/api/failure-analysis/exploration?run_id=sample', token)
+        assert status == 200 and data['task']['sample'] and data['task']['read_only']
+        assert data['task']['counts']['blocked'] > 0 and not dispatcher.ids
+        assert headers['Cache-Control'] == 'private, no-store'
+        assert request(server, 'GET', '/api/failure-analysis/exploration?run_id=other', token)[0] == 400
         body = dict(source='ui', run_id='run-one', request_id=str(uuid.uuid4()))
         status, data, _ = request(server, 'POST', base, token, body)
         assert status == 202

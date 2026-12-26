@@ -81,7 +81,24 @@ window.RegressionPatrol = (() => {
     if (item.inspected_execution_id && item.inspected_execution_id !== item.execution_id) {
       meta.append(executionLink(item.inspected_execution_id, '查看上次巡检'));
     }
-    row.append(heading, summary, meta);
+    row.append(heading, summary);
+    if (item.execution_id && item.state === 'failed' && Array.isArray(item.issues) && item.issues.length) {
+      const list = document.createElement('details');
+      const title = document.createElement('summary');
+      title.textContent = '查看 '+item.issues.length+' 条失败与异常的原因';
+      list.append(title);
+      for (const issue of item.issues) {
+        const detail = document.createElement('p');
+        const link = executionLink(item.execution_id, '查看原始证据');
+        link.setAttribute('href',link.getAttribute('href')+'&executionCaseId='+encodeURIComponent(issue.execution_case_id));
+        detail.append('#'+issue.ordinal+' '+(issue.status === 'BROKEN' ? '异常' : '失败')+' · '+issue.reason+' ');
+        if (issue.baseline_changed) detail.append('当前基线已更换，本次结果保留。 ');
+        detail.append(link);
+        list.append(detail);
+      }
+      row.append(list);
+    }
+    row.append(meta);
     return row;
   }
 

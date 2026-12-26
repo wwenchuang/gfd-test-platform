@@ -81,9 +81,13 @@ globalThis.WorkbenchCompanion = (() => {
   // The version card receives a compact projection. Historical command details
   // also carry the raw design, which can have failed before Feishu was closed.
   function unverifiedDelivery(receipt) {
+    const approved = receipt?.design_gap_approval;
+    const manual = approved?.manual_audit && receipt.manual_design_delivery &&
+      receipt.manual_design_delivery === approved.revision && approved.design === receipt.design?.design_id &&
+      receipt.design?.reason === 'prd_audit_incomplete';
     return receipt?.delivery_unverified === true ||
       (receipt?.selection?.version_case_design === true && receipt.status === 'completed' &&
-       receipt.design_node === 'completed' && (receipt.design?.status !== 'design_completed' ||
+       receipt.design_node === 'completed' && ((!manual && receipt.design?.status !== 'design_completed') ||
          !validCaseUrl(receipt.agiletc_url) || !Number.isSafeInteger(receipt.case_count) || receipt.case_count < 1));
   }
   function designFailure(receipt) {
@@ -456,5 +460,87 @@ globalThis.WorkbenchCompanion = (() => {
         r.detail.includes(r.action) ? '' : '下一步 · '+r.action,r.link].filter(Boolean))].join('\n');
     return {counts,rows,scope,totals,summary};
   }
-  return {apiSpecific,scopeNotice,scopeReason,designReason,designFailure,validCaseUrl,designRecovery,designNotes,designSections,apiDesignLink,checkedJoint,jointRun,releaseReview,checkedBatch,apiStatus,apiLabel,parse,resolve,storyLink,assessment,summary,releaseNumber,buildScope,states,names};
+  const designStages = {
+    reading:'正在读取飞书需求', materials:'正在核对需求材料', generating:'正在生成用例',
+    checking:'正在检查覆盖情况', repairing:'正在补写遗漏场景', rechecking:'正在复核补写结果',
+    syncing:'正在同步 AgileTC 和设计链接', writing:'正在核对飞书设计节点'
+  };
+  function designProgress(result) {
+    const state = result.design_progress;
+    if (!state) return '';
+    const elapsed = Math.max(0, Number(state.elapsed) || 0);
+    const duration = elapsed >= 60 ? Math.floor(elapsed / 60) + ' 分 ' + elapsed % 60 + ' 秒' : elapsed + ' 秒';
+    if (state.stage === 'queued') {
+      return [result.status === 'prd_only_sync_queued' ? '同步已排队' : '用例任务已排队',
+        state.ahead ? '前面约有 ' + state.ahead + ' 个待处理设计任务' : '等待后台接单', '已等 ' + duration].join(' · ');
+    }
+    return [designStages[state.stage] || '正在处理用例', '已用 ' + duration,
+      state.calls ? '已发起 ' + state.calls + ' 次模型请求' : '',
+      state.idle >= 180 ? '最近 ' + Math.floor(state.idle/60) + ' 分钟没有新进展，正在等待回执' : ''].filter(Boolean).join(' · ');
+  }
+  function designPending(result) {
+    if (result.design_gap_revision) return false;
+    return !!result.design_progress || ['queued','design_running','design_busy','prd_design_rechecking',
+      'prd_only_sync_queued','agiletc_creation_pending','design_node_pending'].includes(result.status);
+  }
+  function designQuery(raw) {
+    const text = raw.trim();
+    const link = text.match(/https:\/\/project\.feishu\.cn\/[^\s，。]+/g);
+    if (link?.length === 1 && story.test(link[0])) return link[0].split(/[?#]/)[0];
+    if (!/(?:生成|编写|设计)(?:这条需求的)?(?:测试)?用例/.test(text)) return text;
+    return text.replace(/^(?:请)?(?:帮我|给我)?(?:生成|编写|设计)(?:这条需求的)?(?:测试)?用例[：:\s]*/, '')
+      .replace(/(?:的)?(?:生成|编写|设计)(?:测试)?用例$/, '').replace(/^(?:请)?(?:帮我)?(?:为|给)/,'').trim();
+  }
+  function gapAction(parent, result, request, onReply) {
+    const stats = result.design_sync_coverage;
+    const audit = result.manual_audit;
+    const partial = !!audit && !stats && result.design?.reason === 'prd_audit_incomplete' &&
+      result.design.status === 'design_failed' && Number.isSafeInteger(result.case_count) && result.case_count > 0;
+    if (result.status !== 'prd_design_coverage_pending' || result.review_gaps?.some(g => g?.code === 'confirmed_rule_conflict') ||
+        !/^[a-f0-9]{64}$/.test(result.design_gap_revision || '') || !/^[a-f0-9]{64}$/.test(result.id || '') ||
+        (!partial && (stats?.met !== false || !Array.isArray(stats.missing) || !stats.missing.length)) ||
+        result.agiletc_url || result.preview || result.design_progress || result.design_gap_approval) return;
+    const add = (host, tag, text) => {
+      const el = host.ownerDocument.createElement(tag);
+      el.textContent = text;
+      if (tag === 'button') el.type = 'button';
+      host.append(el);
+      return el;
+    };
+    const panel = add(parent, 'section', '');
+    panel.className = 'wi-sync';
+    panel.setAttribute('aria-label','手动同步用例');
+    const body = add(panel,'div','');
+    add(body,'strong',[result.case_count + ' 条用例', partial ? '原文复核未完成' :
+      '已覆盖 ' + stats.covered + ' / ' + stats.total + ' 项规则'].join(' · '));
+    if (partial) {
+      add(body,'p',['暂无正式覆盖率', audit.pending && audit.pending + ' 处原文待核对',
+        audit.disputed && audit.disputed + ' 条用例有异议'].filter(Boolean).join(' · '));
+    } else {
+      if (audit) add(body,'p',audit.disputed ? audit.disputed+' 条用例有异议，请核对审核依据。' : '还有待复核内容，请核对审核依据。');
+      const detail=add(body,'details','');
+      add(detail,'summary','查看 '+stats.missing.length+' 项未覆盖规则');
+      const list=add(detail,'ul','');
+      for (const key of stats.missing) add(list,'li',[key,result.uncovered_labels?.[key]].filter(Boolean).join(' · '));
+    }
+    add(body,'p','点击即接受本版未核实项，回填用例链接并完成飞书设计。保留审核记录，不推进评审或测试。');
+    const save = add(panel,'button','同步到 AgileTC 和飞书');
+    const feedback = add(body,'p','');
+    feedback.setAttribute('role','status');
+    save.onclick = async () => {
+      if (save.disabled || !save.isConnected) return;
+      save.disabled = true;
+      feedback.textContent = '正在提交这版用例…';
+      try {
+        const reply = await request('/platform/requirement-design/command/confirm-design-gaps', {
+          method:'POST', body:{id:result.id,revision:result.design_gap_revision,accept_uncovered:true}
+        });
+        if (reply.id !== result.id || reply.design_gap_approval?.revision !== result.design_gap_revision) throw new Error();
+        if (save.isConnected) onReply(reply);
+      } catch (error) {
+        feedback.textContent = error.message || '提交结果待确认，请刷新原任务核对。';
+      }
+    };
+  }
+  return {designStages,designProgress,designPending,gapAction,designQuery,apiSpecific,scopeNotice,scopeReason,designReason,designFailure,validCaseUrl,designRecovery,designNotes,designSections,apiDesignLink,checkedJoint,jointRun,releaseReview,checkedBatch,apiStatus,apiLabel,parse,resolve,storyLink,assessment,summary,releaseNumber,buildScope,states,names};
 })();

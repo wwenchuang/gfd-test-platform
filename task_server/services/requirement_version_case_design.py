@@ -18,6 +18,23 @@ from .requirement_version_report import CASE_LINK, FEISHU_LINK
 DESIGN_NODE = '测试用例设计'
 
 
+def _repair_summary(result):
+    """Expose comparable independent audit results, never request content."""
+    rows = (result.get('evidence') or {}).get('repairs') or []
+    summary = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or type(row.get('audit_completed')) is not bool:
+            continue
+        complete = row['audit_completed']
+        item = dict(accepted=complete and row.get('accepted') is True, completed=complete)
+        if complete:
+            for key in ('resolved', 'introduced'):
+                if type(row.get(key)) is int and row[key] >= 0:
+                    item[key] = row[key]
+        summary.append(item)
+    return summary
+
+
 def _valid_finish_time(value):
     """OpenAPI uses an empty string for unfinished nodes and ISO 8601 for completed ones."""
     if value is None or value == '':
@@ -29,7 +46,10 @@ def _valid_finish_time(value):
             r'(?:[.][0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])?', value):
         return False
     try:
-        datetime.fromisoformat(value.replace('Z', '+00:00'))
+        # Python 3.10 accepts only 3/6 fractional digits. Feishu trims trailing
+        # zeroes and can emit nanoseconds. Only validity is needed, not precision.
+        normalized = re.sub(r'\.(\d+)', lambda m: '.' + m[1][:6].ljust(6, '0'), value)
+        datetime.fromisoformat(normalized.replace('Z', '+00:00'))
     except ValueError:
         return False
     return True
@@ -84,7 +104,153 @@ class _ScopeChanged(ValueError):
         self.reason = reason
 
 
-def start(owner, configs, link, version, *, full_lifecycle=False):
+def _readable_stories(cfg, query, story, headers, normalize, note_partial):
+    """List titles in this project, fetching workflow details only for actual matches."""
+    from . import my_test_versions as versions
+    from .requirement_command_jobs import _story
+
+    fields = ['name', 'planning_version', 'current_nodes']
+    if story:
+        yield _story(cfg, story, fields, headers)
+        return
+    key = cfg['project_key']
+    base = f'/open_api/{key}/work_item/story'
+    def post(path, body):
+        return project.project_post(path, body, headers=headers)
+
+    # Feishu expects a 13-digit timestamp. Use its earliest such value instead
+    # of the 30-day window used by the personal work queue.
+    ids = set()
+    needle = normalize(query)
+    try:
+        for row in versions._search(post, base, dict(param_key='updated_at', operator='>=',
+                                                     value=10**12), fields=['name']):
+            if (isinstance(row, dict) and row.get('project_key', key) == key
+                    and row.get('work_item_type_key', 'story') == 'story'
+                    and isinstance(row.get('name'), str) and needle in normalize(row['name'])
+                    and versions._id(row.get('id'))):
+                ids.add(str(row['id']))
+    except (project.ProjectUnavailable, project.ProjectRejected):
+        note_partial()
+        # An exact title may still work when a project limits inventory access.
+        for row in versions._search(post, base, dict(param_key='name', operator='=', value=query), fields=['name']):
+            if (isinstance(row, dict) and versions._id(row.get('id'))
+                    and row.get('project_key', key) == key and isinstance(row.get('name'), str)
+                    and needle in normalize(row['name'])):
+                ids.add(str(row['id']))
+    for chunk in versions._chunks(ids):
+        if len(chunk) > 1:
+            try:
+                rows = post(base + '/query', dict(work_item_ids=list(map(int, chunk)), fields=fields,
+                    expand=dict(need_workflow=True, relation_fields_detail=True))).get('data')
+                if isinstance(rows, list):
+                    valid = {str(x['id']): x for x in rows if isinstance(x, dict)
+                             and x.get('project_key') == key and x.get('work_item_type_key') == 'story'
+                             and str(x.get('id')) in chunk}
+                    if len(valid) == len(rows):
+                        yield from valid.values()
+                        chunk = [i for i in chunk if i not in valid]
+            except project.ProjectRejected:
+                pass
+            except project.ProjectUnavailable:
+                note_partial()
+                continue
+        for identifier in chunk:
+            try:
+                yield _story(cfg, identifier, fields, headers)
+            except (ValueError, project.ProjectRejected, project.ProjectUnavailable):
+                note_partial()
+
+
+def lookup_design(owner, configs, query):
+    """Read scope is wider than write scope. Recheck ownership on submission."""
+    from . import my_test_versions as versions
+    import unicodedata
+
+    if not isinstance(query, str) or not 1 <= len(query.strip()) <= 1000:
+        raise ValueError('请输入需求名称、编号或飞书项目链接')
+    query = query.strip()
+    link = FEISHU_LINK.fullmatch(re.split(r'[?#]', query, 1)[0].rstrip('/'))
+    if (link and link[2] != 'story') or (not link and '://' in query):
+        raise ValueError('请使用飞书项目的需求详情链接')
+    story = link[3] if link else versions._id(query)
+
+    def normalize(value):
+        return re.sub(r'\s+', '', unicodedata.normalize('NFKC', value).casefold())
+
+    headers = project.project_headers()
+    found, visited, references = {}, set(), {}
+    partial = False
+
+    def note_partial():
+        nonlocal partial
+        partial = True
+
+    for cfg in configs:
+        if (cfg.get('user_id') != owner or cfg.get('work_item_type_key') != 'story'
+                or cfg['project_key'] in visited):
+            continue
+        key = cfg['project_key']
+        visited.add(key)
+        design_enabled = any(c.get('user_id') == owner and c.get('project_key') == key
+                             and c.get('mode') == 'development_design' and c.get('work_item_type_key') == 'story'
+                             for c in configs)
+        try:
+            for item in _readable_stories(cfg, query, story, headers, normalize, note_partial):
+                identifier = versions._id(item.get('id'))
+                if (not identifier or item.get('project_key') != key or item.get('work_item_type_key') != 'story'
+                        or (story and identifier != story) or (link and item.get('simple_name') != link[1])
+                        or not isinstance(item.get('name'), str) or not item['name']
+                        or (not story and normalize(query) not in normalize(item['name']))):
+                    continue
+                url = versions._link(item, 'story', identifier)
+                if not url:
+                    note_partial()
+                    continue
+                node, active, reason = _node_scope(item, headers.get('X-USER-KEY'))
+                if not design_enabled:
+                    reason = 'design_scope_unverified'
+                choices = _design_versions(item)
+                for kind, release_id in versions._relations(item, key):
+                    if kind != 'story' and release_id in choices:
+                        references.setdefault((key, kind), {}).setdefault(release_id, set()).add(url)
+                labels = {}
+                for field in item.get('relation_fields_detail') or []:
+                    if isinstance(field, dict) and field.get('field_key') == 'planning_version':
+                        for rel in field.get('detail') or []:
+                            if isinstance(rel, dict) and rel.get('project_key') == key:
+                                labels[str(rel.get('story_id'))] = rel.get('name') or rel.get('work_item_name')
+                for version in choices or ['']:
+                    found[url, version] = dict(link=url, version=version, title=item['name'], story=identifier,
+                        version_label=labels.get(version) or '', completed=bool((node or {}).get('actual_finish_time')),
+                        active=active, **({'read_only_reason':reason} if reason else {}),
+                        **({'version_choices':choices} if len(choices)>1 else {}))
+        except (project.ProjectUnavailable, project.ProjectRejected, ValueError):
+            note_partial()
+    # The story API often returns relation IDs without display names.
+    for (key, kind), versions_by_id in references.items():
+        for chunk in versions._chunks(versions_by_id):
+            try:
+                rows = project.project_post(f'/open_api/{key}/work_item/{kind}/query',
+                    dict(work_item_ids=list(map(int, chunk)), fields=['name']), headers=headers).get('data')
+                for row in rows if isinstance(rows, list) else []:
+                    if (not isinstance(row, dict) or row.get('project_key') != key
+                            or row.get('work_item_type_key') != kind or str(row.get('id')) not in chunk
+                            or not isinstance(row.get('name'), str)):
+                        continue
+                    version = str(row['id'])
+                    for url in versions_by_id[version]:
+                        found[url, version]['version_label'] = row['name']
+            except (project.ProjectUnavailable, project.ProjectRejected):
+                # Keep the selectable ID when release details have narrower permissions.
+                continue
+    matches = sorted(found.values(), key=lambda x: (normalize(x['title']) != normalize(query),
+                     bool(x.get('read_only_reason') or x['completed'] or not x['version']), int(x['story'])))
+    return dict(status='design_matches' if matches else 'feishu_unavailable' if partial else 'requirement_not_found',
+                matches=matches, partial=partial, reason='')
+
+
+def start(owner, configs, link, version, *, full_lifecycle=False, version_choices=None):
     from .my_test_versions import _id
     from .requirement_command_jobs import _review_node, _story, enqueue
 
@@ -98,7 +264,7 @@ def start(owner, configs, link, version, *, full_lifecycle=False):
     reasons = set()
     unreadable = False
     for cfg in configs:
-        if cfg.get('mode') != 'development_design' or cfg['work_item_type_key'] != 'story':
+        if cfg.get('user_id', owner) != owner or cfg.get('mode') != 'development_design' or cfg['work_item_type_key'] != 'story':
             continue
         try:
             item = _story(cfg, story, ['name', 'planning_version', 'current_nodes'], headers)
@@ -109,6 +275,12 @@ def start(owner, configs, link, version, *, full_lifecycle=False):
             continue
         node, _, issue = _node_scope(item, headers.get('X-USER-KEY'))
         reason = _version_issue(item, version) or issue
+        if version_choices is not None:
+            choices = _design_versions(item)
+            if not full_lifecycle and len(choices)>1 and version in choices and choices == version_choices:
+                reason = issue
+            else:
+                reason = 'planning_version_mismatch'
         if reason:
             reasons.add(reason)
         else:
@@ -128,12 +300,71 @@ def start(owner, configs, link, version, *, full_lifecycle=False):
     return enqueue(owner, dict(status='prepare_cases', intent='design_cases', title=item['name'],
                                project=cfg['project_key'], app_id=cfg['app_id'], requirement_id=story,
                                selection=dict(planning_version_id=version, version_case_design=True)),
-                   full_lifecycle=full_lifecycle)
+                   full_lifecycle=full_lifecycle, **({'design_pin':[story,version,str(node['id']),version_choices]}
+                                                     if version_choices is not None else {}))
+
+
+def _business_target(item, cfg, story, version, route, headers):
+    """Use the selected story's actual linked release, never a title or the last used version."""
+    key = cfg['project_key']
+    business = _value(item.get('fields') or [], 'business')
+    if (item.get('project_key') != key or item.get('work_item_type_key') != 'story'
+            or str(item.get('id')) != story or version not in _design_versions(item)
+            or not isinstance(business, str) or not KEY.fullmatch(business)
+            or business != route.get('business_id')):
+        return None
+    relations = [f.get('detail') for f in item.get('relation_fields_detail') or []
+                 if isinstance(f, dict) and f.get('field_key') == 'planning_version']
+    if len(relations) != 1 or not isinstance(relations[0], list):
+        return None
+    choices = [r for r in relations[0] if isinstance(r, dict) and str(r.get('story_id')) == version]
+    if len(choices) != 1 or choices[0].get('project_key') != key:
+        return None
+    rel = choices[0]
+    kind = rel.get('work_item_type_key')
+    if not isinstance(kind, str) or not KEY.fullmatch(kind) or kind == 'story':
+        return None
+    rows = project.project_post(f'/open_api/{key}/work_item/{kind}/query',
+                                dict(work_item_ids=[int(version)], fields=['name']), headers=headers).get('data')
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+        return None
+    release = rows[0]
+    label = release.get('name')
+    if (release.get('project_key') != key or release.get('work_item_type_key') != kind
+            or str(release.get('id')) != version or not isinstance(label, str)
+            or not 1 <= len(label) <= 180 or label.strip() != label or not label.isprintable()
+            or (label.startswith('快速需求') and not agiletc.QUICK_LABEL.fullmatch(label))
+            or any(rel.get(k) not in (None, '', label) for k in ('name', 'work_item_name'))):
+        return None
+    return dict(route['agiletc'], create_for_version=version, version_label=label,
+                verified_business=business, release_kind=kind)
+
+
+def _business_route(project_policies, app_id):
+    routes = project_policies.get('_business_case_sync') or {}
+    route = routes.get(app_id) if isinstance(routes, dict) else None
+    if not isinstance(route, dict):
+        return None
+    target = route.get('agiletc')
+    fields = route.get('case_link_fields')
+    if (isinstance(target, dict) and set(target) == {'product_line_id', 'biz_id', 'username'}
+            and type(target['product_line_id']) is int and target['product_line_id'] > 0
+            and all(isinstance(target[k], str) and KEY.fullmatch(target[k]) for k in ('biz_id', 'username'))
+            and target['biz_id'] not in ('root', '-1')
+            and isinstance(fields, list) and len(fields) == 1 and isinstance(fields[0], str)
+            and KEY.fullmatch(fields[0])):
+        return route
+    return None
 
 
 def version_case_policy(project_policies, app_id, story, version):
     policy = project_policies.get(story) or {}
     default = project_policies.get('_version_case_sync', {}).get(version) or {}
+    if not default and not policy and story not in project_policies:
+        route = _business_route(project_policies, app_id)
+        if route:
+            return dict(business_route=route, manual_design_approval=True,
+                        case_link_fields=route['case_link_fields'])
     if (policy.get('agiletc') or default.get('app_id') != app_id
             or str((default.get('agiletc') or {}).get('version_label', '')).startswith('快速需求')):
         return policy
@@ -289,8 +520,10 @@ def read_feishu_status(owner, username, identifier):
             try:
                 material = materials.document_material(cfg, item, policy)
                 revision = materials.approval_revision(item, material.clauses, cfg, policy, images=material.images)
-                criteria = receipt.get('confirmed_criteria') or policy.get('design_clarifications')
-                notes = []
+                from .confirmed_design_rules import recalled_policy
+                saved_policy = recalled_policy(policy, owner, row[0], story, expected, revision)
+                criteria = receipt.get('confirmed_criteria') or saved_policy.get('design_clarifications')
+                notes = _design_clarifications({}, story, expected, revision)
                 if criteria and criteria.get('revision') == revision:
                     notes = _design_clarifications(dict(design_clarifications=criteria), story, expected, revision)
                 source, _ = _item(dict(cfg, acceptance_field=document_fields[0]), item, story,
@@ -374,7 +607,9 @@ def refresh_materials(row, cfg, policy, refresh_id):
                                                              images=material.images))
     if not selected.links:
         return dict(evidence, status='blocked', reason=selected.reason)
-    source_cfg = dict(materials.generation_scope(cfg, selected), acceptance_field=prd_field,
+    description = materials.description_source(cfg, item, policy)
+    source_cfg = dict(materials.generation_scope(cfg, selected),
+                      acceptance_field='description' if description else prd_field,
                       prd_images=material.images)
     source_cfg = _target_scope(source_cfg, policy, story, previous_version)
     if notes:
@@ -399,13 +634,17 @@ def refresh_materials(row, cfg, policy, refresh_id):
     gaps = [gap for gap in requirement_coverage.review_gaps(design)
             if gap['code'] in QUALITY_GAPS | {'expectations_unresolved'}]
     return dict(evidence, status='draft_ready', design=result, case_count=len(design['cases']),
+                design_repairs=_repair_summary(design),
                 review_gaps=gaps)
 
 
 def _design_clarifications(policy, story, version, revision):
     # Only scoped server policy or decisions saved by the owner. Never accept them from a PRD or model.
+    from .confirmed_design_rules import match
+    registered = match(story, version, revision)
+    pinned = list(registered.notes) if registered else []
     if 'design_clarifications' not in policy:
-        return []
+        return pinned
     value = policy['design_clarifications']
     if (not isinstance(value, dict) or value.get('story') != story or value.get('version') != version
             or not isinstance(revision, str) or not re.fullmatch('[a-f0-9]{64}', revision)
@@ -416,7 +655,7 @@ def _design_clarifications(policy, story, version, revision):
     if (len(notes) > 100 or len(notes) != len(set(notes))
             or any(len(note.splitlines()) != 1 or chr(0) in note for note in notes)):
         raise ValueError('请逐行填写不重复的补充口径')
-    return notes
+    return list(dict.fromkeys(pinned + notes))
 
 
 def _target_scope(cfg, policy, story, version):
@@ -531,6 +770,8 @@ def _sync_revision(cfg, policy, prior, proof, item, node_id, links, frozen, case
     run_id = proof['design']['design_id']
     inputs = [str(item['id']), prior['selection']['planning_version_id'], proof['prd_review_revision'],
               proof['material_revision'], _value(item['fields'], field) if field else None, run_id, cases]
+    if target.get('verified_business'):
+        inputs.extend([target, policy['case_link_fields'], node_id, proof['design_fields_revision']])
     if links:
         inputs.extend([proof['design_fields_revision'], links, frozen['figma_refs'],
                        [image['sha256'] for image in frozen['prototypes']],
@@ -541,6 +782,38 @@ def _sync_revision(cfg, policy, prior, proof, item, node_id, links, frozen, case
     if decisions:
         inputs.append(decisions)
     return hashlib.sha256(json.dumps(inputs, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+
+
+def _current_owned_draft(owner, design):
+    # A shared, superseded or still-running draft cannot be accepted on behalf of its author.
+    with requirement_design._db() as db:
+        latest = db.execute("""SELECT id,status FROM designs WHERE owner=? AND source=?
+                            ORDER BY created DESC,rowid DESC LIMIT 1""",
+                            (owner, design['source_id'])).fetchone()
+    return bool(latest and latest['id'] == design['design_id'] and latest['status'] == 'completed')
+
+
+def _manual_audit_summary(draft, *, complete=False):
+    """An owner's design-only decision never implies the audit passed."""
+    evidence = draft.get('evidence') or {}
+    audit = evidence.get('embedded_prd_audit') or {}
+    cases = draft.get('cases')
+    if (not isinstance(cases, list) or not cases or audit.get('completed') is not complete
+            or audit.get('skill_revision') != requirement_coverage.AUDIT_REVISION
+            or evidence.get('audit_sha256') != requirement_coverage.audit_fingerprint(draft)
+            or (not complete and (draft.get('checks') or {}).get('partial') is not True)):
+        return None
+    identifiers = set()
+    for case in cases:
+        if (not isinstance(case.get('id'), str) or not case['id'] or case['id'] in identifiers
+                or not all(isinstance(case.get(key), str) and case[key].strip() for key in ('title','expected'))
+                or not isinstance(case.get('steps'), list) or not case['steps']
+                or not all(isinstance(step, str) and step.strip() for step in case['steps'])):
+            return None
+        identifiers.add(case['id'])
+    review = audit.get('source_review') or {}
+    return dict(rules=audit.get('rule_count'), pending=len(review.get('pending') or []),
+                disputed=len(audit.get('unsupported_cases') or {}))
 
 
 def advance(row, cfg, policy, *, design_pin=None):
@@ -554,7 +827,9 @@ def advance(row, cfg, policy, *, design_pin=None):
 
 def _advance(row, cfg, policy, prior, manual, design_pin):
     from .requirement_command_jobs import _finish_node, _linked, _review_node, _story, _sync_and_writeback
+    from .requirement_design_progress import note
 
+    pending = prior.get('delivery_checkpoint')
     story = row['story']
     version = prior['selection']['planning_version_id']
     headers = project.project_headers()
@@ -595,8 +870,14 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     if figma_field:
         fields.append(figma_field)
 
+    route = policy.get('business_route')
+    if route:
+        fields.append('business')
+
     def fetch():
         item = _story(cfg, story, fields, headers)
+        if route and target and _business_target(item, cfg, story, version, route, headers) != target:
+            raise ValueError('design_inputs_changed')
         if quick and not _matches_quick_release(item, cfg, story, version, label, headers):
             raise ValueError('design_inputs_changed')
         return item
@@ -611,12 +892,31 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     reason = issue or _pinned_design_issue(item, prior, story, node, design_pin)
     if reason:
         return dict(status='version_design_scope_changed', reason=reason)
+    if route:
+        resolved = _business_target(item, cfg, story, version, route, headers)
+        if resolved:
+            target = resolved
+            auto = True
+            policy = dict(policy, agiletc=target)
+        elif prior.get('design_gap_approval') or prior.get('prd_sync_approved_revision') or pending:
+            return dict(status='design_inputs_changed')
+        else:
+            return dict(status='case_sync_target_missing', reason='business_scope_unverified')
+
     if design_pin is not None and not node.get('actual_finish_time'):
         if not active:
             return dict(status='version_design_scope_changed', reason='design_node_inactive')
-        if not auto or bound or _existing_link(item, case_fields):
+        if not auto or bound or (not pending and _existing_link(item, case_fields)):
             return dict(status='draft_writeback_conflict')
-    if node.get('actual_finish_time'):
+    if prior.get('review_requested'):
+        expected_review = (pending or prior).get('review_node_id')
+        if (pending or expected_review) and (not expected_review or prior.get('review_node_id') != expected_review
+                or (_review_node(item) or {}).get('id') != expected_review):
+            return dict(status='case_review_node_unverified')
+    finished = bool(node.get('actual_finish_time'))
+    if finished and not pending:
+        if prior.get('design_gap_check'):
+            return dict(status='design_inputs_changed')
         if not prior.get('review_requested') or not prior.get('design'):
             return dict(status='completed', design_node='completed')
         if manual and not prior.get('prd_sync_approved_revision'):
@@ -652,6 +952,8 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
             dict(source='prd', status='blocked', reason=str(error))])
 
     revision = materials.approval_revision(item, prd, cfg, policy, images=material.images)
+    from . import confirmed_design_rules as decisions_book
+    policy = decisions_book.recalled_policy(policy, row['owner'], dict(row).get('config_key'), story, version, revision)
     choice = prior.get('figma_section_selection')
     if ('confirmed_prd_revision' in prior or 'confirmed_criteria' in prior or 'figma_section_selection' in prior):
         if (design_pin is None or prior.get('design_only_recovery') is not True
@@ -673,7 +975,12 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     if 'figma_link_sha256' in policy and not selected.links:
         return dict(status='awaiting_materials', materials=[
             dict(source='figma', status='blocked', reason=selected.reason or 'figma_binding_changed')])
-    if not selected.links and prior.get('prd_only_revision') != revision:
+    note('materials')
+    description = materials.description_source(cfg, item, policy)
+    if (pending or prior.get('design_gap_check') or prior.get('design_gap_approval')) and (
+            prior.get('prd_review_revision') != revision or prior.get('design_fields_revision') != field_revision):
+        return dict(status='design_inputs_changed')
+    if not selected.links and prior.get('prd_only_revision') != revision and not description:
         confirmation = materials.confirmation(item, prd, selected, cfg, policy)
         confirmation['confirmation_revision'] = revision
         if (selected.candidates and auto and active and not _existing_link(item, case_fields)
@@ -684,7 +991,8 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
             confirmation.pop('figma_candidates', None)
         return confirmation
 
-    source_cfg = dict(materials.generation_scope(cfg, selected), acceptance_field=prd_field,
+    source_cfg = dict(materials.generation_scope(cfg, selected),
+                      acceptance_field='description' if description else prd_field,
                       prd_images=material.images)
     try:
         source_cfg = _target_scope(source_cfg, policy, story, version)
@@ -703,7 +1011,16 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
                 and _can_retry_generation(prior, design_pin, revision)):
             design_cfg['_allow_embedded_algorithm_retry'] = True
             design_cfg['_embedded_retry_origin'] = (prior['design']['source_id'], prior['design']['design_id'])
-        result = generation.create_design(design_cfg, event, selected.links or None)
+        if pending or prior.get('design_gap_check') or prior.get('design_gap_approval'):
+            # Confirm exactly the displayed run. No new model calls or draft on this path.
+            if (prior.get('material_revision') != event['revision'] or prior.get('prd_review_revision') != revision
+                    or prior.get('design_fields_revision') != field_revision
+                    or prior.get('figma_frame_count') != len(selected.links)):
+                return dict(status='design_inputs_changed')
+            result = prior['design']
+        else:
+            note('generating')
+            result = generation.create_design(design_cfg, event, selected.links or None)
     except ValueError as error:
         reason = str(error)
         if not reason.startswith(('figma_', 'prd_document_')):
@@ -716,11 +1033,21 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
                     prd_review_revision=revision, prd_image_count=len(material.images),
                     design_fields_revision=field_revision, figma_frame_count=len(selected.links),
                     figma_origin=selected.origin, figma_unavailable=selected.unavailable)
+    if description:
+        evidence['design_material_source'] = 'feishu_description'
     if source_cfg.get('design_target'):
         evidence['design_target'] = source_cfg['design_target']
     if prior.get('review_requested') and (review_node := _review_node(item)):
         evidence['review_node_id'] = review_node['id']
-    if result['status'] != 'design_completed':
+    partial = (result['status'] == 'design_failed' and failure == 'prd_audit_incomplete'
+               and prior.get('design_sync_policy') == requirement_coverage.DESIGN_SYNC_POLICY
+               and prior['selection'].get('version_case_design') is True and not design_pin
+               and not prior.get('design_only_recovery') and result.get('design_id') and result.get('source_id'))
+    if partial and (pending or prior.get('agiletc_url')) and not prior.get('design_gap_approval'):
+        return dict(status='design_inputs_changed')
+    if partial:
+        result['reason'] = failure
+    elif result['status'] != 'design_completed':
         if result['status'] == 'design_failed' and failure:
             evidence['reason'] = result['reason'] = failure
         return dict(evidence, status=result['status'])
@@ -732,12 +1059,24 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         return dict(evidence, status='design_inputs_changed')
     checked_frames = {}
     run_id = result['design_id']
+    if partial:
+        summary = _manual_audit_summary(saved['result'])
+        if not summary or not _current_owned_draft(row['owner'], result):
+            return dict(evidence, status='design_inputs_changed')
+        evidence['manual_audit'] = summary
     reviewed = requirement_design_review.apply_decisions(saved['result'], run_id, prior)
+    note('checking')
     cases = reviewed['cases']
     evidence['case_count'] = len(cases)
+    evidence['design_repairs'] = _repair_summary(reviewed)
     evidence['coverage_review_findings'] = list(requirement_design_review.findings(reviewed))
     evidence['material_references'] = reviewed.get('coverage', {}).get('references', [])
     gaps = requirement_coverage.review_gaps(reviewed)
+    confirmed = decisions_book.match(story, version, revision)
+    conflicts = requirement_coverage.confirmed_rule_gaps(confirmed, reviewed)
+    if conflicts:
+        gaps = list(gaps) + conflicts
+        return dict(evidence, status='prd_design_coverage_pending', review_gaps=gaps)
     design_gaps = QUALITY_GAPS
     if prior.get('review_requested'):
         design_gaps = design_gaps | {'expectations_unresolved'}
@@ -746,19 +1085,69 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         evidence['design_sync_coverage'] = stats
         if stats['missing'] and stats['eligible']:
             evidence['design_sync_audit'] = reviewed['evidence']['audit_sha256']
-    if not cases or (not stats.get('eligible') and any(gap['code'] in design_gaps for gap in gaps)):
+    waiver = prior.get('design_gap_approval')
+    if prior.get('design_gap_check') and not waiver and (not stats or stats['met']):
         return dict(evidence, status='prd_design_coverage_pending', review_gaps=gaps)
-    if not selected.links or manual:
+    ordinary = stats and not stats['met'] and requirement_coverage.design_sync_coverage(
+        reviewed, prior, gaps, manual=True).get('eligible')
+    # Some audits have both missing rules and objections to existing cases. Keep the
+    # measured rate and all objections. They are not automatically eligible.
+    disputed = (stats and not stats['met'] and not ordinary
+                and prior.get('design_sync_policy') == requirement_coverage.DESIGN_SYNC_POLICY
+                and not design_pin and not prior.get('design_only_recovery')
+                and not (reviewed.get('evidence') or {}).get('embedded_prd_audit', {}).get('method')
+                and prior['selection'].get('version_case_design') is True)
+    if disputed:
+        summary = _manual_audit_summary(reviewed, complete=True)
+        if not summary or not _current_owned_draft(row['owner'], result):
+            return dict(evidence, status='design_inputs_changed')
+        evidence['manual_audit'] = summary
+    if partial or ordinary or disputed:
+        if (partial or disputed) and not active and not (pending and finished):
+            return dict(evidence, status='design_waiting_node')
+        if not (bound or auto):
+            return dict(evidence,status='case_sync_target_missing',review_gaps=gaps)
+        evidence['design_sync_audit'] = reviewed['evidence']['audit_sha256']
+        approval = _sync_revision(cfg, policy, prior, evidence, item, node['id'], selected.links,
+                                  frozen, cases, target)
+        # Bind the target even for PRD-only designs, and prevent approval reuse across jobs.
+        challenge = hashlib.sha256(requirement_intake._json([
+            'manual-incomplete' if partial else 'manual-disputed' if disputed else 'design-only',
+            row['owner'], dict(row).get('id'),
+            approval, summary if partial else stats,
+            target, case_fields, node['id'], evidence['design_fields_revision']
+        ]).encode()).hexdigest()
+        if waiver and (partial or disputed) and (waiver.get('revision') != challenge or waiver.get('manual_audit') != summary
+                                   or waiver.get('design') != run_id or waiver.get('owner') != row['owner']):
+            return dict(evidence, status='design_inputs_changed')
+        if not waiver or waiver.get('revision') != challenge or waiver.get('owner') != row['owner']:
+            if partial:
+                return dict(evidence, status='prd_design_coverage_pending', review_gaps=gaps,
+                            design_gap_revision=challenge)
+            return dict(evidence, status='prd_design_coverage_pending', review_gaps=gaps,
+                        design_gap_revision=challenge,
+                        uncovered_labels={r['audit_rule']: (r.get('text') or r.get('subject') or '')[:400]
+                            for r in reviewed['coverage']['requirements'] if r.get('audit_rule') in stats['missing']})
+        if prior.get('full_lifecycle') or prior.get('review_requested'):
+            return dict(evidence, status='design_inputs_changed')
+        evidence.update(design_gap_approval=waiver, review_gaps=gaps)
+    elif waiver:
+        return dict(evidence, status='design_inputs_changed')
+    if not waiver and (not cases or (not stats.get('eligible') and any(gap['code'] in design_gaps for gap in gaps))):
+        return dict(evidence, status='prd_design_coverage_pending', review_gaps=gaps)
+    if not waiver and (not selected.links or manual or description):
         confirmation = _sync_revision(cfg, policy, prior, evidence, item, node['id'],
                                       selected.links, frozen, cases, target)
         if prior.get('prd_sync_approved_revision') != confirmation:
             return dict(evidence, status='prd_only_design_ready', prd_sync_confirmation_revision=confirmation)
-    if not active:
+    if not active and not (pending and finished):
         return dict(evidence, status='design_waiting_node' if selected.links else 'prd_sync_waiting_node')
     if not (bound or auto):
         return dict(evidence, status='case_sync_target_missing')
 
     def verified_scope(*, finishing=False):
+        if (partial or disputed) and not _current_owned_draft(row['owner'], result):
+            raise ValueError('design_inputs_changed')
         if 'worker_lease' in row:
             if not requirement_design.authorized(row['owner'], cfg['username']):
                 raise PermissionError('permission_forbidden')
@@ -816,8 +1205,8 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
 
     try:
         if auto:
-            current = verified_scope()
-            if design_pin is not None and _existing_link(current, case_fields):
+            current = verified_scope(finishing=finished)
+            if design_pin is not None and not pending and _existing_link(current, case_fields):
                 return dict(evidence, status='draft_writeback_conflict')
             linked_ids = field_case_ids(current)
             if len(linked_ids) > 1:
@@ -825,16 +1214,63 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
             requirement_url = f"https://project.feishu.cn/{current['simple_name']}/story/detail/{story}"
             if not FEISHU_LINK.fullmatch(requirement_url):
                 raise _ScopeChanged('design_scope_unverified')
-            case_id = next(iter(linked_ids)) if linked_ids else resolve_case_set(target, requirement_url, current['name'])
+            if pending:
+                case_id = pending['case_id']
+            else:
+                case_id = next(iter(linked_ids)) if linked_ids else resolve_case_set(target, requirement_url, current['name'])
             if case_id is None:
                 return dict(evidence, status='agiletc_creation_pending')
             policy = dict(policy, requirement_url=requirement_url, agiletc=dict(target, case_id=case_id))
         elif str(case_id).isdigit():
             case_id = int(case_id)
-        verified()
+        verified(finishing=finished)
         clean_cases = [{key: value for key, value in case.items() if key != 'source_refs'} for case in cases]
-        url = _sync_and_writeback(cfg, story, policy, case_fields, headers,
-                                  {'result': {'cases': clean_cases}}, verified)
+        note('syncing')
+        payload = {'result': {'cases': clean_cases}}
+        scope = [row['owner'], story, version, node['id'], run_id, result['source_id'], revision,
+                 field_revision, selected.links, event['revision'], policy['requirement_url'],
+                 policy['agiletc'], case_fields, clean_cases, prior.get('review_requested'), evidence.get('review_node_id')]
+        checkpoint = dict(case_id=case_id, sha256=hashlib.sha256(requirement_intake._json(scope).encode()).hexdigest())
+        if prior.get('review_requested'):
+            checkpoint['review_node_id'] = evidence.get('review_node_id')
+            if 'worker_lease' in row and not checkpoint['review_node_id']:
+                return dict(evidence, status='case_review_node_unverified')
+        if pending and (pending.get('phase') not in ('reading', 'submitted')
+                        or dict(checkpoint, phase=pending['phase']) != pending):
+            raise ValueError('design_inputs_changed')
+        if pending and pending['phase'] == 'submitted':
+            url = agiletc.readback_bound_case(policy['agiletc'], policy['requirement_url'], story, clean_cases)
+            if not url:
+                raise ValueError('draft_writeback_conflict')
+            current = verified(finishing=finished)
+            if not _linked(current, case_fields, url):
+                def empty_target():
+                    latest = verified()
+                    for key in case_fields:
+                        matches = [f for f in latest['fields'] if f.get('field_key') == key]
+                        if len(matches) != 1 or 'field_value' not in matches[0]:
+                            raise ValueError('draft_writeback_conflict')
+                    if _existing_link(latest, case_fields) and not _linked(latest, case_fields, url):
+                        raise ValueError('draft_writeback_conflict')
+                    return latest
+                if finished:
+                    raise ValueError('draft_writeback_conflict')
+                _sync_and_writeback(cfg, story, policy, case_fields, headers, payload, empty_target, prior_url=url)
+        else:
+            if finished:
+                raise ValueError('draft_writeback_conflict')
+            write_policy = policy
+            if 'worker_lease' in row:
+                from .requirement_command_jobs import checkpoint_delivery
+                checkpoint_delivery(row, evidence, dict(checkpoint, phase='reading'))
+
+                def before_save():
+                    # From here the editor may have committed, even if no acknowledgement arrives.
+                    verified()
+                    checkpoint_delivery(row, evidence, dict(checkpoint, phase='submitted'))
+
+                write_policy = dict(policy, _before_case_save=before_save)
+            url = _sync_and_writeback(cfg, story, write_policy, case_fields, headers, payload, verified)
 
         def linked():
             latest = verified(finishing=True)
@@ -842,9 +1278,17 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
                 raise ValueError('design_case_link_changed')
             return latest
 
-        phase = _finish_node(design_cfg, story, DESIGN_NODE, node['id'], linked, headers)
+        note('writing')
+        if finished:
+            linked()
+            phase = 'completed'
+        else:
+            phase = _finish_node(design_cfg, story, DESIGN_NODE, node['id'], linked, headers)
         receipt = dict(evidence, status='completed' if phase == 'completed' else 'design_node_pending',
                        design_node=phase, agiletc_url=url, **({'reason': phase} if phase != 'completed' else {}))
+        if phase == 'completed' and partial:
+            # Preserve the failed audit in design; the separate receipt proves delivery only.
+            receipt['manual_design_delivery'] = waiver['revision']
         if phase == 'completed' and prior.get('review_requested'):
             return _review_synced_design(row, cfg, policy, receipt, fetch, headers, approval_target=target)
         return receipt
@@ -889,7 +1333,8 @@ def _review_synced_design(row, cfg, policy, receipt, fetch, headers, *, approval
             raise
         return dict(receipt, status='case_review_blocked', reason=str(error))
     node = _review_node(current)
-    if not node or node['id'] != receipt.get('review_node_id', node['id']):
+    expected_review = prior.get('review_node_id', receipt.get('review_node_id', (node or {}).get('id')))
+    if not node or node['id'] != expected_review or receipt.get('review_node_id', expected_review) != expected_review:
         return dict(receipt, status='case_review_node_unverified')
     saved = receipt['design']
     try:

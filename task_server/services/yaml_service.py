@@ -7876,7 +7876,11 @@ def generate_ui_yaml_from_request(d, job_id=None):
 
     if job_id:
         update_generate_job(job_id, progress=45, step="理解需求", message="正在先根据需求文档拆解测试点和测试用例")
+    from task_server.services import confirmed_design_rules as decisions
+    confirmed = decisions.uploaded_policy(safe_join(ASSET_DIR, case_set_id), meta)
     stage1_text_assets = list(requirement_text_assets or [])
+    if confirmed:
+        stage1_text_assets.insert(0, decisions.prompt(confirmed))
     if figma_soft_evidence_text:
         stage1_text_assets.append(figma_soft_evidence_text)
     if not stage1_text_assets and knowledge_texts:
@@ -7904,7 +7908,7 @@ def generate_ui_yaml_from_request(d, job_id=None):
         title,
         module,
         stage1_text_assets,
-    )
+    ) and confirmed is None
     use_global_baseline_profile = safe_bool(
         d.get("useGlobalBaselineProfile")
         if d.get("useGlobalBaselineProfile") is not None
@@ -8660,6 +8664,7 @@ def generate_ui_yaml_from_request(d, job_id=None):
             review["smoke_selector_final_policy"] = "最终冒烟筛选失败时不使用 P0/P1 或关键词兜底，保留现有显式 smoke 标记。"
     payload = restore_yaml_visual_review(payload, yaml_visual_review_trace)
     payload = enforce_generated_fallback_execution_floor(payload, force=local_fallback_execution_floor)
+    decisions.require_consistent(confirmed, payload)
     payload["id"] = case_set_id
     payload["module"] = module
 
@@ -8671,6 +8676,7 @@ def generate_ui_yaml_from_request(d, job_id=None):
         update_generate_job(job_id, progress=85, step="转换 YAML", message="正在按用例拆分生成 Midscene YAML")
     converted_payload = split_automation_ready_cases(payload)
     converted_payload = apply_ui_case_business(converted_payload, business, app_package=app_package)
+    decisions.require_consistent(confirmed, converted_payload)
     _, yaml_items = cases_to_separate_midscene_yamls(converted_payload, app_package=app_package, base_file=yaml_file)
     accepted_case_ids = (
         final_executable_portfolio.get("executableCaseIds")
@@ -10035,7 +10041,11 @@ def generate_mindmap_from_request(d, job_id=None):
     mindmap_uploaded_images = mindmap_visual_image_assets[selected_figma_count:]
     mindmap_visual_image_assets = mindmap_figma_images + mindmap_uploaded_images
     skipped_visual_image_count = max(0, len(visual_image_assets) - len(mindmap_visual_image_assets))
+    from task_server.services import confirmed_design_rules as decisions
+    confirmed = decisions.uploaded_policy(safe_join(ASSET_DIR, case_set_id), meta)
     stage1_text_assets = list(requirement_text_assets or [])
+    if confirmed:
+        stage1_text_assets.insert(0, decisions.prompt(confirmed))
     if figma_soft_evidence_text:
         stage1_text_assets.append(figma_soft_evidence_text)
     if knowledge_texts:
@@ -10343,9 +10353,18 @@ def generate_mindmap_from_request(d, job_id=None):
         coverage_audit = {"ok": False, "error": str(e)}
         payload.setdefault("review", {})["coverage_repair_error"] = str(e)
 
+    repair_count = 0
+    if confirmed:
+        checked = decisions.repair_mindmap(confirmed, payload, model_config)
+        if checked is not payload:
+            repair_count = checked["review"]["confirmed_rules"]["repaired"]
+            payload, coverage_audit = audit_case_coverage(checked, allow_empty_cases=True)
     # PLAN/脑图是测试设计产物，不要求此时已有可下发 Runner 的用例。
     # 真正生成 YAML 的调用仍使用默认严格门禁。
     converted_payload = split_automation_ready_cases(payload, require_executable=False)
+    decisions.require_consistent(confirmed, converted_payload)
+    if repair_count:
+        converted_payload["review"]["confirmed_rules"]["repaired"] = repair_count
     converted_payload["id"] = case_set_id
     converted_payload["module"] = module
     write_json_file(cases_path(case_set_id), converted_payload)

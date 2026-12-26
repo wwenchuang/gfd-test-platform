@@ -425,6 +425,9 @@
         say(appSelect.options.length===1?'当前账号没有可用的测试应用。':'');
       }catch(error){if(alive())say(error.message);}
     }
+    const sample=document.createElement('div');
+    q('[data-refresh]').closest('header').after(sample);
+    window.UiBatchReport?.exploration?.(sample,request,alive);
     q('[data-refresh]').onclick=()=>app?refresh():catalog();
     const phoneTimer=setInterval(pollPhones,30000);document.addEventListener('visibilitychange',pollPhones);
     controls();renderHistory();renderPlans();catalog();

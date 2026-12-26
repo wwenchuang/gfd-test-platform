@@ -162,3 +162,18 @@ def test_stored_platform_log_evidence_requires_current_management_permission(set
         tasks.read(actor, task['id'])
     with pytest.raises(PermissionError):
         tasks.latest(actor, 'ui', 'run-one')
+
+
+def test_read_only_check_no_agent_or_retry(setup, monkeypatch):
+    tasks, actor, _, allowed, dispatcher = setup
+    src = tasks._bound_source(actor,'ui','run-one')
+    monkeypatch.setattr(src, 'get_failed_steps', lambda: dict(cases=[dict(case_id='a1',name='分享',status='failed')],
+        evidence=[dict(id='ui:run-one:a1:failed_steps',data=dict(failed_steps=[dict(name='private')]))],
+        missing=[]), raising=False)
+    monkeypatch.setattr(tasks, '_source',lambda *args:src)
+    assert tasks.recheck(actor,'ui','run-one') == dict(source='ui',run_id='run-one',
+        cases=[dict(case_id='a1',name='分享',status='failed',failed_steps=1)],partial=False)
+    with pytest.raises(ValueError): tasks.recheck(actor,'print','run-one')
+    assert dispatcher.ids == []
+    allowed.clear()
+    with pytest.raises(PermissionError): tasks.recheck(actor,'ui','run-one')

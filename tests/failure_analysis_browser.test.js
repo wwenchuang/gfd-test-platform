@@ -22,6 +22,10 @@ test('real browser opens the existing ordinary report, investigates, restores, p
     assert.equal(req.headers().authorization, 'Bearer fixture');
     if (url.pathname.endsWith('/report')) return route.fulfill({ json: { ok: true, report: { status: 'not_requested', snapshot: null } } });
     if (url.pathname.endsWith('/evidence')) return route.fulfill({ json: { ok: true, artifacts: [] } });
+    if (url.pathname === '/api/failure-analysis/recheck') {
+      assert.equal(req.method(),'GET');
+      return route.fulfill({json:{ok:true,task:{source:'ui',run_id:runId,cases:[{name:'导出图片',case_id:'first',status:'failed',failed_steps:1}]}}});
+    }
     if (url.pathname === '/api/failure-analysis/tasks') {
       if (deny) return route.fulfill({ status: deny, json: { ok: false, error: deny === 403 ? '无权访问' : '服务暂时不可用' } });
       if (req.method() === 'POST') { posts.push(req.postDataJSON()); started = true; return route.fulfill({ json: { ok: true, task: { ...saved, status: 'running', result: null, trace: [], evidence: [] } } }); }
@@ -31,6 +35,8 @@ test('real browser opens the existing ordinary report, investigates, restores, p
   });
   await page.goto('http://127.0.0.1/');
   await page.getByText('本次为普通测试，未申请发版报告。执行结果与截图已保留。').waitFor();
+  await page.getByRole('button',{name:'只读复查原记录'}).click({timeout:1500});
+  await page.getByText(/导出图片.*有 1 个失败步骤/).waitFor({timeout:1400});
   assert.equal(posts.length, 0);
   await page.getByRole('button', { name: 'AI 分析失败', exact: true }).click();
   await page.getByText('正在调查', { exact: true }).waitFor();
@@ -49,4 +55,34 @@ test('real browser opens the existing ordinary report, investigates, restores, p
   deny = 0; await page.getByRole('button', { name: '重试', exact: true }).click(); await page.waitForFunction(() => document.querySelector('[data-analysis-error]').hidden);
   deny = 403; await page.getByRole('button', { name: '刷新调查', exact: true }).click(); await page.getByText('当前无法访问这份调查，请核对账号和报告权限', { exact: true }).waitFor();
   assert.equal(await page.getByText(saved.result.summary, { exact: true }).count(), 0); assert.deepEqual(errors, []);
+});
+
+test('只读复查分开显示失败数量与实际位置，仅定位匹配的原尝试', async t => {
+  const browser = await chromium.launch(); t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.route('http://127.0.0.1/', r=>r.fulfill({contentType:'text/html',body:'<main></main>'}));
+  await page.goto('http://127.0.0.1/');
+  await page.evaluate(()=>sessionStorage.setItem('sessionToken','fixture'));
+  for (const name of ['failure-analysis','ui-batch-report']) {
+    await page.addScriptTag({path:path.join(__dirname,'../js/'+name+'.js')});
+  }
+  await page.evaluate(batchId => {
+    const attempts = [{attempt_id:'original', status:'failed', step_progress_known:true,
+      steps:Array(5).fill({status:'passed',label:'已完成'}).concat({status:'failed',label:'等待列表'})}];
+    const request=async path=>{
+      if(path.endsWith('/report'))return {ok:true,report:{status:'ready',report_revision:'a'.repeat(64),snapshot:{ui_batch_id:batchId,attempts}}};
+      if(path.includes('/recheck?'))return {ok:true,task:{source:'ui',run_id:batchId,cases:[
+        {name:'原记录',case_id:'original',status:'failed',failed_steps:1},
+        {name:'其他记录',case_id:'other',status:'failed',failed_steps:1}]}};
+      return {ok:true,task:null,items:[]};
+    };
+    window.report=UiBatchReport.mount(document.querySelector('main'),{batchId,identity:()=> 'fixture-owner',request});
+  },runId);
+  await page.getByText('报告已就绪',{exact:true}).waitFor({timeout:2000});
+  await page.getByRole('button',{name:'只读复查原记录'}).click({timeout:1500});
+  const row=page.locator('p').filter({hasText:'原记录 · 失败'});
+  await row.waitFor({timeout:1800});
+  assert.match(await row.innerText(),/有 1 个失败步骤.*首个失败在第 6 步/);
+  assert.match(await row.locator('a').getAttribute('href'),/report_revision=a{64}/);
+  assert.doesNotMatch(await page.locator('p').filter({hasText:'其他记录 · 失败'}).innerText(),/第 \d+ 步/);
 });

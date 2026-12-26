@@ -66,7 +66,7 @@ def test_worker_dispatches_dated_snapshot_and_pinned_selection_once(daily, tmp_p
     monkeypatch.setattr(ui_execution_service, '_require_ui_admission', lambda: None)
     monkeypatch.setattr(ui_execution_store.UiExecutionStore, '__init__', lambda self: None)
     monkeypatch.setattr(ui_execution_store.UiExecutionStore, 'find_idempotent', lambda *_: None)
-    monkeypatch.setattr(common, 'phone_target', lambda expected: target if expected == target else None)
+    monkeypatch.setattr(common, 'phone_target', lambda expected, **kwargs: target if expected == target else None)
     submissions = []
 
     def create(actor, request, key):
@@ -123,3 +123,16 @@ def test_snapshot_resume_reuses_only_matching_batch(daily):
         wrong_hash = ui_execution_service._request_hash(ui_execution_service._normalize_request(changed))
         with pytest.raises(ValueError, match='scheduled_batch_conflict'):
             daily.resume_batch(dict(prior, request_hash=wrong_hash), record, [row])
+
+
+@pytest.mark.parametrize('usage,code', [('testing','device_busy'),(None,'occupancy_unavailable'),('unknown','occupancy_unavailable')])
+def test_phone_blockers_are_distinct(daily, monkeypatch, usage, code):
+    from task_server.services import sonic_service, ui_execution_catalog
+    chosen = {'platform':'android','runner_id':'r','device_id':'p'}
+    monkeypatch.setattr(ui_execution_catalog, 'get_ui_devices', lambda *_: {
+        'devices':[dict(target=chosen, connection_status='ready')]})
+    monkeypatch.setattr(sonic_service, 'sonic_list_device_statuses', lambda **_: {
+        '__source__':{'available': usage is not None},'p':{'usage_status': usage}})
+    receipt = {}
+    assert daily.phone_target(chosen, record=receipt) is None
+    assert receipt['blockers'] == [code]

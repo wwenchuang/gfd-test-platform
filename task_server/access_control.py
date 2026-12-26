@@ -45,6 +45,8 @@ def _monkey_permission(method, path):
 
 
 def _schedule_permission(method, path):
+    if method in {'GET', 'HEAD'} and re.fullmatch(r'/api/ui-schedules/(android|ios)/readiness', path):
+        return 'ui.execute'
     if method in {'GET', 'HEAD'} and (path == '/api/ui-schedules' or
             re.fullmatch(r'/api/ui-schedules/(android|ios)/(options|history)', path)):
         return 'ui.view'
@@ -558,7 +560,8 @@ def prepare_request_access(handler, method, path, qs):
         return False
     # The investigation service checks the bound API project/environment or UI
     # batch on every request. A UI-only main policy cannot authorize both kinds.
-    if ((path == '/api/failure-analysis/tasks' and method in {'GET', 'HEAD', 'POST'}) or
+    if ((path in {'/api/failure-analysis/recheck', '/api/failure-analysis/exploration'} and method in {'GET', 'HEAD'}) or
+            (path == '/api/failure-analysis/tasks' and method in {'GET', 'HEAD', 'POST'}) or
             (path == '/api/failure-analysis/cancel' and method == 'POST')):
         if profile.get('must_change_password'):
             handler._json({'ok': False, 'error': '请先修改密码'}, 403)

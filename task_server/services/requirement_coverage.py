@@ -813,6 +813,21 @@ def placeholder_expected(case):
     }
 
 
+def confirmed_rule_gaps(policy, result):
+    """One prompt per decision. Keep raw credentials and URLs out of the workbench."""
+    from .confirmed_design_rules import review
+    gaps = {}
+    for (_, _, idx), detail in review(policy, result):
+        if idx in gaps:
+            continue
+        sentence = detail.get('sentence', '')
+        if re.search(r'https?://|@|token|secret|bearer|password|密码|密钥|验证码|\d{7,}', sentence, re.I):
+            sentence = '原句含敏感信息，请在用例中核对。'
+        gaps[idx] = dict(detail, code='confirmed_rule_conflict', subject=policy.notes[idx],
+                         sentence=sentence[:240])
+    return list(gaps.values())
+
+
 def confirmed_question_links(document, rules, cases, matches, disputed):
     """Trace an answered audience question back to both copies in a PRD.
 
@@ -1244,7 +1259,7 @@ DESIGN_SYNC_POLICY = 'audited_rules_95_v1'
 DESIGN_SYNC_PERCENT = 95
 
 
-def design_sync_coverage(result, prior, gaps, *, verified_materials=False):
+def design_sync_coverage(result, prior, gaps, *, verified_materials=False, manual=False):
     """Measure rule coverage for design delivery only, never for review or execution.
 
     Recompute from the signed audit and same-source, concrete assertions. Source
@@ -1314,7 +1329,10 @@ def design_sync_coverage(result, prior, gaps, *, verified_materials=False):
         held.append(dict(code='expectations_unresolved', count=len(result['questions'])))
     remaining = [g for g in gaps if g['code'] not in
                  {'case_not_automated', 'script_not_ready', 'platform_not_ready'}]
-    eligible = (met and prior.get('design_sync_policy') == DESIGN_SYNC_POLICY
+    # This second calculation is only for offering the owner a design-only action.
+    # Keep the real automatic result and percentage unchanged on the receipt.
+    eligible = (((met and prior.get('design_sync_policy') == DESIGN_SYNC_POLICY)
+                 or (not met and manual is True and covered > 0 and bool(missing)))
                 and (verified_materials if documented else not audit.get('method'))
                 and not any(audit.get(key) for key in ('unsupported_cases', 'boundary_gaps', 'pending_api_rules'))
                 and not any(case.get('api_outcome_gaps') or case.get('unexpected_navigation') for case in cases.values())

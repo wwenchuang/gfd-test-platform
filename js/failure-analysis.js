@@ -81,7 +81,16 @@
     host.innerHTML = '<header class="failure-analysis-head"><div><p class="failure-analysis-eyebrow">AI 失败调查</p><h3>从执行证据找原因</h3><p>按本次失败自主选择取证路径，保留事实、候选原因和待补证据。</p></div><span data-analysis-status role="status">正在读取已有调查…</span></header><div class="failure-analysis-actions"><button type="button" data-analysis-start>AI 分析失败</button><button type="button" data-analysis-cancel hidden>停止调查</button><button type="button" data-analysis-refresh>刷新调查</button><button type="button" data-analysis-retry hidden>重试</button></div><p data-analysis-error role="alert" hidden></p><p data-analysis-meta></p><div data-analysis-content></div>';
     const q = selector => host.querySelector(selector);
     const visible = () => !document.hidden && !host.closest('[hidden]');
+    const archive=make('section',undefined,'failure-analysis-section');
+    archive.hidden=true;
+    const recheck=make('button','只读复查原记录');
+    recheck.type='button';
+    recheck.hidden=!['api','ui'].includes(options.source);
+    recheck.onclick=()=>run('recheck');
+    q('[data-analysis-refresh]').after(recheck);
+    q('[data-analysis-content]').before(archive);
     function clearPrivate(message) {
+      archive.replaceChildren();archive.hidden=true;
       denied = true; task = null; pendingRequestId = ''; signature = ''; error = ''; clearTimeout(timer); controller?.abort();
       q('[data-analysis-content]').replaceChildren(); q('[data-analysis-meta]').textContent = '';
       q('[data-analysis-error]').textContent = ''; q('[data-analysis-error]').hidden = true;
@@ -104,7 +113,7 @@
       q('[data-analysis-start]').textContent = pendingRequestId ? '核对上次提交' : task ? '重新分析' : 'AI 分析失败';
       q('[data-analysis-cancel]').hidden = !running || denied;
       q('[data-analysis-cancel]').disabled = busy || denied;
-      q('[data-analysis-refresh]').disabled = busy || denied;
+      q('[data-analysis-refresh]').disabled = recheck.disabled = busy || denied;
       q('[data-analysis-retry]').hidden = !error || denied;
       q('[data-analysis-retry]').disabled = busy || denied;
       q('[data-analysis-error]').hidden = !error;
@@ -214,14 +223,39 @@
       controller = new AbortController(); const timeout = setTimeout(() => controller.abort(), 30000);
       try {
         let path = '/failure-analysis/tasks', body;
-        if (action === 'start') { pendingRequestId ||= requestId(); body = { source: options.source, run_id: options.runId, request_id: pendingRequestId }; }
+        if (action === 'recheck') {
+          path='/failure-analysis/recheck?'+new URLSearchParams({source:options.source,run_id:options.runId});
+          archive.replaceChildren();
+          archive.hidden=true;
+        }
+        else if (action === 'start') { pendingRequestId ||= requestId(); body = { source: options.source, run_id: options.runId, request_id: pendingRequestId }; }
         else if (action === 'cancel') { path = '/failure-analysis/cancel'; body = { id: task.id }; }
         else path += '?' + new URLSearchParams(task?.id ? { id: task.id } : { source: options.source, run_id: options.runId });
-        const response = await options.request(path, { method: action === 'read' ? 'GET' : 'POST', ...(body ? { body } : {}), signal: controller.signal });
+        const response = await options.request(path, { method: body ? 'POST' : 'GET', ...(body ? { body } : {}), signal: controller.signal });
         if (!valid()) return;
         if (!response?.ok || !Object.prototype.hasOwnProperty.call(response, 'task')) throw Error(response?.error || '调查读取失败，请重试');
         const next = response.task;
         if (next && (next.source !== options.source || next.run_id !== options.runId)) throw Error('调查记录与当前执行不匹配，请重新打开报告');
+        if (action==='recheck') {
+          if(!Array.isArray(next?.cases)) throw Error('记录暂不可用');
+          archive.hidden=false;
+          archive.append(make('h4','原执行 · 只读复查'),make('p','只查看该批原始记录，没有重新执行或调用模型。'));
+          for(const row of next.cases) {
+            const label={failed:'失败',blocked:'受阻',interrupted:'中断',cancelled:'取消',timeout:'超时'}[String(row.status).toLowerCase()]||'待核对';
+            const position=options.source==='ui' && row.failed_steps ? options.failureLocation?.(row) : null;
+            const item=make('p',[row.name,label,row.failed_steps && '有 '+row.failed_steps+' 个失败步骤',
+              position && '首个失败在第 '+position.number+' 步',
+              row.failed_assertions && '有 '+row.failed_assertions+' 项断言未通过'].filter(Boolean).join(' · '));
+            if (options.source==='ui' && /^uib_[a-f0-9]{32}$/.test(options.runId) && /^[a-zA-Z0-9_-]{1,128}$/.test(row.case_id)) {
+              const link=make('a',' 查看该次尝试');
+              link.href='?'+new URLSearchParams({ui_batch:options.runId,ui_attempt:row.case_id,...(position?{report_revision:position.revision}:{})});
+              item.append(link);
+            }
+            archive.append(item);
+          }
+          if(next.partial||!next.cases.length) archive.append(make('p','仅展示可核对的异常记录。缺少记录不能判定复测通过。'));
+          return;
+        }
         task = next;
         if (action === 'start') pendingRequestId = '';
         render();

@@ -307,7 +307,7 @@ def _evidence(case, detail, plan, base_sha256):
                 status=status, failure_category=category, assertions_checked=len(assertions), **fields)
 
 
-def _read(factory, receipt, actor):
+def _read(factory, receipt, actor, observations=None):
     from task_server.api_testing.services.execution_service import ExecutionService
     _check_record(factory, receipt, actor)
     service = ExecutionService(factory)
@@ -339,7 +339,11 @@ def _read(factory, receipt, actor):
                  and _id(case_id) and case_id not in seen and case["path"] == original["path"]
                  and case["endpoint_id"] == original["endpoint_id"])
         seen.add(case_id)
-        rows.append(_evidence(case, service.get_case_result(run_id, case_id), original, scope["base_sha256"]))
+        detail = service.get_case_result(run_id, case_id)
+        rows.append(_evidence(case, detail, original, scope["base_sha256"]))
+        if observations is not None:
+            checked = scenarios.business_observations(original, detail["sanitized_result"])
+            observations.update({(case_id, key): value for key, value in checked.items()})
     counts = Counter(c["status"] for c in rows)
     _require(isinstance(run.case_statuses, (tuple, list)) and counts == Counter(run.case_statuses)
              and type(run.summary.get("total")) is int and run.summary["total"] == len(rows)
@@ -355,7 +359,7 @@ def _read(factory, receipt, actor):
     return result
 
 
-def joint_result(receipt, *, project, story, app_id, version_id, builds, job_id=None, policy=None):
+def joint_result(receipt, *, project, story, app_id, version_id, builds, job_id=None, policy=None, observations=None):
     """Read original cases under the caller's access. This never submits or enqueues."""
     if not isinstance(receipt, dict) or not _id(receipt.get("api_execution_id")):
         return _blocked("api_receipt_unverified")
@@ -378,7 +382,8 @@ def joint_result(receipt, *, project, story, app_id, version_id, builds, job_id=
         actor = current_actor()["username"]
         _require(_id(actor) and access.get_access_profile(actor) is not None)
         try:
-            current = _read(_session_factory(), receipt, actor)
+            sidecar = {} if observations is not None else None
+            current = _read(_session_factory(), receipt, actor, sidecar)
             if receipt.get("status") in ("api_passed", "api_failed"):
                 # Return rows in the original receipt order. Never replace an already
                 # settled result with a different case, altered type, or new outcome.
@@ -394,6 +399,8 @@ def joint_result(receipt, *, project, story, app_id, version_id, builds, job_id=
                 if not same:
                     return _blocked("api_evidence_changed", receipt)
                 current["api_cases"] = ordered
+                if observations is not None:
+                    observations.update(sidecar)
             return current
         except PermissionError:
             return _blocked("api_permission_denied", receipt)
@@ -405,7 +412,7 @@ def joint_result(receipt, *, project, story, app_id, version_id, builds, job_id=
 
 def joint_verified(receipt, **scope):
     if (not isinstance(receipt, dict) or receipt.get("status") != "api_passed"
-            or receipt.get("api_evidence_verified") is not True):
+            or receipt.get("api_evidence_verified") is not True or scenarios.order_pending(receipt)):
         return False
     original = joint_result(receipt, **scope)
     return (original["status"] == "api_passed" and original["api_cases"] == receipt.get("api_cases")

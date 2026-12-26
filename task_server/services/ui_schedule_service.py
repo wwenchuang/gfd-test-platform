@@ -300,6 +300,27 @@ def _check_manual_selection(doc):
         raise ScheduleError('preflight_blocked', '手动执行预检未通过：' + message, 409)
 
 
+def inspect_schedule(platform, version):
+    """Check the saved selection without creating a manual command or claiming the daily slot."""
+    _platform(platform)
+    require_ui_actor(permission='ui.view', app_id=APP)
+    require_ui_actor(permission='ui.execute', app_id=APP)
+    _require_enabled()
+    doc = _read(platform)
+    if version != doc['version']:
+        raise ScheduleError('version_changed', '计划已更新，请刷新后再检查。', 409)
+    selected = latest_selection(doc)
+    count = sum(not case.get('deferred') for case in selected['cases'])
+    try:
+        _check_manual_selection(selected)
+    except ScheduleError as error:
+        raise ScheduleError(error.code, error.message.removeprefix('手动执行预检未通过：'), error.status) from error
+    if doc != _read(platform):
+        raise ScheduleError('version_changed', '检查期间计划已更新，请刷新后再检查。', 409)
+    return {'version': version, 'platform': platform, 'ready': True, 'case_count': count,
+            'deferred_count': len(selected['cases']) - count}
+
+
 def run_schedule(platform, body):
     _platform(platform)
     require_ui_actor(permission='ui.edit', app_id=APP)

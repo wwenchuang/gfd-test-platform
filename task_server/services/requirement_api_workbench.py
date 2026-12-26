@@ -65,11 +65,17 @@ def _design(receipt, owner, project, app, story, *, archive_rule=None):
 
 def command_view(owner, username, identifier):
     value = jobs.read(owner, identifier)
-    if not value.get("design"):
+    if not value.get("design") and not value.get("qa_report"):
         return value
     profile = jobs.designs.identity.get_access_profile(username) or {}
-    if profile.get("user_id") != owner or not (
-            profile.get("is_superuser") or "api.view" in (profile.get("permissions") or [])):
+    if (profile.get("user_id") != owner or profile.get("status", "active") != "active"
+            or profile.get("must_change_password") or not (
+                profile.get("is_superuser") or "api.view" in (profile.get("permissions") or []))):
+        from .requirement_joint import display
+        return display(value)
+    if value.get("qa_report"):
+        _compare_report(value, owner, username, identifier)
+    if not value.get("design"):
         return value
     try:
         row, receipt = _exact_command(owner, identifier)
@@ -98,6 +104,51 @@ def command_view(owner, username, identifier):
     except (jobs.designs.Missing, LookupError, OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
         value["api_design"] = dict(items=[], gaps=["原需求材料或版本暂时无法核对，接口场景待确认。"])
     return value
+
+
+def _compare_report(value, owner, username, identifier):
+    """Read through the original command, current access policy and archived batches."""
+    from . import requirement_scenario_matrix as matrix, ui_execution_service as execution
+    from .operation_attribution import current_actor
+    from .requirement_joint import public_result
+
+    report = value["qa_report"]
+    saved = public_result(report.get("joint_api") or {}, details=True)
+    report["scenario_matrix"] = matrix.unavailable(report)
+    if not saved.get("api_execution_id"):
+        return
+    # Do not reuse a saved detail view after project/environment access is revoked.
+    report["joint_api"] = public_result(saved)
+    try:
+        actor = current_actor()
+        _require(actor.get("user_id") == owner and actor.get("username") == username)
+        original, _ = _exact_command(owner, identifier)
+        row, receipt = _exact_command(owner, saved["api_job_id"])
+        project, app = json.loads(row["config_key"])
+        story, version = report["requirement_id"], report["planning_version_id"]
+        _require(row["config_key"] == original["config_key"] and row["story"] == original["story"] == story
+                 and receipt.get("joint_required") is True and versions._command_version(receipt) == version
+                 and (row["intent"] == "run_tests" or
+                      row["intent"] == "design_cases" and receipt.get("full_lifecycle") is True))
+        run = receipt["lifecycle_execution"] if row["intent"] == "design_cases" else receipt
+        _require(run["planning_version_ids"] == [version] and not versions.is_api_debug(run)
+                 and run["joint_api"]["api_execution_id"] == saved["api_execution_id"])
+        policy = _policy(project, story)
+        _require(policy.get("planning_version_id", version) == version)
+        observations = {}
+        current = joint.joint_result(run["joint_api"], project=project, story=story, app_id=app,
+                                     version_id=version, job_id=row["id"], builds=run["builds"],
+                                     policy=policy, observations=observations)
+        _require(current.get("api_evidence_verified") is True and current.get("status") in ("api_passed", "api_failed")
+                 and joint._sha(public_result(current, details=True)) == joint._sha(saved))
+        report["joint_api"] = saved
+        source, draft = _design(run, owner, project, app, story)
+        _require(not design.review(source, draft, policy["joint_api"])["reason"]
+                 and all(b["source_id"] == source["id"] for b in run["builds"]))
+        report["scenario_matrix"] = matrix.compare(
+            report, run, draft, owner, app, lambda key: execution.get_ui_batch(actor, key), observations)
+    except (jobs.designs.Missing, LookupError, OSError, ValueError, TypeError, AttributeError, sqlite3.Error):
+        pass  # A missing or inaccessible association must never replace the report.
 
 
 def _latest(row, receipt, version):
@@ -156,10 +207,10 @@ def _verified(actor, identifier, execution_id):
     return current
 
 
-def ticket(actor, body, *, submit):
+def ticket(actor, body, *, submit, recheck=False):
     """Only identifiers and the server preview digest are accepted from clients."""
     keys = {"id", "api_execution_id", "execution_case_id"}
-    if submit:
+    if submit or recheck:
         keys.add("fingerprint")
     if not isinstance(body, dict) or set(body) != keys or not all(
             isinstance(body[k], str) and re.fullmatch(
@@ -167,6 +218,8 @@ def ticket(actor, body, *, submit):
         raise ValueError("提单参数无效，请重新预览。")
     try:
         result = _verified(actor, body["id"], body["api_execution_id"])
+        if recheck:
+            return defects.recheck(actor, result, body["execution_case_id"], body["fingerprint"])
         if submit:
             return defects.submit(actor, result, body["execution_case_id"], body["fingerprint"])
         return defects.preview(actor, result, body["execution_case_id"])

@@ -60,3 +60,28 @@ def register_routes(route_get, route_post):
                 raise ValueError('invalid cancel')
             return tasks.cancel(actor, body['id'])
         serve(handler, operation)
+
+    @route_get(BASE + '/recheck')
+    def recheck(handler, qs):
+        def operation(actor):
+            if set(qs) != {'source', 'run_id'}:
+                raise ValueError('invalid query')
+            return tasks.recheck(actor, qs['source'], qs['run_id'])
+        serve(handler, operation)
+
+    @route_get(BASE + '/exploration')
+    def explore_paths(handler, qs):
+        def operation(actor):
+            from task_server.services import ui_path_exploration as paths
+            from task_server.services.ui_execution_contract import require_ui_actor
+
+            if set(qs) == {'run_id'} and qs.get('run_id') == 'sample':
+                require_ui_actor(actor, permission='ui.view')
+                return paths.explore(None)
+            if set(qs) != {'run_id', 'revision'}:
+                raise ValueError('invalid query')
+            if qs['run_id'] == 'sample' and not qs['revision']:
+                require_ui_actor(actor, permission='ui.view')
+                return paths.explore(None)
+            return paths.from_archive(actor, qs['run_id'], qs['revision'])
+        serve(handler, operation)

@@ -170,3 +170,36 @@ def test_review_checks_cases_in_the_same_layout_as_sync(monkeypatch):
     altered = merge_without_wrapper({'base': 0, 'root': connector._node('review', '种草激励方案')}, story, cases('不同预期'))
     monkeypatch.setattr(connector, 'persisted_outline', lambda _: connector._outline(altered['root']))
     assert not connector.verify_review_cases(rule, 'requirement', story, requirements)
+
+
+def test_correct_reviewed_text_preserves_neighbors_and_rejects_stale_text():
+    import copy
+    import pytest
+    from task_server.services import agiletc_requirement_sync as sync
+    original = sample()
+    children = original['root']['children']
+    for name in ['a', 'b']:
+        children.append({'data': {'id': name, 'text': '相同步骤', 'priority': 2}})
+    corrected, patches = sync.reviewed_text_patch(original, {'b': ('相同步骤', '新步骤')})
+    assert patches == [{'op':'replace','path':'/root/children/2/data/text','value':'新步骤'}]
+    assert children[1:] == [dict(data=dict(id=n,text='相同步骤',priority=2)) for n in ['a','b']]
+    assert corrected['root']['children'][2]['data']['priority'] == 2
+    for bad in [{'a': ('已被别人改动', '新步骤')}, {'missing': ('相同步骤','新步骤')}, {}]:
+        with pytest.raises(ValueError):
+            sync.reviewed_text_patch(original, bad)
+    children.append(copy.deepcopy(children[1]))
+    with pytest.raises(ValueError):
+        sync.reviewed_text_patch(original, {'a': ('相同步骤','新步骤')})
+
+
+def test_text_patch_replay_does_not_save_again(monkeypatch):
+    from task_server.services import agiletc_requirement_sync as sync
+    original = sample()
+    original['root']['children'].append({'data': {'id': 'one', 'text': 'old'}})
+    changes={'one': ('old','new')}
+    live,_=sync.reviewed_text_patch(original,changes)
+    monkeypatch.setattr(sync,'_verified_bound_case',lambda *args:None)
+    monkeypatch.setattr(sync.Editor,'read',lambda self:live)
+    monkeypatch.setattr(sync,'persisted_outline',lambda cid:sync._outline(live['root']))
+    monkeypatch.setattr(sync.Editor,'save',lambda *a,**k:1/0)
+    assert sync.correct_bound_text(dict(case_id=123,username='test'),'url',original,changes)==live

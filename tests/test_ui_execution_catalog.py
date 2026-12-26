@@ -501,3 +501,13 @@ def test_published_3d_baselines_have_feature_groups_for_both_editions():
     assert all(groups.get(row['case_id']) for row in manifest)
     from task_server.services.ui_case_platforms import _IOS_ORIGINS
     assert all(groups.get(parent) for parent in _IOS_ORIGINS.values())
+
+
+def test_shared_revision_survives_a_dedicated_ios_release():
+    from task_server.services.ui_case_platforms import _bindings, platform_binding
+    parent = 'COM_KFB_MODEL_a341e0b47085'
+    variant = 'COM_KFB_MODEL_2519fdc699d3'
+    assert platform_binding(dict(case_id=parent, app_package='com.kfb.model')) == (('android','ios'), parent)
+    assert platform_binding(dict(case_id=variant, app_package='com.kfb.model')) == (('ios',), parent)
+    with pytest.raises(ValueError):
+        _bindings({'a': ['a','v'], 'b':'v'})

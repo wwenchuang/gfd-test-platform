@@ -247,3 +247,21 @@ test('refreshing published versions preserves the same selected cases and requir
   await page.getByText(/测试服务暂时离线/).waitFor();
   assert.deepEqual(posts[0].cases,[{case_id:'one',revision:'latest'}]);
 });
+
+test('readiness checks the saved version without dispatch, including after a blocker',async t=>{
+  const {page,posts}=await fixture(t,['ui.view','ui.edit','ui.execute']);
+  let probes=0;
+  await page.route('**/ui-schedules/android/readiness?*',async route=>{
+    assert.equal(route.request().method(),'GET');
+    assert.equal(new URL(route.request().url()).searchParams.get('version'),'v1');
+    await route.fulfill(++probes===1?{status:409,json:{ok:false,error:'暂时无法确认手机占用状态'}}:
+      {json:{ok:true,version:'v1',platform:'android',ready:true,case_count:1,deferred_count:0}});
+  });
+  const card=page.locator('article[data-platform="android"]');
+  const check=card.getByRole('button',{name:'检查能否执行'});
+  await check.click();
+  await card.getByText(/暂时无法确认手机占用状态/).waitFor();
+  await check.click();
+  await card.getByText(/预检通过.*未启动回归/).waitFor();
+  assert.equal(posts.length,0);
+});

@@ -135,3 +135,25 @@ class UnknownEvidenceTests(unittest.TestCase):
             self.assertTrue(row['report']['revalidated'])
             self.assertEqual(row['report']['request_id'],'req')
             self.assertTrue((attempt/'failure.json').exists())
+
+
+def test_exact_45_rule_delivery_boundary_and_hard_stops():
+    from task_server.services import requirement_coverage as coverage
+    from test_design_sync_threshold import sample, seal, PRIOR
+
+    for count, conflict, auto, manual in [(41, True, False, False), (42, False, False, True),
+                                         (43, False, True, True), (43, True, False, False)]:
+        draft = sample(45, count)
+        draft['coverage']['references'] = [dict(source='P2', reason='背景说明')]
+        audit = draft['evidence']['embedded_prd_audit']
+        if conflict:
+            audit['unsupported_cases'] = {'C1':['未确认的冲突']}
+        seal(draft)
+        gaps = coverage.review_gaps(draft)
+        for confirm, expected in [(False, auto), (True, manual)]:
+            decision = coverage.design_sync_coverage(draft, PRIOR, gaps, manual=confirm)
+            assert (decision['total'], decision['covered']) == (45, count)
+            assert decision['eligible'] is expected
+        audit['completed'] = False
+        assert not coverage.design_sync_coverage(seal(draft), PRIOR, gaps, manual=True)
+    assert not coverage.design_sync_coverage(sample(0, 0), PRIOR, [], manual=True)

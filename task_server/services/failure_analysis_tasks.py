@@ -248,3 +248,29 @@ def _run(key, _request):
 _dispatcher = PersistedJobDispatcher(worker_count=2, queue_size=8, job_loader=_load,
                                    runner_resolver=lambda kind: _run if kind == 'failure-analysis' else None,
                                    failure_recorder=_finish_error)
+
+
+def recheck(actor, source, run_id):
+    """Refresh bounded counts from this exact run, without invoking tools or replaying any action."""
+    if source not in ('api', 'ui'):
+        raise ValueError('source')
+    reader = _bound_source(actor, source, run_id)
+    records = reader.get_failed_steps()
+    evidence = {row['id']: row['data'] for row in records['evidence']}
+    results = []
+    for row in records['cases']:
+        ref = row['case_id']
+        if not isinstance(ref, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{1,128}', ref):
+            continue
+        data = evidence.get(f'{source}:{run_id}:{ref}:failed_steps') or {}
+        item = dict(case_id=ref, name=row['name'], status=row['status'])
+        if source == 'ui' and data.get('failed_steps'):
+            item['failed_steps'] = len(data['failed_steps'])
+        if source == 'api' and type(data.get('failed_assertion_count')) is int:
+            item['failed_assertions'] = data['failed_assertion_count']
+        elif source == 'api' and isinstance(data.get('failed_assertions'), list):
+            item['failed_assertions'] = len(data['failed_assertions'])
+        results.append(item)
+    reader.authorize()
+    return dict(source=source, run_id=run_id, cases=results,
+                partial=bool(records['missing']) or len(results) != len(records['cases']))

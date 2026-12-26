@@ -503,7 +503,7 @@
     if(s.options.download&&window.UiBatchReport)actions.report=id=>openReport(s,id);
     if(s.options.copy)actions.copy=async id=>{const data=await request(s,'summary',`/ui-executions/${encodeURIComponent(id)}/summary`);if(data&&data.status==='ready')await s.options.copy(data.summary);else if(data)throw new Error('报告尚未就绪');};
     window.UiBatchView.update(host,batch,actions);
-    s.batchSettled=batch.execution_settled===true&&['not_requested','ready','failed'].includes(batch.report_status)&&!['pending','queued','retry_wait','sending'].includes(batch.delivery_status);
+    s.batchSettled=batch.execution_settled===true&&['not_requested','ready','failed','expired'].includes(batch.report_status)&&!['pending','queued','retry_wait','sending'].includes(batch.delivery_status);
     if(s.reportId===batch.ui_batch_id)s.reportView?.refresh(batch.report_status==='pending');
   }
   function openReport(s,id,revision,attemptId){
@@ -535,7 +535,7 @@
     button.querySelector('[data-history-title]').textContent=title;
     button.querySelector('[data-history-title]').title=names.join('、');
     button.querySelector('[data-history-status]').textContent=state;
-    const purpose=({not_requested:'普通测试',pending:'发版 · 报告生成中',generating:'发版 · 报告生成中',ready:'发版 · 报告已就绪',failed:'发版 · 报告生成失败'})[b.report_status]||'报告状态待确认';
+    const purpose=({expired:'报告已过期',not_requested:'普通测试',pending:'发版 · 报告生成中',generating:'发版 · 报告生成中',ready:'发版 · 报告已就绪',failed:'发版 · 报告生成失败'})[b.report_status]||'报告状态待确认';
     button.querySelector('[data-history-app]').textContent=`${b.app_name||b.app_id||'应用未记录'} · ${purpose}`;
     const devices=(b.devices||[]).map(d=>`${d.name||'设备名称未记录'} · ${({android:'安卓',ios:'iOS'})[d.platform]||'系统未记录'} · ${d.app_version||'版本未记录'}`);
     const deviceText=devices.length?devices.slice(0,2).join('；')+(devices.length>2?` 等 ${devices.length} 台设备`:''):'设备信息未记录';

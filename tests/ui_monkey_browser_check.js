@@ -281,3 +281,24 @@ test('device picker explains an unavailable iPhone and restores it without losin
   await picker.selectOption({label:'iPhone 13 · iOS · 设备编号 phone'});
   assert.equal(await page.locator('[data-start]').isEnabled(),true);
 });
+
+test('安全探索只读取样本且候选可导出，不提交手机任务',async t=>{
+  const {page,writes}=await fixture(t);
+  await page.route('**/failure-analysis/exploration?*',async route=>{
+    assert.equal(route.request().method(),'GET');
+    return route.fulfill({json:{ok:true,task:{run_id:'sample',sample:true,read_only:true,steps:2,
+      counts:{scripts:1,visited:1,candidates:1,blocked:1},paths:[
+        {start:'欢迎',path:['跳过','返回'],status:'candidate',expected:'核对欢迎页',reason:'缺少脚本'},
+        {start:'欢迎',path:['实际绑定'],status:'blocked',reason:'改变设备状态'}]}}});
+  });
+  await page.getByRole('button',{name:'回放离线示例'}).click({timeout:1500});
+  const box=page.getByRole('region',{name:'安全探索'});
+  await box.getByRole('button',{name:'导出候选场景'}).waitFor();
+  assert.match(await box.innerText(),/待核对场景.*跳过.*返回.*改变设备状态/s);
+  const pending=page.waitForEvent('download');
+  await box.getByRole('button',{name:'导出候选场景'}).click();
+  const file=await pending;
+  const content=fs.readFileSync(await file.path(),'utf8');
+  assert.match(content,/跳过/);assert.doesNotMatch(content,/实际绑定/);
+  assert.equal(writes.length,0);
+});

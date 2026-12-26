@@ -169,6 +169,21 @@ def _assigned_developer(target, requirement, headers):
             'field_value':[value] if routing.get('assignee_field_type') == 'multi_user' else value}
 
 
+def _find_issue(target, stored_title, headers):
+    prefix = '/open_api/'+target['project_key']+'/work_item/'
+    reply = project.project_post(prefix+'filter', {'work_item_name':stored_title, 'work_item_type_keys':[target['work_item_type_key']],
+                                 'page_num':1,'page_size':2}, headers=headers)
+    rows = reply.get('data')
+    page = reply.get('pagination', {})
+    if (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
+            and isinstance(page, dict) and page.get('total', 1) == 1
+            and rows[0].get('project_key', target['project_key']) == target['project_key']
+            and rows[0].get('name') == stored_title
+            and rows[0].get('work_item_type_key') == target['work_item_type_key']):
+        return rows[0].get('id')
+    return None
+
+
 def _deliver(db, target, key, title, description, requirement):
     db.execute('INSERT OR IGNORE INTO ui_defect_receipts(tracking_key,title,description,status) VALUES(?,?,?,?)',
                (key,title,description,'draft'))
@@ -224,17 +239,7 @@ def _deliver(db, target, key, title, description, requirement):
         elif receipt()['status']=='receipt_unknown':
             # A previous process may have crashed after committing remotely. Query only.
             stored_title = db.execute('SELECT title FROM ui_defect_receipts WHERE tracking_key=?',(key,)).fetchone()[0]
-            reply = project.project_post(prefix+'filter', {'work_item_name':stored_title, 'work_item_type_keys':[target['work_item_type_key']],
-                                         'page_num':1,'page_size':2}, headers=headers)
-            rows = reply.get('data')
-            item_id = None
-            page = reply.get('pagination', {})
-            if (isinstance(rows, list) and len(rows) == 1 and isinstance(rows[0], dict)
-                    and isinstance(page, dict) and page.get('total', 1) == 1
-                    and rows[0].get('project_key', target['project_key']) == target['project_key']
-                    and rows[0].get('name') == stored_title
-                    and rows[0].get('work_item_type_key') == target['work_item_type_key']):
-                item_id = rows[0].get('id')
+            item_id = _find_issue(target, stored_title, headers)
         else:
             return receipt()
         if type(item_id) is int and 0 < item_id < 2**63:

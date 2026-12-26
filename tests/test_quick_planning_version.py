@@ -382,3 +382,49 @@ def test_verified_canvas_is_forwarded_only_for_pinned_desktop_selection(monthly,
     cfg = flow._target_scope(monthly.cfg, monthly.policy, '123', '52')
     assert cfg.get('verified_figma_canvas') == (selection if mode == 'pinned' else None)
     assert 'verified_figma_canvas' not in monthly.cfg
+
+
+def routed(monthly):
+    route = dict(business_id='family', case_link_fields=['cases'],
+                 agiletc=dict(product_line_id=1,biz_id='home',username='qa'))
+    monthly.item['fields'].append(dict(field_key='business',field_value='family'))
+    monthly.policy.clear()
+    monthly.policy.update(flow.version_case_policy({'_business_case_sync':{'app':route}},'app','123','52'))
+    return route
+
+
+def test_new_month_resolves_from_story_and_waits_for_click(monthly):
+    routed(monthly)
+    ready = monthly.run()
+    assert ready['status']=='prd_only_design_ready' and not monthly.writes
+    monthly.prior.update(ready, status='prd_only_sync_queued', review_requested=False,
+                         prd_sync_approved_revision=ready['prd_sync_confirmation_revision'])
+    assert monthly.run()['status']=='completed'
+    assert monthly.writes==['create','sync','design']
+
+
+@pytest.mark.parametrize('change',['business','cross_project','duplicate','release','name','directory','other_app'])
+def test_unknown_or_changed_destination_cannot_reuse_confirmation(monthly,change):
+    route = routed(monthly)
+    ready = monthly.run()
+    monthly.prior.update(ready, status='prd_only_sync_queued', review_requested=False,
+                         prd_sync_approved_revision=ready['prd_sync_confirmation_revision'])
+    if change=='business': monthly.item['fields'][-1]['field_value']='other'
+    if change=='cross_project': monthly.relation['project_key']='other'
+    if change=='duplicate': monthly.item['relation_fields_detail'][0]['detail'].append(monthly.relation)
+    if change=='release': monthly.release['id']=999
+    if change=='name': monthly.release['name']='智小白3D-v2.1.0'
+    if change=='directory': route['agiletc']['biz_id']='another'
+    if change=='other_app':
+        assert not flow.version_case_policy({'_business_case_sync':{'app':route}},'another','123','52')
+        return
+    assert monthly.run()['status'] != 'completed'
+    assert not monthly.writes
+
+
+def test_verified_business_cannot_overwrite_a_different_version(monkeypatch):
+    target = dict(case_id=51,product_line_id=1,biz_id='home',version_label='智小白3D-v2.1.0',verified_business='family')
+    item = dict(id=51,productLineId=1,requirementId=URL,biz=[dict(bizId='home')],description='版本号：V2.0.8')
+    monkeypatch.setattr(sync,'_case_detail',lambda *a,**kw:item)
+    with pytest.raises(ValueError,match='agiletc_scope_mismatch'):
+        sync._verified_bound_case(target,URL)

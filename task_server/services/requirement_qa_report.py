@@ -9,6 +9,7 @@ from .my_test_versions import (
     mixed_build_versions, package_bindings,
 )
 from .ui_business_outcome import is_preflight_blocked
+from .requirement_api_scenarios import order_pending
 
 QA_NAMES = {"qa测试环境验证", "测试环境验证"}
 ACTION = "prepare_qa_report"
@@ -60,7 +61,7 @@ def normalize_details(payload):
 def _api_ready(scope, api):
     """Recheck the saved public receipt before applying manual notes, without dispatch."""
     if (not isinstance(scope, dict) or scope.get("status") != "confirmed" or not isinstance(api, dict)
-            or is_api_debug(api) or "pilot_only" in api or "pilot_design_id" in api):
+            or order_pending(api) or is_api_debug(api) or "pilot_only" in api or "pilot_design_id" in api):
         return False
     if scope.get("api") == "not_applicable":
         return (api.get("status") == "api_not_applicable" and not api.get("api_execution_id")
@@ -113,7 +114,7 @@ def with_details(report, details):
         if not _api_ready(report.get("scope"), api):
             automatic = False
             if (not isinstance(api, dict) or not api.get("status") or is_api_debug(api)
-                    or api["status"] in ("api_passed", "api_not_applicable")):
+                    or (api["status"] in ("api_passed", "api_not_applicable") and not order_pending(api))):
                 report = dict(report, joint_api=dict(status="api_coverage_blocked",
                               reason="api_receipt_unverified", api_evidence_verified=False))
     accepted = automatic and not ({"failed", "blocked", "not_run"} & set(details["coverage"].values()))

@@ -65,6 +65,10 @@ def _state(record):
     if not isinstance(status, str):
         raise ValueError('invalid daily status')
     if record.get('selection_error'):
+        # Legacy receipts can contain untrusted exception text. Only show a known reason and case number.
+        mismatch = re.match(r'^用例与所选平台或文件不匹配：(D[0-9]{1,4})(?:\s|$)', str(record['selection_error']))
+        if mismatch:
+            return 'blocked', mismatch[1] + ' 的平台或文件与定时计划不匹配，请核对已发布用例的双端配对。'
         return 'blocked', '已选用例未通过发布版本检查'
     if status == 'error' or status == '调度异常' or record.get('error'):
         return 'error', '调度异常'

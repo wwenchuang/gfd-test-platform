@@ -60,7 +60,8 @@ window.WorkbenchVersions = (() => {
     prd_document_embedded_image_size_limit: '图片超出安全处理范围，请提供可读的分图',
     prd_document_embedded_image_format: '图片格式不支持或图片损坏，请核对文档原图',
     prd_document_empty: 'PRD 正文为空',
-    prd_document_required: '请在飞书需求文档字段关联可读取的文档',
+    prd_document_required: '请在飞书填写具体需求描述或关联需求文档',
+    prd_document_description_incomplete: '描述中有未读取的图片或富文本，请补充文字或关联正式文档',
     prd_document_field_unconfigured: '需求文档字段映射待核对',
     acceptance_text_required: '飞书工作项尚未填写 PRD 或验收描述',
     figma_frame_link_required: '当前飞书字段缺少有效的 Figma 画板链接',
@@ -258,7 +259,7 @@ window.WorkbenchVersions = (() => {
       const blocked = (result.materials || []).find(row => ['blocked', 'waiting'].includes(row.status));
       const canSelect = result.status === 'awaiting_design_confirmation' && helper.designSections(result).length > 0;
       const retry = helper.designFailure(result);
-      status.textContent = [notice || retry || (canSelect ? '待确认共享画布中的画板' : '') ||
+      status.textContent = [notice || helper.designProgress(result) || retry || (canSelect ? '待确认共享画布中的画板' : '') ||
         taskStates[result.lifecycle_status] || taskStates[result.status] || '用例任务待核对',
         result.design_only_recovery ? '只继续用例设计' : '',
         !retry && result.case_count ? '已生成 ' + result.case_count + ' 条用例' : '',
@@ -268,7 +269,12 @@ window.WorkbenchVersions = (() => {
         link(actions, !notice && retry ? '打开原任务核对飞书状态' : !notice && canSelect ? '打开原任务选择画板' : '查看用例任务',
           '?workbench_view=home&requirement_command=' + result.id);
         if (notice || retry) return;
-        if (hasReview && !result.full_lifecycle && !result.design_only_recovery && !['prd_only_design_ready', 'prd_design_coverage_pending',
+        helper.gapAction(actions, result, apiRequest, reply => {
+          item.commands.design_cases = reply;
+          show(reply);
+          window.setTimeout(() => poll(result.id),900);
+        });
+        if (hasReview && !result.design_gap_approval && !result.full_lifecycle && !result.design_only_recovery && !['prd_only_design_ready', 'prd_design_coverage_pending',
             'awaiting_design_confirmation','completed'].includes(result.status)) startButton(true);
         if (result.status === 'prd_only_design_ready' && taskId.test(result.prd_sync_confirmation_revision || '')) {
           const approve = button(actions, result.figma_frame_count > 0 ? '仅同步用例并完成设计' : '确认无设计稿并同步', async () => {
@@ -298,11 +304,14 @@ window.WorkbenchVersions = (() => {
         item.commands.design_cases = result;
         show(result);
         if (helper.scopeNotice(result)) return;
-        if ((result.full_lifecycle && !['qa_completed', 'lifecycle_blocked'].includes(result.status)) ||
-            ['queued', 'design_running', 'design_busy', 'prd_only_sync_queued', 'agiletc_creation_pending', 'design_node_pending']
-              .includes(result.status)) window.setTimeout(() => poll(id), 7000);
+        if (!result.design_gap_revision && (helper.designPending(result) ||
+            (result.full_lifecycle && !['qa_completed','lifecycle_blocked'].includes(result.status))))
+          window.setTimeout(() => poll(id), helper.designPending(result) ? 4000 : 12000);
       } catch (_) {
-        if (next.isConnected) status.textContent = '任务已提交，暂时无法读取进度。';
+        if (next.isConnected) {
+          status.textContent = '已提交，暂时无法读取进度，正在重试。';
+          window.setTimeout(() => poll(id),12000);
+        }
       }
     };
     function startButton(fullLifecycle) {
@@ -314,7 +323,7 @@ window.WorkbenchVersions = (() => {
         add(dialog, 'h3', title);
         add(dialog, 'p', version.title + ' · ' + item.title);
         const list = add(dialog, 'ol');
-        add(list, 'li', '读取需求文档和设计稿，检查表格、图片和测试点。缺材料时会提示你。');
+        add(list, 'li', '读取需求文档和设计稿，检查表格、图片和测试点。没有文档时读取飞书需求描述，等你确认后同步。');
         add(list, 'li', '检查通过后同步到用例库，飞书节点开启后完成用例设计。');
         if (fullLifecycle) {
           add(list, 'li', '核对用例覆盖后完成飞书评审，等待匹配的测试包。');
@@ -372,6 +381,7 @@ window.WorkbenchVersions = (() => {
     }
     if (receipt?.id) {
       show(receipt);
+      if (helper.designPending(receipt) && taskId.test(receipt.id)) window.setTimeout(() => poll(receipt.id),900);
       return true;
     }
     status.textContent = designStep.status === 'todo'
@@ -782,6 +792,10 @@ window.WorkbenchVersions = (() => {
         add(label,'small', match.version.title);
         add(row,'span', '查看进度','wb-queue-node');
       }
+      if (target && !matches.length && hasPermission('platform.configure')) {
+        button(footer, '直接在飞书查找用例设计需求', () => page.dispatchEvent(new CustomEvent('workbench:lookup-design',
+          {detail:'https://project.feishu.cn/' + target.slug + '/story/detail/' + target.story})));
+      }
       button(footer, '返回需求列表', () => {
         search.value = '';
         queuePage = 0;
@@ -1165,6 +1179,7 @@ window.WorkbenchVersions = (() => {
         button(info, '重新读取', load);
       } finally {
         busy = refresh.disabled = false;
+        fillLabels();
       }
     }
 
@@ -1174,6 +1189,21 @@ window.WorkbenchVersions = (() => {
       if (!loaded && (['requirements','history','issues'].includes(event.detail) || (event.detail === 'home' && !direct))) void load();
     });
     page.addEventListener('workbench:trace-refresh',()=>{ if(current() && hasPermission('ui.view')) void load(); });
+    // Join the read-only lookup to the same account's live version list. A title
+    // is a display hint only. The command always submits the original release ID.
+    let pendingLabels = null;
+    function fillLabels() {
+      if (!pendingLabels || !current()) return;
+      const callback = pendingLabels;
+      pendingLabels = null;
+      callback(versions);
+    }
+    page.addEventListener('workbench:design-labels', event => {
+      if (!current() || typeof event.detail !== 'function') return;
+      pendingLabels = event.detail;
+      if (loaded && !busy) fillLabels();
+      else if (!busy) void load();
+    });
     page.addEventListener('workbench:find-story', event => {
       if (!current() || !helper.parse(event.detail)) return;
       if (!loaded || busy) {

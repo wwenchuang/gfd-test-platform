@@ -29,12 +29,68 @@
     return {title:'环境预检受阻'+detail+'。业务冒烟未执行。',
       counts:'本批 '+view.case_count+' 条用例，记录了 '+attempts.length+' 次尝试，均未进入业务步骤。请先核对设备和目标应用，再安排复测。'};
   }
+  function exploration(parent,request,valid,run='sample',revision=''){
+    const sample=run==='sample';
+    const card=make('section');
+    card.className='wb-intel-panel wi-explore';
+    card.setAttribute('aria-label','安全探索');
+    const read=make('button',sample?'回放离线示例':'查找未覆盖路径');
+    read.type='button';read.className='btn-sm';
+    const result=make('div');
+    result.setAttribute('aria-live','polite');
+    card.append(make('h3','安全探索 · '+(sample?'EPONE 绑定示例':'本批次归档')),
+      make('p','只读回放，不操作手机。候选场景需要审核，不计入测试成绩。'),read,result);
+    parent.append(card);
+    read.onclick=async()=>{
+      if (read.disabled||!valid()) return;
+      read.disabled=true;result.textContent='读取路径中…';
+      const current=()=>card.isConnected&&valid();
+      try{
+        const reply=await request('/failure-analysis/exploration?'+new URLSearchParams({run_id:run,revision}),{method:'GET'});
+        if(!current())return;
+        const data=reply?.task;
+        if(!reply.ok || data?.run_id!==run || data.sample!==sample || (!sample && data.revision!==revision) ||
+           data.read_only!==true || !Array.isArray(data.paths))throw Error();
+        const n=data.counts;
+        result.replaceChildren(make('strong','脚本 '+n.scripts+' · 已走过 '+n.visited+' · 待核对场景 '+n.candidates+' · 已拦截 '+n.blocked));
+        for(const p of data.paths){
+          const child=make('article');
+          const [label,cls]=({visited:['已走过','wi-green'],candidate:['待核对场景','wi-blue'],blocked:['停止','wi-amber']})[p.status]||['未识别','wi-amber'];
+          child.className='wi-note '+cls;
+          child.append(make('strong',label+' · '+p.start),make('span',p.path.join(' → ')));
+          if(p.reason||p.expected) child.append(make('span',p.reason||p.expected));
+          if(!sample && /^[a-zA-Z0-9_-]{1,128}$/.test(p.attempt_id)){
+            const link=make('a',p.screenshot?'查看原尝试和截图':'查看原尝试');
+            link.href='?'+new URLSearchParams({ui_batch:run,report_revision:revision,ui_attempt:p.attempt_id});
+            child.append(link);
+          }
+          result.append(child);
+        }
+        if(data.stop_reason)result.append(make('p',data.stop_reason));
+        const candidates=data.paths.filter(p=>p.status==='candidate');
+        if(!candidates.length)return;
+        const download=make('button','导出候选场景');
+        download.type='button';download.className='btn-sm';
+        download.onclick=()=>{
+          if(!current())return;
+          const file=new Blob([JSON.stringify({sample,run,revision,review_required:true,candidates},null,2)],{type:'application/json'});
+          const save=make('a');
+          save.download=(sample?'离线示例':run)+'-候选场景.json';
+          save.href=URL.createObjectURL(file);save.click();setTimeout(()=>URL.revokeObjectURL(save.href),1000);
+        };
+        result.append(download);
+      }catch(_){if(current()) result.textContent='路径暂不可用，请核对报告版本和权限。';}
+      finally{if(current()) read.disabled=false;}
+    };
+  }
   function mount(node,options){
     const identity=options.identity(),base='/ui-executions/'+encodeURIComponent(options.batchId);
     let active=true,busy=false,revealed=false,status='',revision='',snapshot=null,controller=null,nextRefreshAt=0,evidenceOpen=false,evidenceFocus=null,reportFocus=null,deliverySignature='',refreshError='',preview=null,evidenceLoaded=false,evidenceSignature='';
     const valid=()=>active&&node.isConnected&&options.identity()===identity;
     node.classList.add('ui-batch-report');
     node.innerHTML='<header><div><p>本人本次执行</p><h2 data-report-title>本次报告</h2></div><button type="button" class="btn-sm" data-report-close>收起</button></header><p data-report-owner></p><p data-report-state role="status">正在读取报告…</p><div class="ui-report-actions"><button type="button" class="btn-sm" data-report-replay>查看执行回放</button><button type="button" class="btn-sm" data-report-evidence-refresh hidden>刷新执行证据</button><button type="button" class="btn-sm" data-report-retry hidden>重新生成报告</button><button type="button" class="btn-sm" data-report-download="docx" hidden>下载 Word</button><button type="button" class="btn-sm" data-report-download="html" hidden>下载 HTML</button><button type="button" class="btn-sm" data-report-download="md" hidden>下载 Markdown</button><button type="button" class="btn-sm" data-report-copy hidden>复制测试摘要</button></div><div data-report-notifications role="status"></div><pre data-report-summary></pre><div data-report-attempts></div><div data-report-evidence></div><p data-report-message role="status"></p>';
+    const pathsHost=make('div');
+    node.querySelector('[data-report-attempts]').before(pathsHost);
     const analysisHost=make('div');analysisHost.dataset.reportFailureAnalysis='';node.querySelector('[data-report-attempts]').before(analysisHost);
     if(options.closeLabel)node.querySelector('[data-report-close]').textContent=options.closeLabel;
     // A linked attempt must never fall back to another attempt in the same batch.
@@ -86,7 +142,17 @@
       replay.hidden=!linkedArtifacts.some(a=>a.kind==='html');
       if(!linkedArtifacts.length)context.append(make('p','本次尝试没有可查看的截图或回放。'));
     }
-    const analysisView=linked?null:window.FailureAnalysis?.mount(analysisHost,{source:'ui',runId:options.batchId,request:options.request,identity:options.identity});
+    function failureLocation(row) {
+      if (status!=='ready' || snapshot?.ui_batch_id!==options.batchId ||
+          !Array.isArray(snapshot.attempts) || !/^[a-f0-9]{64}$/.test(revision)) return null;
+      const matches=snapshot.attempts.filter(a=>a?.attempt_id===row.case_id);
+      if (matches.length!==1 || matches[0].status!==row.status || matches[0].step_progress_known!==true) return null;
+      const steps=matches[0].steps;
+      if (!Array.isArray(steps) || steps.filter(s=>s?.status==='failed').length!==row.failed_steps) return null;
+      const index=steps.findIndex(s=>s?.status==='failed' && typeof s.label==='string' && s.label.trim());
+      return index<0?null:{number:index+1,revision};
+    }
+    const analysisView=linked?null:window.FailureAnalysis?.mount(analysisHost,{source:'ui',failureLocation,runId:options.batchId,request:options.request,identity:options.identity});
     const defectHost=make('section');
     defectHost.setAttribute('aria-label','飞书项目缺陷');defectHost.className='ui-project-defects';defectHost.hidden=true;
     analysisHost.after(defectHost);
@@ -251,13 +317,17 @@
       closePreview();
       status=report.status;revision=String(report.report_revision||'');snapshot=report.snapshot;
       const ready=status==='ready'&&!!snapshot;
-      node.querySelector('[data-report-replay]').hidden=status==='unavailable';
+      node.querySelector('[data-report-replay]').hidden=status==='unavailable'||status==='expired';
+      pathsHost.replaceChildren();
+      if (ready && !linked && /^uib_[0-9a-f]{32}$/.test(options.batchId) && /^[0-9a-f]{64}$/.test(revision)) {
+        exploration(pathsHost,options.request,valid,options.batchId,revision);
+      }
       renderAttempt(ready);
-      text('[data-report-state]',ready?'报告已就绪':status==='not_requested'?'本次为普通测试，未申请发版报告。执行结果与截图已保留。':status==='failed'?'报告生成失败，可以单独重试。':status==='unavailable'?'当前无法访问这份报告。':'报告正在生成，完成后可下载。');
+      text('[data-report-state]',ready?'报告已就绪':status==='expired'?'报告已过期，截图和回放已清理。执行结果仍可在历史记录中查看。':status==='not_requested'?'本次为普通测试，未申请发版报告。执行结果与截图已保留。':status==='failed'?'报告生成失败，可以单独重试。':status==='unavailable'?'当前无法访问这份报告。':'报告正在生成，完成后可下载。');
       node.querySelector('[data-report-evidence-refresh]').hidden=status!=='not_requested';
       node.querySelector('[data-report-retry]').hidden=status!=='failed'||!!options.revision;
       node.querySelectorAll('[data-report-download],[data-report-copy]').forEach(button=>{button.hidden=!ready;});
-      if(!ready){text('[data-report-title]',status==='not_requested'?'本次执行证据':'本次报告');text('[data-report-summary]','');delete node.querySelector('[data-report-summary]').dataset.outcome;text('[data-report-owner]','');node.querySelector('[data-report-attempts]').replaceChildren();if(status==='unavailable'){analysisView?.dispose();analysisHost.hidden=true;window.UiExecutionReplay?.close();node.querySelector('[data-report-evidence]').replaceChildren();evidenceSignature='';evidenceLoaded=false;node.querySelector('[data-report-notifications]').replaceChildren();deliverySignature='';reportFocus=null;evidenceFocus=null;evidenceOpen=false;}return;}
+      if(!ready){text('[data-report-title]',status==='not_requested'?'本次执行证据':'本次报告');text('[data-report-summary]','');delete node.querySelector('[data-report-summary]').dataset.outcome;text('[data-report-owner]','');node.querySelector('[data-report-attempts]').replaceChildren();if(status==='unavailable'||status==='expired'){analysisView?.dispose();analysisHost.hidden=true;window.UiExecutionReplay?.close();node.querySelector('[data-report-evidence]').replaceChildren();evidenceSignature='';evidenceLoaded=false;node.querySelector('[data-report-notifications]').replaceChildren();deliverySignature='';reportFocus=null;evidenceFocus=null;evidenceOpen=false;}return;}
       const view=snapshot.presentation;
       text('[data-report-title]',view?.title||'发布测试报告');
       text('[data-report-owner]','测试版本：'+(view?.test_versions?.join('；')||'未获取')+'\n执行人：'+(view?.owner||snapshot.owner_display_name||'未记录')+(view?.time_range?'\n测试时间：'+view.time_range:''));
@@ -424,10 +494,21 @@
     function showRefreshError(message){refreshError=message;text('[data-report-message]',message);}
     async function refresh(force=false,method='GET'){
       // The parent supplies the visible-page timer; settled reports still check for delayed evidence.
-      if(!valid()||document.hidden||node.hidden||busy||(status==='not_requested'&&!force)||(!force&&Date.now()<nextRefreshAt))return;
+      if(!valid()||document.hidden||node.hidden||busy||status==='expired'||(status==='not_requested'&&!force)||(!force&&Date.now()<nextRefreshAt))return;
       busy=true;controller=new AbortController();const timeout=setTimeout(()=>controller.abort(),30000);
       try{
-        const data=await options.request(base+'/report'+(options.revision&&method==='GET'?'?'+new URLSearchParams({revision:options.revision}):''),{method,...(method==='POST'?{body:{}}:{}),signal:controller.signal});
+        let data;
+        try{data=await options.request(base+'/report'+(options.revision&&method==='GET'?'?'+new URLSearchParams({revision:options.revision}):''),{method,...(method==='POST'?{body:{}}:{}),signal:controller.signal});}
+        catch(error){
+          if(!valid()||error.status!==404||!options.revision||method!=='GET')throw error;
+          // An expired revision has no snapshot. Never display another revision instead.
+          const current=await options.request(base+'/report',{method:'GET',signal:controller.signal});
+          if(!valid())return;
+          if(current?.ok&&current.report?.ui_batch_id===options.batchId&&current.report.status==='expired'){
+            render({status:'expired',snapshot:null});return;
+          }
+          throw error;
+        }
         if(!valid())return;
         if(!data?.ok||!data.report)throw new Error(data?.error||'报告暂时不可用');
         if((linked&&data.report.ui_batch_id!==options.batchId)||
@@ -439,6 +520,7 @@
         if(refreshError&&node.querySelector('[data-report-message]').textContent===refreshError)text('[data-report-message]','');
         refreshError='';
         render(data.report);
+        if(status==='expired')return;
         try{await refreshProjectDefects(data.report.snapshot);}catch(error){if(valid())showRefreshError(error.message||'飞书缺陷状态暂不可用');}
         if(status==='not_requested'){await loadEvidence(force);}
         else try{await refreshDeliveries();}catch(error){if(valid())showRefreshError(error.message||'通知状态暂时不可用');}
@@ -447,7 +529,7 @@
     }
     function dispose(){if(!active)return;analysisView?.dispose();window.UiExecutionReplay?.close();active=false;controller?.abort();closePreview();node.replaceChildren();}
     node.querySelector('[data-report-replay]').onclick=()=>{
-      if(!valid()||status==='unavailable')return;
+      if(!valid()||status==='unavailable'||status==='expired')return;
       const artifacts=linkedArtifacts;
       const request=(path,init)=>linked&&path===base+'/evidence'?
         Promise.resolve({ok:true,artifacts}):options.request(path,init);
@@ -470,5 +552,5 @@
     });
     refresh();return {refresh,dispose};
   }
-  window.UiBatchReport={mount,precheckSummary};
+  window.UiBatchReport={mount,precheckSummary,exploration};
 })();

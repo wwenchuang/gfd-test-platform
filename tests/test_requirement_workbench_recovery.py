@@ -134,7 +134,10 @@ def test_never_recover_unscoped_input_change_or_active_selection(section):
     assert not jobs.can_resume_design_only(json.loads(section.rows()[0]['result']), jobs.TERMINAL_DUE)
 
 
-@pytest.mark.parametrize('changed', ['none','selection','role','audit'])
+@pytest.mark.parametrize('changed', [
+    'none','selection','role','audit','commit','link','receipt','stale','conflict',
+    'frames','audit_batch','rejected','unknown','first_read'
+])
 def test_http_to_worker_same_command_until_design_receipt(failed, monkeypatch, changed):
     """Real db, queue, HTTP approval handlers and worker. Only external I/O is stubbed."""
     import os
@@ -167,22 +170,42 @@ def test_http_to_worker_same_command_until_design_receipt(failed, monkeypatch, c
     calls = []
     def selected(*args):
         assert args[-1] == dict(revision=SECTION,frames=['2:1'])
+        if changed == 'frames' and not calls:
+            calls.append('frames')
+            raise TimeoutError()
         return flow.materials.FigmaDesign(links=[] if calls and changed == 'selection' else links)
     def generated(config,event,chosen):
         assert config['design_clarifications'] == NOTES and chosen == links
+        if changed == 'audit_batch' and not calls:
+            calls.append('audit_batch')
+            raise TimeoutError()
         calls.append('generated')
         if changed == 'role':
             failed.profile['is_superuser'] = False
         return dict(status='design_completed',source_id='source',design_id='run')
     def sync(cfg, story, policy, fields, headers, design, fetch):
         fetch()
+        if changed == 'first_read' and 'first_read' not in calls:
+            calls.append('first_read')
+            raise TimeoutError()
+        policy['_before_case_save']()
         calls.append('sync')
         url = 'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'
+        if changed == 'rejected':
+            raise PermissionError('permission_forbidden')
+        if changed in ('commit','unknown'):
+            raise TimeoutError()
         failed.item['fields'][1]['field_value'] = url
+        if changed in ('link','stale','conflict'):
+            raise InterruptedError('write_lost')
         return url
     def finish(cfg, story, name, node, fetch, headers):
         fetch()
         calls.append(node)
+        if changed == 'receipt':
+            failed.item['workflow_infos']['workflow_nodes'][0]['actual_finish_time'] = 123
+            failed.item['current_nodes'] = []
+            raise SystemExit('worker_lost')
         return 'completed'
     cases = dict(cases=[dict(id='C1',title='成功推送')],checks=dict(draft_complete=True),
                  coverage=dict(requirements=[dict(source='P1',case_ids=['C1'])]))
@@ -195,6 +218,71 @@ def test_http_to_worker_same_command_until_design_receipt(failed, monkeypatch, c
     monkeypatch.setattr(flow,'resolve_case_set',lambda *a:51)
     monkeypatch.setattr(jobs,'_sync_and_writeback',sync)
     monkeypatch.setattr(jobs,'_finish_node',finish)
+    def resume():
+        assert jobs.read('u', failed.key)['id'] == failed.key
+        with pytest.raises(ValueError):
+            jobs.confirm_figma_section('u',failed.key,rev,SECTION,['2:1'])
+        with jobs.designs._db() as db:
+            db.execute('UPDATE requirement_commands SET due=0 WHERE id=?',(failed.key,))
+        jobs.tick()
+        jobs.tick()
+        assert [r['id'] for r in failed.rows()] == [failed.key]
+    if changed == 'first_read':
+        jobs.tick()
+        assert saved()['delivery_checkpoint']['phase'] == 'reading'
+        resume()
+        assert calls == ['generated','first_read','sync','design']
+        assert saved()['status'] == 'completed'
+        return
+    if changed in ('frames','audit_batch'):
+        jobs.tick()
+        assert saved()['reason'] == 'TimeoutError'
+        resume()
+        assert calls == [changed, 'generated','sync','design']
+        assert saved()['status'] == 'completed'
+        return
+    if changed in ('commit','link','receipt','stale','conflict','rejected','unknown'):
+        if changed == 'receipt':
+            with pytest.raises(SystemExit):
+                jobs.tick()
+        else:
+            jobs.tick()
+        assert saved()['delivery_checkpoint']['case_id'] == 51
+        assert saved()['design']['design_id'] == 'run'
+        if changed == 'rejected':
+            assert failed.rows()[0]['due'] == jobs.TERMINAL_DUE
+            assert saved()['reason'] == 'permission_forbidden'
+            return
+        if changed == 'stale':
+            failed.data.clauses.append('新的规则')
+        url = 'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'
+        def readback(target, requirement, story_id, draft):
+            assert target['case_id'] == 51 and story_id == '71' and draft == cases['cases']
+            calls.append('readback')
+            if changed == 'unknown':
+                raise TimeoutError()
+            return None if changed == 'conflict' else url
+        monkeypatch.setattr(flow.agiletc, 'readback_bound_case', readback)
+        def link(*args, **kwargs):
+            assert kwargs.get('prior_url') == url and changed == 'commit'
+            failed.item['fields'][1]['field_value'] = url
+            calls.append('link')
+            return url
+        monkeypatch.setattr(jobs,'_sync_and_writeback',link)
+        resume()
+        if changed == 'unknown':
+            assert calls == ['generated','sync','readback']
+            assert saved()['status'] == 'command_blocked' and saved()['reason'] == 'TimeoutError'
+            return
+        assert calls.count('generated') == calls.count('sync') == 1
+        if changed in ('stale','conflict'):
+            assert saved()['status'] in ('design_inputs_changed','draft_writeback_conflict'), saved()
+            assert 'design' not in calls
+        else:
+            assert saved()['status'] == 'completed' and saved()['agiletc_url'] == url, saved()
+            assert calls.count('design') == calls.count('readback') == 1
+            assert calls.count('link') == int(changed == 'commit')
+        return
     jobs.tick()
     if changed == 'none':
         assert calls == ['generated','sync','design'], saved()
@@ -204,3 +292,45 @@ def test_http_to_worker_same_command_until_design_receipt(failed, monkeypatch, c
     else:
         assert calls == ['generated'], saved()
         assert saved()['status'] in {'design_inputs_changed','prd_design_coverage_pending','command_blocked'}
+
+
+@pytest.mark.parametrize('replacement', ['alternate', None])
+def test_interrupted_delivery_pins_original_review(version, monkeypatch, replacement):
+    run, saved, item, _, calls, _, _ = version
+    saved.update(run())
+    assert saved['review_node_id'] == 'review'
+    saved.pop('review_node')
+    saved.pop('design_node')
+    saved['delivery_checkpoint'] = dict(phase='submitted', review_node_id='review', case_id=51)
+    review = item['workflow_infos']['workflow_nodes'][1]
+    if replacement:
+        review['id'] = replacement
+    else:
+        item['workflow_infos']['workflow_nodes'].remove(review)
+        item['current_nodes'] = []
+    calls.clear()
+    result = run()
+    assert result['status'] == 'case_review_node_unverified' and not calls
+    assert result.get('review_node_id', 'review') == 'review'
+
+
+@pytest.mark.parametrize('position', ['editor_read', 'second_read', 'edit'])
+def test_editor_records_attempt_only_before_sending(monkeypatch, position):
+    from test_agiletc_requirement_sync import cases, sample
+    connector = flow.agiletc
+    events = []
+    def emit(*args):
+        events.append('emit')
+        raise TimeoutError()
+    def connect(self):
+        if position == 'editor_read' or (events and position == 'second_read'):
+            raise TimeoutError()
+        events.append('connect')
+        return SimpleNamespace(on=lambda *args:None, disconnect=lambda:None, emit=emit), sample()
+    monkeypatch.setattr(connector.Editor, '_connect', connect)
+    monkeypatch.setattr(connector, '_verified_bound_case', lambda *a: {'productLineId':1})
+    with pytest.raises(TimeoutError):
+        connector.sync_bound_case(dict(case_id=51, username='qa'), 'url', '71', cases(),
+                                  before_save=lambda:events.append('attempt'))
+    assert events == {'editor_read': [], 'second_read': ['connect'],
+                      'edit': ['connect','connect','attempt','emit']}[position]

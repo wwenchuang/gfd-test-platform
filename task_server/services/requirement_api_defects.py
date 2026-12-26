@@ -9,7 +9,7 @@ from urllib.parse import urlencode, urlsplit
 
 from . import feishu_project_defects as delivery, requirement_api_joint as joint
 from .feishu_requirement_sync import _value
-from .requirement_api_scenarios import assertion_indices, safe_comparison, validate_scenarios
+from .requirement_api_scenarios import assertion_indices, safe_comparison, validate_scenarios, requires_same_order
 from .requirement_defect_retest import read_issue
 from .ui_execution_contract import require_ui_actor
 
@@ -38,6 +38,9 @@ def _evidence(result, case_id):
         if any(outcome[k] != v for k, v in scenario.items()) or outcome["status"] not in ("PASSED", "FAILED"):
             raise ValueError()
         if outcome["status"] == "FAILED":
+            if requires_same_order(scenario):
+                # Historical eligibility only verified the API assertion, not the UI order.
+                raise ValueError()
             failed.append(outcome)
     if not failed or sorted(case["failed_scenario_ids"]) != sorted(s["id"] for s in failed):
         raise ValueError()
@@ -210,9 +213,17 @@ def _reserve(db, key, binding, proof):
                 raise ValueError("defect_report_changed")
 
 
-def _confirm(db, key, binding, issue, proof, origin):
+def _confirm(db, key, binding, issue, proof, origin, *, recovered=None):
     with db:
         db.execute("BEGIN IMMEDIATE")
+        if recovered is not None:
+            # A concurrent submit may already have recorded an ID. Never replace it.
+            if not db.execute("""UPDATE ui_defect_receipts SET issue_id=?,status='submitted',detail=''
+                      WHERE tracking_key=? AND title=? AND description=?
+                      AND ((status='receipt_unknown' AND issue_id IS NULL) OR (status='submitted' AND issue_id=?))
+                      AND EXISTS(SELECT 1 FROM api_defect_origins WHERE tracking_key=? AND proof_sha256=?)""",
+                              (issue, key, recovered["title"], recovered["description"], issue, key, proof)).rowcount:
+                raise ValueError("defect_report_changed")
         changed = db.execute("""UPDATE api_defect_confirmations SET verified_issue_id=?
                   WHERE tracking_key=? AND binding=? AND (verified_issue_id IS NULL OR verified_issue_id=?)
                   AND EXISTS(SELECT 1 FROM ui_defect_receipts WHERE tracking_key=? AND issue_id=? AND status='submitted')""",
@@ -259,15 +270,60 @@ def read_origin(actor, result, execution_case_id, issue_id):
         return missing
 
 
-def submit(actor, result, execution_case_id, fingerprint):
-    """Recheck the exact preview and recover lost receipts without a second creation."""
+def _checked_preview(actor, result, execution_case_id, fingerprint):
     prepared = _prepare(actor, result, execution_case_id)
     if not prepared:
-        return dict(status="configuration_required")
-    config, key, binding, requirement, draft, origin = prepared
+        return None
+    draft = prepared[4]
     if (not isinstance(fingerprint, str) or not fingerprint.isascii()
             or not hmac.compare_digest(fingerprint, draft["fingerprint"])):
         raise ValueError("defect_report_changed")
+    return prepared
+
+
+def recheck(actor, result, execution_case_id, fingerprint):
+    """Only reconcile a recorded attempt. Never reserve, assign or create a ticket."""
+    prepared = _checked_preview(actor, result, execution_case_id, fingerprint)
+    if not prepared or delivery.project.missing_credentials():
+        return dict(status="configuration_required")
+    config, key, binding, requirement, draft, origin = prepared
+    pending = dict(draft, status="receipt_unknown")
+    proof = joint._sha([binding, origin])
+    path = delivery.UiExecutionStore().path
+    if not path.is_file():
+        return pending
+    with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=3)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='api_defect_origins'").fetchone():
+            return pending
+        row = db.execute("""SELECT r.issue_id FROM ui_defect_receipts r
+                         JOIN api_defect_confirmations a USING(tracking_key)
+                         JOIN api_defect_origins o USING(tracking_key)
+                         WHERE tracking_key=? AND a.binding=? AND o.proof_sha256=?
+                         AND r.title=? AND r.description=?
+                         AND ((r.status='receipt_unknown' AND r.issue_id IS NULL)
+                              OR (r.status='submitted' AND r.issue_id IS NOT NULL))""",
+                         (key, binding, proof, draft["title"], draft["description"])).fetchone()
+        if not row:
+            return pending
+        issue = row[0]
+        if issue is None:
+            try:
+                issue = delivery._find_issue(config, draft["title"], delivery.project.project_headers())
+            except (delivery.project.ProjectUnavailable, delivery.project.ProjectRejected):
+                return pending
+        if (type(issue) is not int or not 0 < issue < 2**63
+                or not _verified(config, issue, requirement["requirement_id"], draft)):
+            return pending
+        _confirm(db, key, binding, issue, proof, origin, recovered=draft)
+        return _verified_receipt(config, issue)
+
+
+def submit(actor, result, execution_case_id, fingerprint):
+    """Recheck the exact preview and recover lost receipts without a second creation."""
+    prepared = _checked_preview(actor, result, execution_case_id, fingerprint)
+    if not prepared:
+        return dict(status="configuration_required")
+    config, key, binding, requirement, draft, origin = prepared
     with closing(delivery._connect()) as db:
         # Preserve separate milestones for Feishu accepting a creation request
         # and us reading back its exact project, issue, requirement and evidence.

@@ -23,11 +23,8 @@ def _serve(handler, operation, *, image=False, download=False, code=200, authori
     try:
         value=operation(*actor)
         if isinstance(value, dict) and any(key in value for key in ("joint_api", "lifecycle_execution", "qa_report", "_joint_reservation", "api_design")):
-            from task_server.services.requirement_joint import display
-            profile = design.identity.get_access_profile(actor[1]) or {}
-            details = profile.get("user_id") == actor[0] and (
-                profile.get("is_superuser") or "api.view" in (profile.get("permissions") or []))
-            value = display(value, details=details)
+            from task_server.services.requirement_joint import display_for_actor
+            value = display_for_actor(value, *actor)
     except AccessDenied:
         handler._json({'ok': False, 'error': '应用超出当前账号的查看范围'}, 403)
         return
@@ -115,7 +112,7 @@ def register_routes(route_get,route_post):
             from task_server.services import requirement_version_report
 
             body = handler._body()
-            _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle'))
+            _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle', 'lookup_design', 'version_choices'))
             preview = body.get('preview', False)
             if type(preview) is not bool:
                 raise ValueError('预览参数无效')
@@ -135,6 +132,17 @@ def register_routes(route_get,route_post):
                 return {'status': 'project_not_configured'}
             if not configs:
                 return {'status': 'project_not_configured'}
+            if 'version_choices' in body and ('version_case_design' not in body or
+                    not isinstance(body['version_choices'], list) or full_lifecycle):
+                raise ValueError('请从候选需求选择一个规划版本')
+            if 'lookup_design' in body:
+                if body['lookup_design'] is not True or set(body) != {'command','lookup_design'}:
+                    raise ValueError('查找飞书需求不能同时提交任务')
+                from task_server.services.requirement_version_case_design import lookup_design
+                try:
+                    return lookup_design(owner, configs, body['command'])
+                except (RuntimeError, OSError):
+                    return {'status':'feishu_unavailable','matches':[]}
             if 'version_case_design' in body:
                 if preview:
                     raise ValueError('请从版本需求卡片提交用例设计')
@@ -142,7 +150,8 @@ def register_routes(route_get,route_post):
 
                 try:
                     return start(owner, configs, body['command'], body['version_case_design'],
-                                 full_lifecycle=full_lifecycle)
+                                 full_lifecycle=full_lifecycle,
+                                 **({'version_choices':body['version_choices']} if 'version_choices' in body else {}))
                 except (RuntimeError, OSError):
                     return {'status': 'feishu_unavailable'}
             from task_server.services.requirement_command_jobs import COMMAND_ACTIONS, enqueue, preview_materials
@@ -186,6 +195,31 @@ def register_routes(route_get,route_post):
                            resume_completed_design=bool(design_flow.get('finish_review_node')),
                            resume_unsynced_description=rule.get('description_design') is True) if actionable else result
         _serve(handler, inspect)
+
+    @route_get(BASE + '/design-tasks')
+    def design_tasks(handler, qs):
+        def recent(owner, username):
+            from task_server.services.requirement_command_jobs import recent_design_tasks
+
+            _params(qs, ())
+            return dict(items=recent_design_tasks(owner))
+        _serve(handler, recent)
+
+    @route_get(BASE + '/audit-index')
+    def audit_index(handler, qs):
+        def index(owner, username):
+            from task_server.services import requirement_command_jobs as jobs, requirement_design_review as review
+
+            _params(qs, ('id', 'run'))
+            receipt = jobs.read(owner, qs['id'])
+            ref = receipt.get('design') or {}
+            if (not qs['run'] or ref.get('design_id') != qs['run'] or not ref.get('source_id')
+                    or receipt.get('status') == 'design_inputs_changed'):
+                raise design.Missing()
+            _, run = design.completed_design(owner, ref['source_id'], qs['run'])
+            reviewed = review.apply_decisions(run['result'], qs['run'], receipt)
+            return dict(id=qs['id'], run=qs['run'], items=review.rule_evidence(reviewed))
+        _serve(handler, index)
 
     @route_get(BASE + '/command')
     def requirement_command_status(handler, qs):
@@ -261,11 +295,11 @@ def register_routes(route_get,route_post):
             return confirm_figma_section(owner, body['id'], body['revision'], body['section_revision'], body['frames'])
         _serve(handler, confirm)
 
-    def api_defect(handler, qs, *, submit):
+    def api_defect(handler, qs, *, submit=False, recheck=False):
         def resolve(owner, username):
             from task_server.services.requirement_api_workbench import ticket
             _params(qs, ())
-            return ticket(current_actor(), handler._body(), submit=submit)
+            return ticket(current_actor(), handler._body(), submit=submit, recheck=recheck)
         _serve(handler, resolve)
 
     @route_post(BASE + '/command/api-defect-preview')
@@ -275,6 +309,10 @@ def register_routes(route_get,route_post):
     @route_post(BASE + '/command/api-defect-submit')
     def requirement_api_defect_submit(handler, qs):
         api_defect(handler, qs, submit=True)
+
+    @route_post(BASE + '/command/api-defect-recheck')
+    def requirement_api_defect_recheck(handler, qs):
+        api_defect(handler, qs, recheck=True)
 
     def confirm_prd_action(handler, *, publish):
         def confirm(owner, username):
@@ -289,6 +327,28 @@ def register_routes(route_get,route_post):
                                         finish_review=body.get('finish_review', False))
             return confirm_prd_only(owner, body['id'], body['revision'])
         _serve(handler, confirm)
+
+    @route_post(BASE + '/command/check-design-gaps')
+    def requirement_check_design_gaps(handler, qs):
+        def submit(owner, username):
+            from task_server.services.requirement_command_jobs import check_saved_gaps
+            body = handler._body()
+            _params(body, ('id','run'))
+            if not all(isinstance(body[k],str) and body[k] for k in ('id','run')):
+                raise ValueError('请选择原用例任务')
+            return check_saved_gaps(owner, body['id'], body['run'])
+        _serve(handler, submit)
+
+    @route_post(BASE + '/command/confirm-design-gaps')
+    def requirement_confirm_design_gaps(handler, qs):
+        def submit(owner, username):
+            from task_server.services.requirement_command_jobs import confirm_design_gaps
+            body = handler._body()
+            _params(body, ('id','revision','accept_uncovered'))
+            if body.get('accept_uncovered') is not True or not isinstance(body['id'],str) or len(body['id'])!=64:
+                raise ValueError('请先核对未覆盖项并确认仅同步设计')
+            return confirm_design_gaps(owner, body['id'], body['revision'])
+        _serve(handler, submit)
 
     @route_post(BASE + '/command/confirm-prd-only')
     def requirement_confirm_prd_only(handler, qs):

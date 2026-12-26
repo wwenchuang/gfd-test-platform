@@ -120,3 +120,106 @@ def test_lifecycle_uses_its_original_job_and_hides_design_without_api_access(sto
     code,result=story.call('read')
     assert code==200 and 'api_design' not in result and 'api_cases' not in str(result)
     assert story.call()[0]==403
+
+
+def test_recheck_requires_an_existing_attempt_and_original_preview(story):
+    draft = story.call()[1]
+    assert story.call('recheck')[0] == 400
+    assert story.call('recheck', fingerprint='a'*64)[0] == 400
+    body = dict(fingerprint=draft['fingerprint'])
+    assert story.call('recheck', **body)[1]['status'] == 'receipt_unknown'
+    assert not story.flow.db.exists() and not story.flow.remote.calls
+    story.flow.remote.dev = []
+    assert story.call('submit', **body)[1]['status'] == 'owner_unresolved'
+    story.flow.remote.dev = ['user1']
+    story.flow.remote.calls.clear()
+    assert story.call('recheck', **body)[1]['status'] == 'receipt_unknown'
+    assert not story.flow.remote.calls
+
+
+@pytest.mark.parametrize('lost_id', [True, False])
+def test_recheck_verifies_exact_remote_evidence_and_recovers_local_receipt(story, lost_id):
+    from task_server.services import requirement_api_defects as tickets
+    from task_server.services.operation_attribution import current_actor
+
+    remote = story.flow.remote
+    remote.lose_id = lost_id
+    remote.alter = dict(fields=[])
+    draft = story.call()[1]
+    body = dict(fingerprint=draft['fingerprint'])
+    assert story.call('submit', **body)[1]['status'] == 'receipt_unknown'
+    if lost_id:
+        original, remote.issue = remote.issue, None
+        assert story.call('recheck', **body)[1]['status'] == 'receipt_unknown'
+        remote.issue, remote.ambiguous = original, True
+        assert story.call('recheck', **body)[1]['status'] == 'receipt_unknown'
+        remote.ambiguous = False
+    for mismatch in (dict(name='相似的其他失败'), dict(project_key='different'),
+                     dict(fields=[dict(field_key='story', field_value=42),
+                                  dict(field_key='evidence', field_value='other reason')])):
+        remote.alter = mismatch
+        assert story.call('recheck', **body)[1]['status'] == 'receipt_unknown'
+        assert story.call()[1]['status'] == 'receipt_unknown'
+    remote.alter = {}
+    for _ in range(2):
+        code, result = story.call('recheck', **body)
+        assert code == 200 and result['status'] == 'submitted' and result['issue_id'] == 871
+        assert story.call()[1] == result
+    assert tickets.read_origin(current_actor(), story.command['joint_api'], CASE, 871)['status'] == 'verified'
+    remote.alter = dict(fields=[])
+    assert story.call('recheck', **body)[1]['status'] == 'receipt_unknown'
+    assert len(creates(story.flow)) == len(story.work.dispatch) == 1
+
+
+@pytest.mark.parametrize('with_report', [True, False])
+def test_revoke_execution_access_strips_every_command_copy(story,monkeypatch,with_report):
+    from task_server.services import requirement_api_joint as joint, requirement_joint as controller
+    from task_server.api_testing.access import AccessDeniedError
+    raw = story.command['joint_api']
+    command = dict(story.command, full_lifecycle=True, lifecycle_execution=story.command, status='qa_completed')
+    command.pop('design')
+    if with_report:
+        command['qa_report'] = dict(requirement_id='42',planning_version_id='206',
+                                    joint_api=controller.public_result(raw,details=True))
+    story.save(intent='design_cases',result=command)
+    monkeypatch.setattr(joint,'_check_record',lambda *_: (_ for _ in ()).throw(AccessDeniedError()))
+    code,data=story.call('read')
+    assert code==200
+    assert 'api.view' in story.flow.profile['permissions']
+    for obj in [data,data['lifecycle_execution']] + ([data['qa_report']] if with_report else []):
+        assert obj['joint_api']==dict(status='api_failed')
+    assert CASE not in str(data) and RUN not in str(data) and 'api_cases' not in str(data)
+
+
+@pytest.mark.parametrize('revoked', ['api_projects','api_environments',None])
+def test_compact_receipt_rechecks_live_execution_project_and_environment(monkeypatch,revoked):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from task_server.api_testing import db
+    from task_server.api_testing.models.execution import ApiExecution
+    from task_server.api_testing.repositories.execution_repository import ExecutionRepository
+    scope=dict(api_projects=['project'],api_environments=['qa'])
+    if revoked:
+        scope[revoked]=[]
+    profile=dict(user_id='u',permissions=['api.view'],status='active',scope=scope)
+    monkeypatch.setattr(http.design.identity,'get_access_profile',lambda _:profile)
+    engine=create_engine('sqlite://')
+    with engine.begin() as connection:
+        for sql in ('CREATE TABLE api_executions(id TEXT,project_id TEXT,environment_revision_id TEXT)',
+                    'CREATE TABLE api_environment_revisions(id TEXT,environment_id TEXT)',
+                    'CREATE TABLE api_environments(id TEXT,project_id TEXT)',
+                    "INSERT INTO api_executions VALUES ('run','project','rev')",
+                    "INSERT INTO api_environment_revisions VALUES ('rev','qa')",
+                    "INSERT INTO api_environments VALUES ('qa','project')"):
+            connection.exec_driver_sql(sql)
+    monkeypatch.setattr(db,'_session_factory',lambda:sessionmaker(bind=engine))
+    monkeypatch.setattr(ExecutionRepository,'get_execution',lambda self,identifier:ApiExecution(id=identifier))
+    joint=dict(status='api_failed',api_execution_id='run',api_cases=[dict(name='private')])
+    data=dict(joint_api=joint,lifecycle_execution=dict(joint_api=joint),
+              qa_report=dict(joint_api=joint,scenario_matrix=dict(rows=[dict(title='private')])))
+    output=[]
+    http._serve(SimpleNamespace(_json=lambda payload,code:output.append(payload)),lambda *_:data,
+                authorize=lambda _:('u','qa'))
+    assert ('private' in str(output)) == (revoked is None)
+    assert ('api_execution_id' in str(output)) == (revoked is None)
+    assert 'private' in str(data)

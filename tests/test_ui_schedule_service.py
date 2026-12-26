@@ -369,3 +369,44 @@ def test_nightly_preflight_does_not_count_as_business_failure_or_leak_runner_out
         assert '业务执行 0 条' in run['reason'] and '后续回归未启动' in run['reason']
         if variant == 'missing-switches':
             assert 'H5 预发' in run['reason']
+
+
+def test_inspection_has_no_side_effects_and_rejects_stale_results(setup, monkeypatch):
+    base, request, profile, _ = setup
+    doc = schedules.save_schedule('ios', request)
+    before = sorted(base.rglob('*'))
+    checks = []
+    monkeypatch.setattr(schedules, '_check_manual_selection', checks.append)
+    check = schedules.inspect_schedule('ios',doc['version'])
+    assert check == dict(platform='ios', version=doc['version'], ready=True, case_count=1, deferred_count=1)
+    assert len(checks) == 1 and sorted(base.rglob('*')) == before
+    with pytest.raises(schedules.ScheduleError, match='version_changed'):
+        schedules.inspect_schedule('ios',request['version'])
+    profile['permissions'].remove('ui.execute')
+    with pytest.raises(AccessDenied):
+        schedules.inspect_schedule('ios',doc['version'])
+    assert len(checks) == 1
+
+
+def test_selection_reason_hides_errors():
+    from task_server.services.ui_schedule_results import _state
+    assert 'D53' in _state({'selection_error': '用例与所选平台或文件不匹配：D53 资料'})[1]
+    assert '资料' not in _state({'selection_error': '用例与所选平台或文件不匹配：D53 资料'})[1]
+    assert 'secret' not in _state({'selection_error': 'secret'})[1]
+
+
+def test_readiness_route(operation_server, identity_db, setup, monkeypatch):
+    from task_server import auth
+    server, _ = operation_server
+    identity, store = identity_db
+    monkeypatch.setattr(identity, 'get_access_profile', store.get_access_profile)
+    monkeypatch.setenv('UI_SIMPLE_FLOW_ENABLED', '1')
+    _, payload, _, _ = setup
+    create_member(store, scope={'ui_apps': [APP]})
+    activate(store)
+    token = auth.create_session_token('member')
+    monkeypatch.setattr(schedules, '_check_manual_selection', lambda doc: None)
+    monkeypatch.setattr(schedules, 'latest_selection', lambda doc: doc)
+    url = '/api/ui-schedules/ios/readiness?version=' + payload['version']
+    status, data = http_request(server, 'GET', url, token)
+    assert status == 200 and json.loads(data)['ready'] is True

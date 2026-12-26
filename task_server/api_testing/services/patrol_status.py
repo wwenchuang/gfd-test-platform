@@ -5,9 +5,10 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from .. import access
-from ..models.execution import ApiExecution, ApiExecutionEvent
+from ..models.execution import ApiExecution, ApiExecutionEvent, ApiExecutionCase
+from ..models.case import ApiBaseline, ApiCaseVersion
 from ..models.project import ApiProject
-from ..models.scheduled_job import ApiScheduledJob, ApiScheduledJobRun
+from ..models.scheduled_job import ApiScheduledJob, ApiScheduledJobRun, ApiScheduledJobTarget
 from ..repositories.execution_repository import ExecutionRepository
 from .scheduled_job_service import ScheduledJobInputError, ScheduledJobService, _next_cron_match, _parse_cron
 
@@ -67,6 +68,43 @@ def _run_status(session, run, now, stale_seconds):
     return "pending", "执行状态待核对"
 
 
+def _issue_reason(status, category, http_status, message):
+    # Only fixed labels cross the workbench boundary. No payload, URL or exception text.
+    if str(http_status) == '404':
+        return 'HTTP 404 · 核对接口路径和服务是否已发布'
+    if category == 'timeout':
+        return '请求超时 · 先查服务端处理记录，避免重复提交'
+    if 'Schema' in (message or ''):
+        return '响应结构不符 · 核对返回字段和测试前置条件'
+    if category == 'product_assertion':
+        return '业务结果不符合预期 · 查看失败步骤'
+    return '执行异常 · 查看执行记录' if status == 'BROKEN' else '执行失败 · 查看执行记录'
+
+
+def _issues(session, job, run):
+    c = ApiExecutionCase
+    result = c.sanitized_result
+    rows = session.execute(select(c.id, c.ordinal, c.status, c.failure_category,
+        result['response']['status_code'].as_string(), result['error_message'].as_string(),
+        c.case_version_id, ApiCaseVersion.case_id, c.environment_revision_id)
+        .join(ApiExecution, ApiExecution.id == c.execution_id)
+        .join(ApiCaseVersion, ApiCaseVersion.id == c.case_version_id)
+        .where(c.execution_id == run.id, c.status.in_(['FAILED','BROKEN']),
+               c.environment_revision_id == ApiExecution.environment_revision_id)
+        .order_by(c.ordinal)).all()
+    if not rows:
+        return []
+    active = {(r.case_id, r.environment_revision_id): r.case_version_id for r in session.execute(
+        select(ApiBaseline.case_id, ApiBaseline.environment_revision_id, ApiBaseline.case_version_id)
+        .join(ApiScheduledJobTarget, ApiScheduledJobTarget.target_id == ApiBaseline.id)
+        .where(ApiScheduledJobTarget.job_id == job.id, ApiScheduledJobTarget.target_type == 'baselines',
+               ApiBaseline.project_id == job.project_id, ApiBaseline.status == 'active'))}
+    return [dict(execution_case_id=key, ordinal=number, status=status,
+                 reason=_issue_reason(status, category, code, message),
+                 baseline_changed=active.get((case, env), version) != version)
+            for key,number,status,category,code,message,version,case,env in rows]
+
+
 def _job_status(session, job, actor, now, stale_seconds):
     scope = (ApiScheduledJobRun.job_id == job.id, ApiScheduledJobRun.trigger_type == "schedule",
              ApiExecution.project_id == job.project_id, access.resource_predicate(actor, ApiExecution))
@@ -108,6 +146,8 @@ def _job_status(session, job, actor, now, stale_seconds):
         totals = run.summary if isinstance(run.summary, dict) else {}
         if type(totals.get("total")) is int and totals["total"] >= 0:
             item["case_count"] = totals["total"]
+        if item['state'] == 'failed':
+            item['issues'] = _issues(session, job, run)
         notice = totals.get("agent_patrol")
         status = notice.get("调查状态") if isinstance(notice, dict) else None
         if status == "本次无失败":

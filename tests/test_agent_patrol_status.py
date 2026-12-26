@@ -7,7 +7,8 @@ import pytest
 
 from task_server.api_testing import access, http
 from task_server.api_testing.models.execution import ApiExecutionCase, ApiExecutionEvent
-from task_server.api_testing.models.scheduled_job import ApiScheduledJob, ApiScheduledJobRun
+from task_server.api_testing.models.scheduled_job import ApiScheduledJob, ApiScheduledJobRun, ApiScheduledJobTarget
+from task_server.api_testing.models.case import ApiBaseline
 from task_server.api_testing.services.scheduled_job_service import ScheduledJobService
 from tests.api_testing.test_scheduled_job_service import scheduled_factory, scheduled_records
 from tests.api_testing.test_http_contract import http_client
@@ -34,7 +35,7 @@ def _setup(api, monkeypatch):
     factory = api.factory
     engine = factory.kw["bind"]
     with engine.begin() as db:
-        for model in (ApiScheduledJob, ApiScheduledJobRun, ApiExecutionEvent):
+        for model in (ApiScheduledJob, ApiScheduledJobRun, ApiExecutionEvent, ApiScheduledJobTarget, ApiBaseline):
             columns = ", ".join(f'"{col.name}" {("TEXT" if col.key != "enabled" else "INTEGER")}'
                                 for col in model.__table__.columns)
             db.exec_driver_sql(f"CREATE TABLE {model.__tablename__} ({columns})")
@@ -234,3 +235,26 @@ def test_current_slot_and_durable_inspection_through_http(scheduled_factory, sch
     assert (row["execution_id"], row["inspected_execution_id"]) == (run_id, run_id)
     assert (row["state"], row["case_count"], row["investigation_status"]) == ("completed", 1, "not_needed")
     assert datetime.fromisoformat(row["inspected_at"]).tzinfo is not None
+
+
+def test_read_only_patrol_distinguishes_unavailable_path_timeout_and_schema():
+    from task_server.api_testing.services.patrol_status import _issue_reason
+    assert '404' in _issue_reason('FAILED','product_assertion',404,'private')
+    assert '避免重复提交' in _issue_reason('BROKEN','timeout',None,'private')
+    assert '结构' in _issue_reason('FAILED','product_assertion',200,'Schema')
+    assert 'private' not in _issue_reason('BROKEN','',None,'private')
+
+
+def test_failed_case_receipt_does_not_publish_raw_payload(patrol):
+    patrol.job()
+    rid = patrol.run('target', summary={'failed':1})
+    with patrol.factory.begin() as db:
+        case = db.query(ApiExecutionCase).filter_by(execution_id=rid).one()
+        case.status = 'FAILED'
+        case.sanitized_result = {'response':{'status_code':404,'body':'private-text'},'error_message':'private-text'}
+        key = case.id
+    row, = patrol.status()
+    assert row['issues'][0]['execution_case_id'] == key
+    assert '404' in row['issues'][0]['reason']
+    assert 'private-text' not in str(row)
+    assert not row['issues'][0]['baseline_changed']

@@ -189,7 +189,7 @@
       const platform = platformName[task.platform];
       run.setAttribute('aria-label',pending ? '核对上次 '+platform+' 手动执行' : '手动执行 '+platform+' 定时任务');
       run.disabled = !task.cases.some(c => !c.deferred) || submitting.has(task.platform) || !!draft?.saving;
-      card.querySelector('[role=status]').textContent = runMessages.get(task.platform) || '';
+      card.querySelector('[data-manual-status]').textContent = runMessages.get(task.platform) || '';
     }
     function updateSummary(card, task) {
       const active = task.cases.filter(c => !c.deferred).length;
@@ -276,13 +276,43 @@
         action.setAttribute('aria-label', (canEdit()?'编辑 ':'查看 ')+platformName[task.platform]+' 定时任务');
         action.disabled = draft?.platform === task.platform || !!draft?.saving;
         action.onclick = () => { if (confirmLeave()) open(task); };
+        if (canEdit() && hasPermission('ui.execute')) {
+          const inspect = appendText(actions, 'button', '检查能否执行');
+          inspect.type = 'button';
+          inspect.dataset.inspect = '';
+          inspect.className = 'btn-sm';
+          inspect.title = '只检查已保存的用例和手机，不启动回归';
+          const note = appendText(card, 'p', '');
+          note.setAttribute('role','status');
+          note.className = 'schedule-run-note';
+          inspect.onclick = async () => {
+            if (!alive() || inspect.disabled || !card.isConnected) return;
+            inspect.disabled = true;
+            note.dataset.check = 'checking';
+            note.textContent = '正在检查已保存的用例、手机连接和占用情况，不会启动回归…';
+            try {
+              const result = await request('/ui-schedules/'+task.platform+'/readiness?'+new URLSearchParams({version:task.version}));
+              if (!alive() || !card.isConnected) return;
+              const count = task.cases.filter(c => !c.deferred).length;
+              if (result.ready !== true || result.version !== task.version || result.platform !== task.platform ||
+                  result.case_count !== count || result.deferred_count !== task.cases.length-count || !count)
+                throw new Error('检查结果与当前计划不一致，请刷新后重试。');
+              const deferred = result.deferred_count ? '，另有 '+result.deferred_count+' 条暂缓' : '';
+              note.dataset.check = 'ready';
+              note.textContent = '当前预检通过 · '+count+' 条可执行'+deferred+'。未启动回归，定时执行前会再次检查。';
+            } catch (error) {
+              note.dataset.check = 'blocked';
+              if (alive() && card.isConnected) note.textContent = '预检未通过 · '+(error.message || '请稍后再试。');
+            } finally { inspect.disabled = false; }
+          };
+        }
         if (canEdit()) {
           const run = document.createElement('button'), status = document.createElement('p');
           run.dataset.run = '';
           run.type = 'button';
           run.className = 'btn-sm';
           run.onclick = () => manualRun(task);
-          status.setAttribute('role','status');status.className='schedule-run-note';
+          status.dataset.manualStatus = '';status.setAttribute('role','status');status.className='schedule-run-note';
           actions.append(run);
           card.append(status);
         }

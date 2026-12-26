@@ -479,7 +479,9 @@ def start(owner, username, sid, request_id, *, wait=False):
                        (rid,owner,sid,request_id,'running',time.time()))
             db.commit()
             try:
-                worker=threading.Thread(target=_generate,args=(owner,username,sid,rid,lock),daemon=True)
+                from .requirement_design_progress import bind_worker
+                target = bind_worker(_generate) if wait else _generate
+                worker=threading.Thread(target=target,args=(owner,username,sid,rid,lock),daemon=True)
                 worker.start()
             except Exception:
                 db.execute("UPDATE designs SET status='failed',finished=?,error=? WHERE id=? AND status='running'",

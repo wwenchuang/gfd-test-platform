@@ -426,3 +426,137 @@ def test_retest_backfill_requires_consistent_evidence_even_with_a_valid_archive(
     assert result["failed"] == 0
     assert result["added"] == int(change=='none')
     assert knowledge.list_items("me", ["demo.app"])["total"] == int(change=='none')
+
+
+def test_current_owner_only_live_advice_never_persists_or_scores(receipt, monkeypatch):
+    from task_server.services import delivery_knowledge as knowledge, business_line_service
+    from task_server.services.operation_attribution import actor_context
+    knowledge.capture_command("me", "a"*64)
+    actor = dict(kind="user", username="person", user_id="me")
+    profile = dict(user_id="me", status="active", permissions=["ui.view", "platform.configure"], scope={"ui_apps":"*"})
+    monkeypatch.setattr(design.identity, "get_access_profile", lambda _:profile)
+    monkeypatch.setattr(business_line_service, "configured_test_applications", lambda:[dict(package="demo.app", name="Demo")])
+    source = dict(title="保存图片", app="demo.app", version="rev2", prototypes=[], confirmed_source_ids=["P2"],
+                  requirement_ref=dict(source="feishu-project:demo", app_id="demo.app", requirement_id="72", revision="rev2"),
+                  clauses=[dict(id="P1", text="保存图片"), dict(id="P2", text="【补充确认】不显示保存成功提示")])
+    sid = design._store("me", source, {})
+    value = dict(status="completed", material_revision="rev2", planning_version_ids=["81"],
+                 design=dict(source_id=sid), design_sync_coverage={"matched": 0})
+    with design._db() as db:
+        db.execute("INSERT INTO requirement_commands VALUES (?,?,?,?,?,?,?)",
+                   ("b"*64, "me", json.dumps(["demo","demo.app"]), "72", "design_cases",
+                    json.dumps(value), jobs.TERMINAL_DUE))
+    def read():
+        with actor_context(actor):
+            return jobs.read("me","b"*64)
+    result = read()
+    advice = result["design_experience"]
+    assert advice["confirmed"] == [dict(source="P2", text="不显示保存成功提示")]
+    hit, = advice["suggestions"]
+    assert hit["story_id"] == "71" and "跨版本" in hit["applicability"]
+    assert "PRIVATE" not in str(result) and result["design_sync_coverage"] == {"matched": 0}
+    assert advice["conflicts"][0]["source"] == "P2" and "71" in advice["conflicts"][0]["historical_source"]
+    with design._db() as db:
+        assert "design_experience" not in db.execute("SELECT result FROM requirement_commands WHERE story='72'").fetchone()[0]
+    with design._db() as db:
+        db.execute("UPDATE requirement_commands SET result=? WHERE story='72'",
+                   (json.dumps(dict(value, status="design_inputs_changed", design_experience=advice)),))
+    assert "design_experience" not in read()
+    with design._db() as db:
+        db.execute("UPDATE requirement_commands SET result=? WHERE story='72'", (json.dumps(value),))
+    profile["status"] = "disabled"
+    assert "design_experience" not in read()
+    profile["status"] = "active"
+    item, = knowledge.list_items("me", ["demo.app"])["items"]
+    knowledge.withdraw("me", ["demo.app"], item["id"])
+    assert read()["design_experience"] == dict(confirmed=advice["confirmed"], suggestions=[], conflicts=[])
+    with design._db() as db:
+        db.execute("DELETE FROM sources WHERE id=?", (sid,))
+    assert "design_experience" not in read()
+
+
+def test_model_firmware_and_version_disambiguate_business_matches():
+    from task_server.services import delivery_knowledge as knowledge
+    question = "EP ONE 固件2.0.4 空打检测开关"
+    def score(title, version="81"):
+        return knowledge._relevance(knowledge._signals(question), dict(title=title, summary="空打检测开关", version=version), "81")
+    assert score(question) > score(question, "80")
+    assert score(question) > score("EP ONE 固件2.0.3 空打检测开关")
+    assert score(question) > score("AD5X 固件2.0.4 空打检测开关")
+    assert not knowledge._relevance(knowledge._signals(question), dict(title="EP ONE 固件2.0.4", summary="头像上传", version="81"), "81")
+
+
+def test_negated_history_never_supplies_generation_fragment(receipt):
+    from task_server.services import delivery_knowledge as knowledge
+    knowledge.capture_command("me", "a"*64)
+    ref = dict(source="feishu-project:demo", app_id="demo.app", requirement_id="72", revision="rev2")
+    source = dict(title="新版分享", app="demo.app", requirement_ref=ref,
+                  clauses=[dict(id="P1", text="不再显示保存成功提示")])
+    assert not knowledge.references("me", source)
+    assert knowledge._contradicts("红色常亮", "新固件故障 → 红色慢闪")
+    assert knowledge._contradicts("智能守护旧入口移除", "空打检测 → 保留智能守护旧入口")
+    assert not knowledge._contradicts("智能守护旧入口移除", "空打检测 → 首页保留空打检测开关")
+
+
+def test_different_firmware_only_supplies_advisory_context(receipt):
+    from task_server.services import delivery_knowledge as knowledge
+    ref = dict(source="feishu-project:demo", app_id="demo.app", requirement_id="72", revision="rev2")
+    source = dict(app="demo.app", requirement_ref=ref, title="EP ONE 固件2.0.3 新版分享",
+                  clauses=[dict(id="P1", text="显示保存成功提示")])
+    with design._db() as db:
+        draft = json.loads(db.execute("SELECT result FROM designs").fetchone()[0])
+        draft["cases"][0]["title"] = "EP ONE 固件2.0.3 保存图片"
+        db.execute("UPDATE designs SET result=?", (json.dumps(draft),))
+    knowledge.capture_command("me", "a"*64)
+    assert knowledge.references("me", source)
+    assert not knowledge.references("me", dict(source, title="EP ONE 固件2.0.4 新版分享"))
+
+
+@pytest.mark.parametrize("tail, supplement", [
+    ("不再显示保存成功提示", False), ("禁止再次显示保存成功提示", False),
+    ("显示保存成功提示是否可行？", False), ("固件2.0.5 不再显示保存成功提示", False),
+    ("不再显示保存成功提示", True), ("是否显示保存成功提示待确认", True),
+    ("固件2.0.5", True),
+])
+def test_long_prd_checks_full_matching_clause_and_all_confirmations(receipt, tail, supplement):
+    from task_server.services import delivery_knowledge as knowledge
+    knowledge.capture_command("me", "a"*64)
+    ref = dict(source="feishu-project:demo", app_id="demo.app", requirement_id="72", revision="rev2")
+    source = dict(app="demo.app", requirement_ref=ref, title="分享活动作品",
+                  clauses=[dict(id="P1", text="材料"*2100), dict(id="P2", text=tail)])
+    if supplement:
+        source["clauses"][1]["text"] = "显示保存成功提示"
+        source["clauses"].append(dict(id="P3", text="【补充确认】"+tail))
+        source["confirmed_source_ids"] = ["P3"]
+    assert not knowledge.references("me", source)
+
+
+@pytest.mark.parametrize("other", [
+    "新固件故障时红色慢闪", "适用机型 EP ONE", "适用固件 2.0.4.x", "适用新固件",
+])
+def test_ordinary_clause_elsewhere_can_invalidate_a_literal_match(other):
+    from task_server.services import delivery_knowledge as knowledge
+    rule = "故障时红色常亮"
+    hit = dict(title="灯语", summary="故障提示 → " + rule)
+    source = dict(title="固件灯语", clauses=[dict(id="P1", text=rule), dict(id="P2", text="材料"*2100)])
+    assert knowledge._safe_clause(source, hit, rule, []) == source["clauses"][0]
+    source["clauses"].append(dict(id="P3", text=other))
+    assert not knowledge._safe_clause(source, hit, rule, [])
+
+
+def test_model_and_firmware_in_separate_paragraphs_must_match_the_origin(receipt):
+    from task_server.services import delivery_knowledge as knowledge
+    with design._db() as db:
+        draft = json.loads(db.execute("SELECT result FROM designs").fetchone()[0])
+        draft["cases"][0]["title"] = "EP ONE 固件2.0.3 保存图片"
+        db.execute("UPDATE designs SET result=?", (json.dumps(draft),))
+    knowledge.capture_command("me", "a"*64)
+    ref = dict(source="feishu-project:demo", app_id="demo.app", requirement_id="72", revision="rev2")
+    source = dict(app="demo.app", requirement_ref=ref, title="新版分享",
+                  clauses=[dict(id="P1", text="EP ONE"), dict(id="P2", text="固件2.0.3"),
+                           dict(id="P3", text="显示保存成功提示")])
+    assert knowledge.references("me", source)
+    for text in ("机型 AD5X", "固件 2.0.5"):
+        source["clauses"].append(dict(id="P4", text=text))
+        assert not knowledge.references("me", source)
+        source["clauses"].pop()

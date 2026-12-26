@@ -112,7 +112,8 @@ def _design(db, owner, project, app, story, receipt):
     source, draft = json.loads(row["meta"]), json.loads(row["result"])
     draft = requirement_design_review.apply_decisions(draft, ref["design_id"], receipt)
     identity = source.get("requirement_ref") or {}
-    if (identity.get("source") != "feishu-project:" + project or identity.get("app_id") != app
+    if (designs._source_id(source) != ref["source_id"]
+            or identity.get("source") != "feishu-project:" + project or identity.get("app_id") != app
             or identity.get("requirement_id") != story or source.get("app") != app
             or not identity.get("revision") or identity.get("revision") != receipt.get("material_revision")
             or any(gap["code"] in QUALITY_GAPS | {"expectations_unresolved"}
@@ -424,25 +425,171 @@ def search(owner, app, question, *, project=None):
     return [row for _, row in sorted(hits, key=lambda e: -e[0])[:3]]
 
 
+def _safe_clause(source, hit, rule, confirmations):
+    # A substring may omit a negation, a condition, or a later exception. Ambiguous
+    # history stays visible in the workbench, never as a generation instruction.
+    occurrences = [c for c in source["clauses"] if rule in c["text"]]
+    if not occurrences or any(c["text"].strip().rstrip("。") != rule.rstrip("。") for c in occurrences):
+        return
+    # A separate section can qualify the entire requirement, even if it
+    # doesn't repeat the expected text. Check all sections for reversals
+    # and model/firmware boundaries, preserving the original clause breaks.
+    scope = [source["title"], *confirmations, *(c["text"] for c in source["clauses"])]
+    if any(_contradicts(text, hit["summary"]) for text in scope):
+        return
+    if any(re.search(r"待确认|待核实|尚未明确|是否|[?？]", text)
+           for text in (source["title"], *confirmations, rule)):
+        return
+    if any(a != b or len(a) > 1 for _, a, b in _conditions("。".join(scope), hit)):
+        return
+    return occurrences[0]
+
+
 def references(owner, source):
     """Only reuse reviewed rule text already present verbatim in this PRD."""
     ref = source.get("requirement_ref") or {}
     origin = ref.get("source") or ""
-    if not origin.startswith("feishu-project:") or source.get("app") != ref.get("app_id"):
+    if not designs._material_bucket(ref) or source.get("app") != ref.get("app_id"):
         return []
     clauses = source.get("clauses", [])
-    question = source["title"] + " " + " ".join(c["text"] for c in clauses)[:4000]
-    hits = search(owner, source["app"], question, project=origin.split(":", 1)[1])
+    ids = source.get("confirmed_source_ids") or []
+    confirmed = [c for c in clauses if c["id"] in ids and c["text"].startswith("【补充确认】")]
+    if [c["id"] for c in confirmed] != ids:
+        return []
+    confirmations = [c["text"].removeprefix("【补充确认】") for c in confirmed]
+    question = source["title"] + " " + " ".join(c["text"] for c in clauses)
+    with designs._db() as db:
+        hits = list(_ranked(db, owner, origin.split(":", 1)[1], source["app"], ref["requirement_id"], None, question))
     matches = []
     for hit in hits:
-        if hit["story_id"] == ref.get("requirement_id"):
-            continue
-        for rule in sorted(re.split(r"；| → |。用例断言 ", hit["summary"]), key=len, reverse=True):
+        # A past title or defect label is not an expectation.
+        expected = [pair.split(" → ", 1)[1] for pair in hit["summary"].split("；") if " → " in pair]
+        if hit["kind"] == "retest":
+            expected = hit["summary"].split("。用例断言 ", 1)[1:]
+        for rule in sorted(expected, key=len, reverse=True):
             if len(rule) < 4 or not _text(rule, 130):
                 continue
-            clause = next((c for c in clauses if rule in c["text"]), None)
+            clause = _safe_clause(source, hit, rule, confirmations)
             if clause:
                 matches.append(dict(id=hit["id"], source=clause["id"], excerpt=rule,
-                                    kind=hit["kind"], version_id=hit["version_id"]))
+                                    kind=hit["kind"], version_id=hit["version"]))
                 break
     return matches
+
+
+def _qualifiers(text):
+    text = unicodedata.normalize("NFKC", text).lower()
+    firmware = set(re.findall(r"\d+\.\d+\.\d+(?:\.[\dx]+)?", text))
+    firmware.update(re.findall(r"(?:新|旧|老)(?:版)?固件", text))
+    models = set(re.findall(r"epone|ad\d+[a-z]*|[a-z]{1,8}\d+[a-z]*", text.replace("ep one", "epone")))
+    return models, firmware
+
+
+def _signals(text):
+    models, firmware = _qualifiers(text)
+    terms = {t for t in _terms(text) if len(t) > 1 and not t.isdigit()
+             and t not in {"ep", "one", "固件", "机型", "版本", "epone"} | models}
+    return terms, models, firmware
+
+
+def _relevance(signals, card, version):
+    terms, models, firmware = signals
+    other, devices, builds = _signals(card["title"] + " " + card["summary"])
+    overlap = len(terms & other)
+    if not overlap or overlap < min(2, len(terms)):
+        return 0
+    return (overlap / (len(terms) + len(other)) + .25 * bool(models & devices)
+            + .25 * bool(firmware & builds) + .1 * (card["version"] == version))
+
+
+def _ranked(db, owner, project, app, story, version, question):
+    """Filter before ranking, then revalidate originals only until three live hits."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='delivery_knowledge'").fetchone():
+        return
+    candidates = db.execute("""SELECT * FROM delivery_knowledge WHERE owner=? AND project=? AND app=?
+        AND story<>? AND withdrawn=0 AND expires>? AND kind IN ('design','retest') ORDER BY created DESC,id""",
+        (owner, project, app, story, int(time.time())))
+    signals = _signals(question)
+    ranked = [(score, card) for card in candidates if (score := _relevance(signals, card, version))]
+    count = 0
+    for _, card in sorted(ranked, key=lambda item: -item[0]):
+        if _available(db, card):
+            yield card
+            count += 1
+            if count == 3:
+                break
+
+
+def _conditions(question, card):
+    models, firmware = _qualifiers(question)
+    devices, builds = _qualifiers(card["title"] + " " + card["summary"])
+    return (("机型", models, devices), ("固件", firmware, builds))
+
+
+def _applicability(question, card, version):
+    reasons = ["旧缺陷复测" if card["kind"] == "retest" else
+               "同版本相似需求" if version == card["version"] else "跨版本相似需求"]
+    for name, current, previous in _conditions(question, card):
+        if current or previous:
+            reasons.append(name + ("未明确" if not current or not previous else
+                           "一致" if current == previous else "不同"))
+    return "，".join(reasons) + "，仅供核对"
+
+
+def _contradicts(current, summary):
+    """Surface literal reversals for review, without deciding which condition applies."""
+    for part in re.split("；| → |。用例断言 ", summary):
+        for neg in ("不", "不再", "禁止", "取消", "不得", "无需"):
+            if len(part) >= 4 and (neg + part in current or
+                                  (part.startswith(neg) and part[len(neg):] in current and part not in current)):
+                return True
+    for subject, positive, negative in (
+        ("红色", "红色常亮", "红色慢闪"),
+        ("智能守护|旧入口", "保留|仍显示", "移除|删除|取消"),
+        ("首页.{0,10}开关", "保留|仍显示", "移除|删除|取消"),
+    ):
+        def has(text, action):
+            return any(re.search(subject, phrase) and re.search(action, phrase)
+                       for phrase in re.split("[。，,；]", text))
+        if ((has(current, positive) and has(summary, negative))
+                or (has(current, negative) and has(summary, positive))):
+            return True
+    return False
+
+
+def design_experience(db, row, receipt):
+    from . import business_line_service, confirmed_design_rules
+    from .operation_attribution import current_actor
+    if receipt.get("status") in ("design_inputs_changed", "command_blocked", "awaiting_materials"):
+        return
+    actor = current_actor()
+    owner, story = row["owner"], row["story"]
+    project, app = json.loads(row["config_key"])
+    version = _version(receipt)
+    revision = receipt.get("material_revision")
+    if (not version or not revision or actor.get("kind") != "user" or actor.get("user_id") != owner
+            or not designs.authorized(owner, actor.get("username"))
+            or not any(c["package"] == app for c in business_line_service.configured_test_applications())):
+        return
+    sid = receipt["design"]["source_id"]
+    source_owner, source = designs._source(db, owner, sid)
+    source.pop("id")
+    ref = source["requirement_ref"]
+    if (source_owner != owner or designs._source_id(source) != sid or source["app"] != app
+            or designs._material_bucket(ref) != ("feishu-project:" + project, app, story)
+            or ref["revision"] != revision):
+        return
+    notes = confirmed_design_rules.current_reminders(source, story, version, revision)
+    question = source["title"] + " " + " ".join(c["text"] for c in source["clauses"])
+    suggestions, conflicts = [], []
+    for card in _ranked(db, owner, project, app, story, version, question):
+        suggestions.append(dict(kind=card["kind"], story_id=card["story"], version_id=card["version"],
+                                title=card["title"], summary=card["summary"], source_url=card["url"],
+                                applicability=_applicability(question, card, version)))
+        for note in notes:
+            if _contradicts(note["text"], card["summary"]):
+                conflicts.append(dict(note, historical_source=f"{card['story']} · {card['version']}",
+                                      historical_text=card["summary"]))
+                break
+    if notes or suggestions:
+        return dict(confirmed=notes, suggestions=suggestions, conflicts=conflicts)

@@ -196,21 +196,37 @@ def compile_review(source, proposal, content, manifest, digest):
         targets = read_obligations(source, rules, reads)
     api_review = dict(reads=reads, targets=targets, unbound=set())
     result = compile_draft(draft)
-    audit = model._audit_embedded_prd(result, rules, engine, content)
+    from .requirement_design_progress import note
+    note('checking')
+    audit = model._audit_embedded_prd(result, rules, engine, content, recover_rows=not desktop)
     repairs = []
     if audit['completed'] and (audit['uncovered_rule_ids'] or audit['unsupported_cases']):
         try:
             criteria = json.loads(content[0]['text']).get('confirmed_criteria', ())
-            revised = model._repair_embedded_prd(draft, rules, audit, engine, criteria=criteria, source_content=content)
+            note('repairing')
+            revised = model._repair_embedded_prd(draft, rules, audit, engine, criteria=criteria,
+                                                 source_content=content, recovery=repairs if not desktop else None)
+            if revised == draft:
+                raise ValueError('empty_repair')
             candidate = compile_draft(revised)
-            fresh = model._audit_embedded_prd(candidate, rules, engine, content, unresolved=audit['unsupported_cases'])
+            model._check_repair_duplicates(result, candidate)
+            note('rechecking')
+            fresh = model._audit_embedded_prd(candidate, rules, engine, content,
+                                              unresolved=audit['unsupported_cases'], recover_rows=not desktop)
             verdict = model._repair_verdict(fresh, model._design_coverage_gaps(result, api_review=api_review),
                                              model._design_coverage_gaps(candidate, api_review=api_review))
+            if fresh['completed'] and not verdict['accepted']:
+                verdict['candidate'] = dict(case_count=len(candidate['cases']),
+                                            uncovered_rule_ids=fresh['uncovered_rule_ids'],
+                                            contested_case_ids=sorted(fresh['unsupported_cases']))
             repairs.append(dict(reason='PRD 覆盖缺口定向补写', request_id=fresh.get('request_id'), **verdict))
             if verdict['accepted']:
                 result, audit = candidate, fresh
-        except (KeyError, ValueError, RuntimeError, TimeoutError, OSError):
-            repairs.append(dict(reason='补写未通过校验，保留原审计异议', accepted=False))
+        except (KeyError, ValueError, RuntimeError, TimeoutError, OSError) as error:
+            code = str(error) if isinstance(error, ValueError) and str(error) in {
+                'duplicate_case', 'empty_repair', 'invalid_api_repair', 'model_call_budget'
+            } else type(error).__name__
+            repairs.append(dict(reason='补写未通过校验，保留原审计异议', accepted=False, error_code=code))
     model._record_api_gaps(result, api_review, audit=audit)
     result['evidence'] = dict(requested_model=engine, model='', request_id=audit.get('request_id',''),
         response_id='', usage={}, started_at=started, completed_at=datetime.now(timezone.utc).isoformat(),

@@ -88,6 +88,11 @@ done
 python3 "${SCRIPT_DIR}/static_evidence_guard.py" "${static_sources[@]}" || exit 79
 trap 'status=$?; if [ "${status}" -eq 79 ]; then exit 80; fi' EXIT
 
+# Validate the candidate against the saved schedules before replacing platform files.
+python3 -IB "${SCRIPT_DIR}/3d-daily/verify_pairs.py" \
+  "${SRC_DIR}/task_server/services/ui_case_platforms.py" \
+  "${APP_DIR}/deploy/3d-daily/ios-counterparts.json" /var/lib/midscene-ui-schedules
+
 if ! python3 - <<'PY' >/dev/null 2>&1
 import pypdf
 PY

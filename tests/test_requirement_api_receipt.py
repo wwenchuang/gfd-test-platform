@@ -106,3 +106,31 @@ def test_checked_failure_is_distinct_from_wrong_scope(receipt):
     result=read()
     assert result['status']=='api_failed' and result['api_evidence_verified'] is True
     assert result['api_cases'][0]['execution_case_id']==uid(30)
+
+
+def test_scenario_details_are_not_in_unprivileged_workbench_payload():
+    from task_server.services.requirement_joint import display
+    report = dict(joint_api=dict(status='api_failed'), scenario_matrix={'rows':[{'title':'private'}]})
+    assert 'private' not in str(display(dict(qa_report=report)))
+    assert 'private' in str(display(dict(qa_report=report), details=True))
+
+
+@pytest.mark.parametrize('declaration',[{'requires_same_order': True}, {'title':'同一订单只能入账一次'},
+                                        {'expected':'同单奖励仅发一次'}])
+def test_same_order_is_not_authorized_by_api_alone(declaration):
+    from task_server.services import requirement_joint as controller, requirement_qa_report as qa
+    scenario = dict(id='reward',status='PASSED',**declaration)
+    case = dict(execution_case_id='c1',status='PASSED',assertions_checked=3,scenarios=[scenario])
+    result = dict(status='api_passed',api_execution_id='run',api_job_id='job',api_evidence_verified=True,
+                  api_cases=[case],api_scenario_coverage=dict(total=1,passed=1,failed=0,unverified=0))
+    scope=dict(status='confirmed',api='required')
+    assert not qa._api_ready(scope,result)
+    assert controller.gate(result,{},'v')=='joint_api_blocked'
+    scenario.update(status='FAILED')
+    case.update(status='FAILED',defect_eligible=True,failed_scenario_ids=['reward'])
+    result.update(status='api_failed')
+    visible=controller.public_result(result,details=True)
+    assert visible['same_order_unverified'] is True
+    assert not visible['api_cases'][0]['defect_eligible']
+    assert visible['api_cases'][0]['scenarios'][0]['status']=='FAILED'
+    assert case['defect_eligible'] is True

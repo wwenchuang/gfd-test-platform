@@ -123,3 +123,41 @@ def apply_decisions(design, run, receipt):
         result['evidence'] = evidence
         evidence['audit_sha256'] = requirement_coverage.audit_fingerprint(result)
     return result
+
+
+def rule_evidence(design):
+    """Read-only rule index for the workbench. Never expose source or objection text."""
+    audit = (design.get('evidence') or {}).get('embedded_prd_audit')
+    if not isinstance(audit, dict):
+        return []
+    complete = requirement_coverage.audit_complete(design) and not audit.get('missing_rule_count')
+    cases = {c['id']: c for c in design.get('cases', ())}
+    locations = {}
+    for key, ids in ((audit.get('source_review') or {}).get('links') or {}).items():
+        if isinstance(ids, list) and re.fullmatch(r'P[1-9]\d*\.[1-9]\d*', key):
+            for rid in ids:
+                if isinstance(rid, str) and rid.startswith(key.partition('.')[0] + '-'):
+                    locations.setdefault(rid, []).append(key)
+    rows = []
+    for row in (design.get('coverage') or {}).get('requirements', ()):
+        rid, source = row.get('audit_rule'), row.get('source')
+        if not isinstance(rid, str) or not re.fullmatch(r'[PV][1-9]\d*-[1-9]\d*', rid) or rid.split('-')[0] != source:
+            continue
+        links, objections = [], []
+        if complete:
+            links = [cid for cid in row.get('case_ids', ()) if isinstance(cid, str)
+                     and re.fullmatch(r'[A-Za-z][A-Za-z0-9_-]{0,63}', cid)
+                     and source in cases.get(cid, {}).get('source_refs', ())
+                     and cid not in audit.get('unsupported_cases', {})]
+            if rid in audit.get('boundary_gaps', {}):
+                objections.append('boundary')
+            if rid in audit.get('api_evidence_gaps', {}) or rid in audit.get('pending_api_rules', ()):
+                objections.append('api')
+            if rid in audit.get('suspended_links', {}) or rid in audit.get('boundary_review', {}):
+                objections.append('disputed')
+            if not links and not objections:
+                objections.append('uncovered')
+        else:
+            objections.append('incomplete')
+        rows.append(dict(rule=rid, source=source, cases=links, locations=locations.get(rid, []), objections=objections))
+    return rows

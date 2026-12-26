@@ -176,6 +176,9 @@ def _joint_outcome(owner, project, story, version, declared, mobile, commands, r
             or checked.get('api_execution_type') != 'baseline_regression'
             or checked.get('api_execution_source') != 'baseline_regression'):
         return pending
+    from .requirement_api_scenarios import order_pending
+    if order_pending(checked):
+        return pending
     state = 'accepted' if checked['status'] == 'api_passed' else 'failed'
     return dict(status=state, api_execution_id=checked['api_execution_id'], regression_held=held)
 

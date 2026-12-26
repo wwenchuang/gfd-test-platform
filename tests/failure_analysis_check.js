@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { JSDOM } = require('../api-testing-ui/node_modules/jsdom');
+const { JSDOM } = require(require.resolve('jsdom',{paths:[__dirname+'/../api-testing-ui',__dirname]}));
 const tick = () => new Promise(setImmediate);
 const task = (extra = {}) => ({ id: 'task-1', source: 'ui', run_id: 'uib_example', status: 'completed',
   result: { summary: '请求超时，仍需核对服务日志', facts: [{ text: '响应耗时 30000ms', evidence_ids: ['trace-1'] }], hypotheses: [{ text: '可能是网关超时', evidence_ids: ['trace-1'] }], recommendations: [{ text: '核对该请求的网关日志', evidence_ids: ['trace-1'] }], missing_evidence: ['没有同环境成功记录'] },

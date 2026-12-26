@@ -3,7 +3,7 @@
   --desk-ink:#192840;
   --desk-muted:#576984;
   --desk-line:#dfe5ee;
-  --desk-blue:#2858ce;
+  --desk-blue:#076c62;
   --desk-soft:#edf3ff;
   --desk-canvas:#f4f6fa;
 }
@@ -109,7 +109,7 @@
 }
 #editor-area .ui-practice-page .ui-simple-heading [data-practice-create-case]::before {content:"＋";margin-right:6px}
 #editor-area .ui-practice-page :is(.workbench-command-form button[type=submit],.ui-simple-heading [data-practice-create-case],.workbench-project button.wb-download):hover:not(:disabled) {
-  background:#1e45ad
+  background:#07564d
 }
 #editor-area .ui-practice-page .workbench-command-examples {display:flex;align-items:center;gap:4px 18px;grid-column:2/-1}
 #editor-area .ui-practice-page .workbench-command-examples button {color:var(--desk-muted);border:0;background:none;padding:0;font-size:13px}
@@ -712,3 +712,171 @@
   min-height:28px; border:0; box-shadow:none; text-decoration:underline; text-underline-offset:3px; cursor:pointer;
 }
 #editor-area .ui-practice-page .wb-review-strip button.wb-api-jump:focus-visible {outline:2px solid currentColor}
+
+/* Evidence and progress on the original requirement command. */
+#editor-area .wb-intel-panel {
+  display:grid;gap:12px;flex:1 0 100%;grid-column:1/-1;width:100%;min-width:0;
+  padding:clamp(12px,2vw,22px);background:#fff;color:#192e46;border:1px solid #dfe6ef;
+  border-radius:14px;box-sizing:border-box;overflow-wrap:anywhere;font-size:14px;line-height:1.65;
+}
+#editor-area .wb-intel-panel :is(h3,p){margin:0;color:inherit}
+#editor-area .wb-intel-panel h3{font-size:17px}
+#editor-area .wb-intel-panel article{display:grid;gap:9px;min-width:0}
+#editor-area .wb-intel-panel .wi-note{border-radius:9px;padding:12px 14px;white-space:pre-line}
+#editor-area .wb-intel-panel .wi-blue{background:#eaf1ff;color:#2c5196}
+#editor-area .wb-intel-panel .wi-green{background:#e3f6f0;color:#0a665b}
+#editor-area .wb-intel-panel .wi-red{background:#ffedeb;color:#a4312b}
+#editor-area .wb-intel-panel .wi-amber{background:#fff1d9;color:#804c05}
+#editor-area .wi-events{display:grid;gap:0;list-style:none;margin:0;padding:0 0 0 10px;max-height:280px;overflow:auto}
+#editor-area .wi-events li{border-left:2px solid #d9e7e8;position:relative;padding:4px 16px 12px;display:flex;gap:5px 16px;justify-content:space-between;flex-wrap:wrap}
+#editor-area .wi-events li:before{content:'';position:absolute;left:-6px;top:11px;width:10px;height:10px;border-radius:50%;background:#20786f}
+#editor-area .wi-events li:last-child{border-color:transparent}
+#editor-area .wi-events small{color:#52667c;font-size:13px}
+#editor-area .wb-intel-panel summary{cursor:pointer;color:#0a675f;font-weight:650}
+#editor-area .wb-intel-panel details>article{padding:12px 4px;border-top:1px solid #dde6ed}
+#editor-area .wi-evidence{display:grid;gap:5px;max-height:420px;overflow:auto}
+#editor-area .wi-matrix>div>div{display:grid;grid-template-columns:minmax(0,2fr) repeat(3,minmax(0,1fr));gap:8px 12px;padding:13px 4px;border-top:1px solid #dfe7ed;align-items:center}
+#editor-area .wi-matrix>div>div:first-child{background:#f3f7fa;color:#496177;border:0}
+#editor-area .wi-matrix>div>div>small{grid-column:1/-1;color:#825016}
+#editor-area .wi-matrix>div>div>div>small{display:none}
+#editor-area .wi-matrix [data-outcome]{color:#546376;font-weight:600}
+#editor-area .wi-matrix [data-outcome=passed]{color:#07695f}
+#editor-area .wi-matrix [data-outcome=failed]{color:#af352b}
+#editor-area .wi-matrix [data-outcome=blocked]{color:#935310}
+#editor-area .wi-matrix a{text-decoration:underline;text-underline-offset:4px}
+@media(max-width:760px){
+#editor-area .wi-matrix>div>div{grid-template-columns:repeat(3,minmax(0,1fr))}
+#editor-area .wi-matrix>div>div>strong{grid-column:1/-1}
+#editor-area .wi-matrix>div>div:first-child{display:none}
+#editor-area .wi-matrix>div>div>div>small{display:block;color:#546376}
+}
+#editor-area .wi-explore{margin:12px 0;gap:8px}
+#editor-area .wi-explore button{justify-self:start;max-width:100%;background:#076c62;color:white;padding:9px 16px;border:0;border-radius:8px;white-space:normal}
+#editor-area .wi-explore>div{display:grid;gap:10px}
+#editor-area .wi-explore>div:empty{display:none}
+@media(max-width:760px){
+  #editor-area .ui-practice-page [data-entry=release] .wb-section-heading{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+  #editor-area .ui-practice-page [data-entry=release] .wb-section-heading>h2{grid-column:1/-1}
+}
+@media(min-width:1100px){
+  #editor-area .wb-intel-panel article:has(.wi-note){grid-template-columns:repeat(2,minmax(0,1fr))}
+  #editor-area .wb-intel-panel article:has(.wi-note)>:not(.wi-note){grid-column:1/-1}
+}
+
+/* Live task summary and the user's own, independently scrollable event history. */
+#editor-area .wi-live {
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:14px 16px;
+  border:1px solid #cce6e2;background:#f1faf8;border-radius:11px;color:#193951;line-height:1.55
+}
+#editor-area .wi-live strong {font-size:16px;overflow-wrap:anywhere}
+#editor-area .wi-tag {display:inline-flex;align-items:center;gap:7px;border-radius:18px;background:#d4f1e9;color:#086451;font-size:13px;font-weight:650;padding:3px 11px}
+#editor-area .wi-tag:before {content:'';width:7px;height:7px;background:currentColor;border-radius:50%}
+#editor-area .wi-live[data-tone=waiting] {background:#f3f7ff;border-color:#dae5fa}
+#editor-area .wi-live[data-tone=waiting] .wi-tag {color:#2853a1;background:#dfeaff}
+#editor-area .wi-live[data-tone=slow] .wi-tag {background:#fff0cd;color:#875112}
+#editor-area .wi-phase {font-weight:550}
+#editor-area .wi-timing {margin-left:auto;color:#425972;font-size:13px;font-variant-numeric:tabular-nums}
+#editor-area .ui-practice-page .workbench-command-links > ul.wi-materials {
+  display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding:0;list-style:none;margin:0
+}
+#editor-area .wi-materials li {font-size:13px;background:#fff3db;color:#80500b;padding:4px 10px;border-radius:6px}
+#editor-area .wi-materials li[data-ready=true] {color:#096756;background:#e4f6ef}
+#editor-area .wi-scope {color:#50637c;font-size:13px;margin:0}
+#editor-area .ui-practice-page .workbench-command-links:has(.wi-materials) {align-items:center}
+#editor-area .wi-head {display:flex;align-items:center;justify-content:space-between;gap:8px}
+#editor-area .ui-practice-page .wi-head button {font-size:13px;background:#f3f7ff;color:#244e99;border-color:#d7e3f9;min-height:32px}
+#editor-area .wb-intel-panel .wi-events {scrollbar-gutter:stable;overflow-anchor:none;overscroll-behavior:contain}
+#editor-area .wb-intel-panel .wi-events li:last-child strong {color:#086854}
+#editor-area .wb-intel-panel .wi-events li:last-child:before {box-shadow:0 0 0 4px #d6f4ed}
+#editor-area .wb-intel-panel .wi-events small {font-variant-numeric:tabular-nums}
+@media(max-width:640px) {
+  #editor-area .wi-live {padding:12px;gap:7px 10px}
+  #editor-area .wi-phase,#editor-area .wi-timing {width:100%;margin:0}
+  #editor-area .wi-live strong {flex:1}
+  #editor-area .wi-events small {width:100%}
+}
+
+/* Schedule cards use their own width, including when the left navigation is open. */
+#app .ui-schedules .schedule-cards {grid-template-columns:repeat(auto-fit,minmax(min(100%,450px),1fr));gap:18px;align-items:start}
+#app .ui-schedules .schedule-cards>article[data-platform] {
+  display:flex;flex-direction:column;min-width:0;gap:15px;padding:clamp(14px,1.6vw,24px);
+  border-radius:16px;box-shadow:0 3px 14px #1a335608;container-type:inline-size
+}
+#app .ui-schedules .schedule-cards :is(h2,h3,p,button) {margin:0}
+#app .ui-schedules .schedule-cards :is(.schedule-card-head,.schedule-card-meta,.schedule-latest header,.schedule-card-actions,.schedule-report-links,.schedule-counts) {
+  display:flex;flex-wrap:wrap;align-items:center;gap:8px;justify-content:space-between
+}
+#app .ui-schedules .schedule-card-head h2 {display:flex;align-items:center;gap:10px;font-size:19px}
+#app .ui-schedules .schedule-card-head h2:before {content:'';border:2px solid var(--schedule-accent);border-radius:4px;width:12px;height:19px;background:linear-gradient(var(--schedule-accent),var(--schedule-accent)) center bottom 2px/4px 2px no-repeat}
+#app .ui-schedules .schedule-card-head .schedule-time {font-size:22px;color:var(--schedule-accent);line-height:1.2}
+#app .ui-schedules .schedule-card-meta {margin-top:-7px}
+#app .ui-schedules .schedule-card-meta p {font-size:13px;line-height:1.55}
+#app .ui-schedules .schedule-cards .schedule-latest {
+  display:grid;gap:10px;background:#f6f9fe;padding:16px;border:1px solid #e3eaf5;border-radius:12px;min-width:0
+}
+#app .ui-schedules .schedule-cards h3 {font-size:15px;color:#213951;font-weight:650}
+#app .ui-schedules .schedule-latest p {font-size:13px;line-height:1.6}
+#app .ui-schedules .schedule-latest .schedule-reason {font-size:14px;font-weight:550;color:#263f5d}
+#app .ui-schedules .schedule-pill {display:inline-flex;gap:6px;align-items:center;white-space:nowrap;font-size:12px;font-weight:650;padding:3px 10px;border-radius:20px}
+#app .ui-schedules .schedule-pill:before {content:'';width:6px;height:6px;background:currentColor;border-radius:50%}
+#app .ui-schedules .schedule-cards :is(.schedule-report-links,.schedule-counts) {justify-content:flex-start}
+#app .ui-schedules .schedule-metric {display:flex;align-items:center;gap:6px;font-size:13px;color:var(--metric-color,#425473);background:white;padding:3px 10px;border-radius:7px}
+#app .ui-schedules .schedule-metric strong {font-size:18px}
+#app .ui-schedules .schedule-distribution {display:flex;gap:2px;height:5px;border-radius:6px;overflow:hidden}
+#app .ui-schedules .schedule-distribution span {background:var(--metric-color,#899dbc)}
+#app .ui-schedules .schedule-cards .schedule-latest .schedule-report-links a:any-link {padding:7px 12px;border:1px solid #ccdcf3;border-radius:8px;background:#fff;text-decoration:none;font-size:13px;font-weight:600}
+#app .ui-schedules .schedule-failures summary {cursor:pointer;font-size:14px;font-weight:600;line-height:1.8}
+#app .ui-schedules .schedule-failures ul {margin:8px 0 0;padding:0;list-style:none;max-height:298px;overflow:auto}
+#app .ui-schedules .schedule-failures li+li {margin-top:6px}
+#app .ui-schedules .schedule-cards .schedule-latest .schedule-failure-row {
+  display:grid;align-items:center;gap:9px;grid-template-columns:minmax(0,1fr) auto auto;
+  padding:10px;border:1px solid #dee7f4;text-decoration:none;border-radius:8px;font-size:13px;line-height:1.5;background:white;overflow-wrap:anywhere
+}
+#app .ui-schedules .schedule-cards .schedule-history-dates {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:6px;margin-top:10px}
+#app .ui-schedules .schedule-cards .schedule-history-dates button {
+  display:grid;justify-items:center;align-content:center;border:1px solid #dbe4f0;border-radius:9px;padding:8px 2px;
+  gap:4px;font:inherit;cursor:pointer;min-width:0;font-size:13px;line-height:1.4;font-variant-numeric:tabular-nums
+}
+#app .ui-schedules .schedule-cards .schedule-history-dates button[aria-pressed=true] {box-shadow:inset 0 0 0 1px #416cc4;background:#edf4ff}
+#app .ui-schedules .schedule-cards .schedule-card-actions {justify-content:flex-start;border-top:1px solid #e6edf6;padding-top:14px}
+#app .ui-schedules .schedule-cards .schedule-card-actions button {min-height:36px;font-size:13px;padding:6px 12px;border-radius:8px}
+#app .ui-schedules .schedule-cards .schedule-card-actions button[data-inspect] {background:#0a7064;color:#fff;border-color:#09675c;order:-1}
+#app .ui-schedules .schedule-cards .schedule-card-actions button[data-inspect]:hover {background:#08594d}
+#app .ui-schedules .schedule-cards .schedule-card-actions [data-run] {margin-left:auto;background:white;color:#354d70}
+#app .ui-schedules .schedule-cards .schedule-run-note:empty {display:none}
+#app .ui-schedules .schedule-cards .schedule-run-note:not(:empty) {padding:10px 12px;line-height:1.6;border-radius:9px}
+#app .ui-schedules .schedule-cards .schedule-run-note[data-check=ready] {background:#e5f6ef;color:#085f47}
+#app .ui-schedules .schedule-cards .schedule-run-note[data-check=blocked] {background:#fff4db;color:#774908}
+@container (max-width:390px) {
+  #app .ui-schedules .schedule-cards .schedule-history-dates {grid-template-columns:repeat(3,minmax(0,1fr))}
+  #app .ui-schedules .schedule-cards .schedule-card-actions button {flex:1 1 auto;padding-inline:8px}
+  #app .ui-schedules .schedule-cards .schedule-latest {padding:11px}
+  #app .ui-schedules .schedule-card-head h2 {font-size:16px}
+}
+
+#editor-area .wi-live[data-tone=blocked] {background:#fffbf1;border-color:#efdfbf}
+#editor-area .wi-live[data-tone=blocked] .wi-tag {background:#ffecc8;color:#874904}
+#editor-area [data-stage=design_failed] .wi-events li:last-child strong {color:#8d5008}
+#editor-area [data-stage=design_failed] .wi-events li:last-child:before {background:#ac640e;box-shadow:0 0 0 4px #ffefd2}
+#editor-area .wi-events li {margin:0;line-height:1.55}
+#editor-area .wi-events li:before {top:10px}
+#app .ui-schedules .schedule-distribution:has(> span:only-child) {display:none}
+
+#editor-area .workbench-command-links .wi-sync {
+  display:flex;align-items:center;justify-content:space-between;flex:1 1 100%;min-width:0;gap:16px;
+  padding:16px 18px;border:1px solid #eddbaf;border-radius:12px;background:#fffbf2;color:#35465c;
+  font-size:14px;line-height:1.6;overflow-wrap:anywhere
+}
+#editor-area .wi-sync strong {color:#754004;font-size:16px}
+#editor-area .wi-sync p {margin:4px 0 0}
+#editor-area .wi-sync p:empty {display:none}
+#editor-area .wi-sync summary {color:#174ea0;cursor:pointer}
+#editor-area .wi-sync ul {max-height:180px;overflow:auto;padding-inline-start:22px}
+#editor-area .ui-practice-page .workbench-command-links .wi-sync button {
+  flex:none;border:0;border-radius:9px;background:#096b63;color:white;font-weight:600;padding:11px 18px;min-height:44px;cursor:pointer
+}
+#editor-area .ui-practice-page .workbench-command-links .wi-sync button:hover {background:#07544e}
+#editor-area .ui-practice-page .workbench-command-links .wi-sync button:disabled {opacity:.65;cursor:wait}
+@media(max-width:760px) {
+  #editor-area .workbench-command-links .wi-sync {flex-direction:column;align-items:stretch;gap:10px;padding:12px}
+}

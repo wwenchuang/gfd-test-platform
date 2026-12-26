@@ -1,4 +1,4 @@
-"""Daily OPPO regression. Only the running platform may dispatch and claim Jobs."""
+"""Daily Android regression. Only the running platform may dispatch and claim Jobs."""
 import argparse
 from datetime import datetime, timedelta, timezone
 import fcntl
@@ -208,21 +208,35 @@ def trusted_actor():
     return actor
 
 
-def phone_target(expected=None):
-    from task_server.services import sonic_service
+def phone_target(expected=None, *, record=None):
+    from task_server.services import sonic_service, runner_service
     from task_server.services.ui_execution_catalog import get_ui_devices
     from task_server.services.ui_schedule_service import schedule_device_busy
+
+    def blocked(code):
+        if record is not None:
+            record['blockers'] = [code]
+        return None
+
     phone = expected['device_id'] if expected else PHONE
     devices = [d for d in get_ui_devices(None, APP)['devices'] if d['target']['device_id'] == phone
                and d['target']['platform'] == 'android' and d['connection_status'] != 'offline']
-    if (len(devices) != 1 or devices[0]['connection_status'] != 'ready'
-            or (expected and devices[0]['target'] != expected)):
-        return None
+    if not devices and expected:
+        runner = runner_service.list_runners().get(expected['runner_id'])
+        if not runner or not runner.get('online'):
+            return blocked('runner_offline')
+    if len(devices) != 1 or (expected and devices[0]['target'] != expected):
+        return blocked('device_not_found')
+    if devices[0]['connection_status'] != 'ready':
+        return blocked('device_not_ready')
     status = sonic_service.sonic_list_device_statuses(force=True)
-    if not status.get('__source__', {}).get('available') or status.get(phone, {}).get('usage_status') != 'idle':
-        return None
+    reason = sonic_service.device_occupancy_blocker(status, phone)
+    if reason:
+        return blocked(reason)
     if schedule_device_busy(phone):
-        return None
+        return blocked('device_queued')
+    if record is not None:
+        record.pop('blockers', None)
     return devices[0]['target']
 
 
@@ -303,7 +317,7 @@ def run_stages(record, path, phases, deadline):
         else:
             if now() >= deadline:
                 return 'dispatch_window_ended'
-            target = phone_target(record['target']) if record.get('schedule_digest') else phone_target()
+            target = phone_target(record['target'], record=record) if record.get('schedule_digest') else phone_target()
             if not target:
                 return 'skipped_phone_busy_or_unavailable_' + name
             if record.get('target') and target != record['target']:

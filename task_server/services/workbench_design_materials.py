@@ -60,7 +60,45 @@ def _document_links(cfg, item, policy):
     return list(dict.fromkeys([primary, *additional]))
 
 
+def description_source(cfg, item, policy=None):
+    """Only a missing document can fall back to the verified project's own description."""
+    if (cfg.get('mode') != 'development_design' or cfg.get('work_item_type_key') != 'story'
+            or (policy or {}).get('additional_prd_links') or (policy or {}).get('description_design')):
+        return False
+    fields = item.get('fields') or []
+    key = document_field(cfg, policy)
+    docs = [f for f in fields if isinstance(f, dict) and f.get('field_key') == key]
+    if len(docs) > 1:
+        raise ValueError('prd_document_field_unconfigured')
+    if docs:
+        raw = _value(fields, key) or _value(fields, key, rich_text=True)
+        if isinstance(raw, dict) and not any(raw.values()):
+            raw = None
+        if raw not in (None, '', []) and not (isinstance(raw, str) and not raw.strip()):
+            return False
+    if not _value(fields, 'description', rich_text=True):
+        return False
+    _scoped_id(cfg, item)
+    return True
+
+
+def _description(item):
+    raw = _value(item['fields'], 'description', rich_text=True)
+    if not isinstance(raw, str) or re.search(r'!\[[^\]]*\]\(|<img\b', raw, re.I):
+        raise ValueError('prd_document_description_incomplete')
+    lines = [s.strip() for s in raw.splitlines() if s.strip()]
+    if not lines or not any(not re.fullmatch(
+            r'待填(?:写)?|暂无|无|待补充|[-/—]+|https?://\S+|\[[^\]]*\]\(https?://[^)]*\)', s, re.I)
+            for s in lines):
+        raise ValueError('prd_document_required')
+    if any(len(s)>900 for s in lines) or len(lines)>feishu_wiki_acceptance.MAX_MATERIAL_CLAUSES:
+        raise ValueError('prd_document_size_limit')
+    return lines
+
+
 def document(cfg, item, policy=None):
+    if description_source(cfg, item, policy):
+        return _description(item)
     primary, *additional = _document_links(cfg, item, policy)
     clauses = feishu_wiki_acceptance.read_wiki_clauses(primary)
     for link in additional:
@@ -80,6 +118,8 @@ def _registered_story_prd(cfg, item, link):
 
 
 def document_material(cfg, item, policy=None):
+    if description_source(cfg, item, policy):
+        return feishu_wiki_acceptance.DocumentMaterial(_description(item))
     primary, *additional = _document_links(cfg, item, policy)
     policy = policy or {}
     large = policy.get("large_prd") is True
@@ -105,7 +145,8 @@ def document_material(cfg, item, policy=None):
 
 
 def approval_revision(item, prd, cfg, policy=None, *, images=()):
-    link = urlsplit(_document_link(cfg, item, policy))
+    link = urlsplit('description://feishu/description' if description_source(cfg, item, policy)
+                    else _document_link(cfg, item, policy))
     planning = _value(item["fields"], "planning_version")
     versions = sorted({str(value) for value in planning if type(value) in (str, int)}) if isinstance(planning, list) else []
     value = [str(item.get("id", "")), versions, link.netloc.lower(), link.path.rstrip("/"), prd]

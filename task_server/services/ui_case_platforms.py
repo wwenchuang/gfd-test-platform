@@ -3,10 +3,25 @@ import json
 from pathlib import Path
 
 
-_COUNTERPARTS = json.loads((Path(__file__).resolve().parents[2] /
-                            'deploy/3d-daily/ios-counterparts.json').read_text(encoding='utf-8'))
-_IOS_ORIGINS = {variant: original for original, variant in _COUNTERPARTS.items()
-                if variant and variant != original}
+def _bindings(published):
+    """Keep a released shared script available when adding a dedicated iOS revision."""
+    primary, origins = {}, {}
+    for original, value in published.items():
+        variants = value if isinstance(value, list) else [value]
+        if not variants or (isinstance(value, list) and variants[0] != original):
+            raise ValueError('invalid shared baseline')
+        primary[original] = variants[0]
+        for variant in variants:
+            if variant is None or variant == original:
+                continue
+            if not isinstance(variant, str) or not variant or variant in published or variant in origins:
+                raise ValueError('conflicting iOS baseline')
+            origins[variant] = original
+    return primary, origins
+
+
+_COUNTERPARTS, _IOS_ORIGINS = _bindings(json.loads((Path(__file__).resolve().parents[2] /
+                            'deploy/3d-daily/ios-counterparts.json').read_text(encoding='utf-8')))
 
 
 def platform_binding(asset):

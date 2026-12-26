@@ -260,6 +260,16 @@ window.WorkflowNavigation = (() => {
         }
       };
     }
+    const done=items.filter(e=>e.item.status==='done').length;
+    const stopped=items.filter(e=>e.item.status==='blocked').length;
+    const strip=element(summary,'div','','wi-distribution');
+    const ring=element(strip,'div',String(items.length),'wi-ring');
+    ring.setAttribute('aria-hidden','true');
+    const part=n=>100*n/items.length+'%';
+    ring.style.background='conic-gradient(#138273 '+part(done)+',#d59022 0 '+part(done+todo)+',#c64a51 0 '+part(done+todo+stopped)+',#dfe7ee 0)';
+    element(strip,'span','全部版本 · 我的需求','wi-label');
+    element(strip,'small','已完成 '+done+'　待处理 '+todo+'　受阻 '+stopped+'　其余 '+(items.length-done-todo-stopped));
+    summary.prepend(strip);
     summary.append(choices);
     if (!list || window.WorkflowTrace) return;
     if (!problems.length) element(list,'p','当前个人需求中未发现已关联的失败或受阻记录。');
@@ -373,6 +383,20 @@ window.WorkflowNavigation = (() => {
           const counts = [['passed','通过'],['failed','失败'],['blocked','受阻'],['timeout','超时'],['skipped','跳过'],['pending','未执行'],['cancelled','取消'],['interrupted','中断'],['queued','排队'],['running','执行中'],['cancelling','取消中'],['unknown','待核对']]
             .filter(([key])=>Number.isSafeInteger(run.counts?.[key]) && run.counts[key]>0)
             .map(([key,label])=>label+' '+run.counts[key]);
+          // A stopped batch can consist entirely of preflight attempts.
+          const bars = [['passed','#138273'],['failed','#bd4351'],['blocked','#cf861e'],['timeout','#cf861e'],
+            ...['skipped','pending','cancelled','interrupted','queued','running','cancelling','unknown'].map(k=>[k,'#ccd6e1'])];
+          if (['failed','passed'].includes(run.state) && counts.length &&
+              Object.keys(run.counts).every(k=>bars.some(([name])=>name===k)||run.counts[k]===0) &&
+              bars.every(([k])=>run.counts[k]==null || (Number.isSafeInteger(run.counts[k]) && run.counts[k]>=0))) {
+            const track=element(row,'div','','wi-track');
+            track.setAttribute('aria-hidden','true');
+            for(const [k,color] of bars) if(run.counts[k]>0) {
+              const bar=element(track,'i');
+              bar.style.flex=String(run.counts[k]);
+              bar.style.background=color;
+            }
+          }
           let countText;
           if(run.state==='passed' && counts.length===1 && run.counts?.passed>0) status.textContent=run.counts.passed+' 条通过';
           else if(counts.length) countText=element(row,'small',counts.join(' · '));
@@ -392,6 +416,82 @@ window.WorkflowNavigation = (() => {
       if(event.detail==='daily'||(event.detail==='home'&&!loaded&&!new URLSearchParams(location.search).has('version_report')))void read();
     });
     page.addEventListener('workbench:overview',()=>{if(!loaded)void read();});
+  }
+  function designTasks(page, runs) {
+    if (!hasPermission('platform.configure') || !hasPermission('ui.view')) return;
+    const profile=currentAccessProfile;
+    const box=element(runs.parentElement,'section','','wi-tasks');
+    box.setAttribute('aria-label','用例任务中心');
+    const header=element(box,'header');
+    element(header,'h3','用例任务中心');
+    const refresh=element(header,'button','刷新进度');
+    refresh.type='button';
+    const tabs=element(box,'div','','wi-tabs');
+    const state=element(box,'p','');
+    state.setAttribute('role','status');
+    const rows=element(box,'div');
+    let selected='全部', data=[], timer, generation=0, refreshed='';
+    const current=()=>page.isConnected && profile===currentAccessProfile &&
+      activeWorkflow==='ai_practice' && hasPermission('platform.configure') && hasPermission('ui.view');
+    const group=x=>['completed','qa_completed'].includes(x.status)?'已完成':
+      (x.status==='lifecycle_pending'||window.WorkbenchCompanion.designPending(x))?'处理中':
+      ['design_failed','design_inputs_changed','failed','agiletc_create_failed'].includes(x.status)?'异常':'待核对';
+    const labels={prd_design_coverage_pending:'核对用例覆盖',awaiting_design_confirmation:'选择设计材料',
+      prd_only_design_ready:'核对同步范围',design_inputs_changed:'材料已变化',design_failed:'生成受阻',
+      design_node_pending:'核对设计节点',agiletc_creation_pending:'核对用例集'};
+    function draw() {
+      rows.replaceChildren();
+      for (const tab of tabs.children) {
+        const key=tab.dataset.group;
+        tab.setAttribute('aria-pressed',String(key===selected));
+        tab.textContent=key+' '+data.filter(x=>key==='全部'||group(x)===key).length;
+      }
+      for (const x of data) {
+        if (selected!=='全部' && group(x)!==selected) continue;
+        const link=element(rows,'a');
+        link.href='?workbench_view=home&requirement_command='+x.id;
+        element(link,'strong',x.title||'用例设计 · '+x.id.slice(0,8));
+        const when=new Date(x.updated_at*1000);
+        element(link,'small',Number.isFinite(+when)?dueFormat.format(when):'更新时间待核');
+        element(link,'span',window.WorkbenchCompanion.designProgress(x)||labels[x.status]||group(x));
+        element(link,'b','查看任务 ›');
+      }
+      if (!refreshed) return;
+      const count=selected==='全部'?'个人用例任务 '+data.length+' 条':selected+' '+rows.childElementCount+' 条 · 共 '+data.length+' 条';
+      state.textContent=count+(data.length===20?'（最近 20 条）':'')+' · '+refreshed+' 更新';
+      if (!rows.childElementCount) element(rows,'p',data.length?'此分类暂无任务。':'暂无用例设计记录，可在工作台输入飞书需求。');
+    }
+    for (const key of ['全部','待核对','处理中','异常','已完成']) {
+      const tab=element(tabs,'button',key);
+      tab.type='button';
+      tab.dataset.group=key;
+      tab.onclick=()=>{if(current()){selected=key;draw();}};
+    }
+    async function load() {
+      clearTimeout(timer);
+      if (!current() || page.dataset.workbenchView!=='history') return;
+      const ticket=++generation;
+      refresh.disabled=true;
+      state.textContent='正在更新任务…';
+      try {
+        const reply=await apiRequest('/platform/requirement-design/design-tasks',{timeoutMs:8000});
+        if (!current() || ticket!==generation) return;
+        if (reply.ok===false || !Array.isArray(reply.items)) throw new Error();
+        data=reply.items.filter(x=>/^[a-f0-9]{64}$/.test(x?.id||''));
+        refreshed=dueFormat.format(Date.now());
+        draw();
+        if(data.some(x=>group(x)==='处理中')) timer=setTimeout(load,document.hidden?60000:12000);
+      } catch (_) {
+        if(ticket!==generation)return;
+        data=[]; refreshed=''; draw();
+        state.textContent='未能读取任务，请检查权限或刷新。';
+      } finally {if(ticket===generation)refresh.disabled=false;}
+    }
+    refresh.onclick=load;
+    page.addEventListener('workbench:section-selected',e=>{
+      if(e.detail==='history') void load();
+      else {generation++;clearTimeout(timer);}
+    });
   }
   function attach(page) {
     const extra=[];
@@ -434,6 +534,7 @@ window.WorkflowNavigation = (() => {
       work(page,runs,'ui_reports','真机执行记录','查看设备、执行批次与重试结果');
       if (hasPermission('api.view')) action(runs,'API 执行记录','查看请求、耗时和失败断言','/api-test/#/runs');
       work(page,runs,'ui_builds','发包与冒烟进度','按安装包核对自动测试进度');
+      designTasks(page,runs);
       work(page,runs,'agent_history','自动化运行记录','查看计划和运行过程');
       if (allowed('daily')) action(runs,'最近一次定时回归','按计划区分正式调度和手动测试',()=>open('daily'));
       const recent=page.querySelector('[aria-label="最近真机测试结果"]');

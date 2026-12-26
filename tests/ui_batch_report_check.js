@@ -454,3 +454,23 @@ test('linked form cannot confirm a missing expectation or a different failed ste
  assert.equal(panel.querySelector('button'),null);
  assert.match(panel.textContent,/核对/);
 });
+
+test('expired reports stop polling and expose no replay, retry or download',async t=>{
+ let n=0;
+ const f=setup(t, async()=>{n++;return {ok:true,report:{ui_batch_id:'uib_example',status:'expired',snapshot:null}};});
+ await tick();await tick();
+ assert.match(f.node.querySelector('[data-report-state]').textContent,/报告已过期/);
+ for(const el of f.node.querySelectorAll('[data-report-replay],[data-report-retry],[data-report-download],[data-report-copy]'))assert.ok(el.hidden);
+ f.w.Date.now=()=>Date.now()+50000;await f.view.refresh();assert.equal(n,1);
+});
+
+test('missing pinned revision only shows expiration for that same batch',async t=>{
+ for(const id of ['uib_example','uib_other']){
+  const f=setup(t,async path=>{
+   if(path.includes('?'))throw Object.assign(new Error('report_not_found'),{status:404});
+   return {ok:true,report:{ui_batch_id:id,status:'expired',snapshot:null}};
+  },{revision:'a'.repeat(64)});
+  await tick();await tick();
+  assert.equal(f.node.querySelector('[data-report-state]').textContent.includes('报告已过期'),id==='uib_example');
+ }
+});

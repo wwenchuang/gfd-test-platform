@@ -75,7 +75,8 @@ def validate_scenarios(rule):
     seen, checks = set(), set()
     approved = []
     for row in rows:
-        _require(isinstance(row, dict) and set(row) == _FIELDS)
+        _require(isinstance(row, dict) and (set(row) == _FIELDS or
+                 (set(row) == _FIELDS | {"requires_same_order"} and row["requires_same_order"] is True)))
         validate_design_item({k: row[k] for k in _DESIGN})
         for key, limit in (("id", 64), ("baseline_id", 128), ("assertion_path", 200)):
             _text(row[key], limit)
@@ -210,3 +211,61 @@ def results(plan, data):
                     row.update(assertion_actual=test.actual, assertion_expected=test.expected)
         cases.append(row)
     return dict(scenarios=cases, defect_eligible=eligible, failed_scenario_ids=failed_ids)
+
+
+def business_observations(plan, data):
+    """Read only reviewed JSONPath checks from the replayed, sanitized evidence.
+
+    No account/order values or digests are persisted in the report. Unreviewed
+    response fields, transport status and current wall time are never evidence.
+    """
+    specs = plan.get("assertion_specs") or []
+    rows = plan.get("scenarios") or []
+    if not rows:
+        return {}
+    keys = {"$.data.observedAtMs": "observed_ms",
+            "$.data.settlementDeadlineMs": "deadline_ms"}
+    fields = {}
+    for spec, record in zip(specs, data["assertions"]):
+        key = keys.get(spec["path"])
+        if not key or spec["type"] != "json_path" or record["passed"] is not True:
+            continue
+        # Time is dynamic. A replayed numeric bound also verifies its presence.
+        if ((spec["operator"] == "equals" and _digest(record["actual"]) == spec["expected_sha256"])
+                or (key.endswith("_ms") and spec["operator"] in ("greater_than", "less_than")
+                    and type(record["actual"]) is int and record["actual"] > 0)):
+            fields[key] = record["actual"]
+    indices = assertion_indices(specs, rows)
+    results = {}
+    for row in rows:
+        index = indices[row["assertion_path"]]
+        record = data["assertions"][index]
+        if specs[index]["operator"] == "equals" and safe_comparison(
+                row["assertion_path"], record["actual"], record["expected"]):
+            results[row["id"]] = dict(fields, actual=record["actual"], expected=record["expected"])
+    return results
+
+
+def requires_same_order(row):
+    """Only reviewed, explicit order linkage adds a cross-channel prerequisite."""
+    if not isinstance(row, dict):
+        return False
+    if row.get("requires_same_order") is True:
+        return True
+    steps = row.get("steps")
+    texts = [row.get(k) for k in ("title", "precondition", "expected")]
+    if isinstance(steps, list):
+        texts.extend(steps)
+    return any(isinstance(t, str) and re.search(r"(?<![不合])同(?:单(?!位|元)|(?:一[个笔张]?)?订单)|\bsame\s+order\b", t, re.I)
+               for t in texts)
+
+
+def order_pending(result):
+    """Neither the current mobile runner nor its archive provides verified order identity."""
+    if not isinstance(result, dict):
+        return False
+    cases = result.get("api_cases")
+    return result.get("same_order_unverified") is True or (
+        isinstance(cases, list) and any(requires_same_order(row) for case in cases
+                                       if isinstance(case, dict) and isinstance(case.get("scenarios"), list)
+                                       for row in case["scenarios"]))

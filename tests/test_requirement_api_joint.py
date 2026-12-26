@@ -576,3 +576,154 @@ def test_metadata_alone_is_not_a_requirement_assertion(path):
     case.assertions[-1].path = path
     with pytest.raises(ValueError):
         readonly_assertions(case, NS(method='GET', path='/balance', summary='查询'))
+
+
+@pytest.fixture
+def reward():
+    from task_server.services.requirement_api_design import _key
+    from task_server.services.requirement_qa_report import _phase
+    scenario = dict(title='种草激励同一订单仅入账一次', source_ref='P1', kind='consistency',
+                    precondition='已完成种草订单', steps=['查看奖励'], expected='奖励记录为一条')
+    item = dict(scenario, id=_key(scenario), assertion_path='$.data.rewardCount', baseline_id='base1',
+                status='FAILED', assertion_actual=0, assertion_expected=1, assertion_operator='equals')
+    sid, revision = 'a'*64, 'b'*64
+    draft = dict(cases=[dict(id='C1', api_scenarios=[scenario], scripts={'android':dict(ready=True, revision=revision)})])
+    case = dict(execution_case_id='ec1', status='FAILED', scenarios=[item], assertions_checked=3)
+    api_result = dict(status='api_failed', api_evidence_verified=True, api_execution_id='execution',
+                      api_job_id='job1', api_cases=[case])
+    build = dict(BUILD, source_id=sid)
+    batch_id = 'uib_'+'1'*32
+    cid = 'req-'+sid[:24]+'-C1-android'
+    attempt = dict(case_id=cid, case_revision=revision, platform='android', attempt_id='a1',
+                   status='passed', job_id='job', result={})
+    snapshot = dict(case_id=cid, case_revision=revision, source_hash=revision,
+                    metadata=dict(source_id=sid, design_case='C1', generated_plan='plan'))
+    batch = dict(ui_batch_id=batch_id, status='passed', execution_settled=True, owner_user_id='u', app_id='app',
+                 selection=dict(expected_build=build), case_attempts=[attempt], snapshots=[snapshot],
+                 finished_ns=5000000, report_revision='c'*64, report_status='ready')
+    phase = _phase('u','app','android',dict(id='54', package='app.android', version='2.0.6', code='61'),batch,batch_id)
+    platform = dict(platform='android', build_id='54', version='2.0.6', version_code='61', package='app.android',
+                    smoke=phase, regression=dict(status='not_run'))
+    report = dict(platforms=[platform], joint_api=api_result, accepted=False, requirement_id='42',
+                  planning_version_id='206', scope=dict(status='confirmed',required_platforms=['android','api'],api='required'))
+    run = dict(builds=[build], planning_version_ids=['206'], smoke=[dict(batches=[dict(platform='android',ui_batch_id=batch_id)])])
+    def compare():
+        from task_server.services.requirement_scenario_matrix import compare
+        return compare(report, run, draft, 'u', 'app', lambda identifier: batch)['rows'][0]
+    return NS(**locals())
+
+
+def test_same_material_design_and_attempt_required_before_comparing(reward):
+    row = reward.compare()
+    assert row['android'] == dict(status='passed',batch_id=reward.batch_id,attempt_id='a1')
+    assert row['ios']['status'] == 'not_applicable'
+    assert row['api'] == dict(status='failed',execution_id='execution',execution_case_id='ec1',actual=0,expected=1)
+    assert row['status'] == 'unverified' and '同一' in row['reason']
+    assert not reward.report['accepted']
+    reward.report['scope']['required_platforms'].append('ios')
+    assert reward.compare()['ios']['status'] == 'not_run'
+
+
+@pytest.mark.parametrize('change', ['source','revision','duplicate','batch','debug','title','stale','conflict'])
+def test_never_join_on_title_or_latest_run(reward,change):
+    if change == 'source':
+        reward.snapshot['metadata']['source_id']='e'*64
+    elif change == 'revision':
+        reward.snapshot['case_revision']='d'*64
+    elif change == 'duplicate':
+        reward.batch['case_attempts'].append(dict(reward.attempt,attempt_id='a2'))
+    elif change == 'batch':
+        reward.batch['ui_batch_id']='other'
+    elif change == 'debug':
+        reward.run['api_execution_type']='debug'
+    elif change == 'title':
+        reward.scenario['source_ref']='P2'
+    elif change == 'stale':
+        reward.batch['report_revision']='e'*64
+    else:
+        reward.platform['source_conflict']=True
+    row=reward.compare()
+    assert row['android']['status']=='unverified' and 'attempt_id' not in row['android']
+
+
+def test_preflight_is_not_business_failure(reward):
+    reward.attempt.update(status='failed', result={'business_executed':False})
+    reward.batch.update(status='failed')
+    reward.phase.update(status='preflight_blocked')
+    assert reward.compare()['android']['status']=='blocked'
+
+
+@pytest.mark.parametrize('actual,observed,deadline,status', [
+    (0, 20, None,'unverified'), (0, 19, 20,'unverified'), (0, 20, 20,'failed'),
+    (2, 15, 20,'failed'), (1, 19, 20,'passed'), (True, 20, 20,'unverified')])
+def test_reward_settlement_requires_fresh_observation(actual,observed,deadline,status):
+    from task_server.services.requirement_scenario_matrix import settlement
+    assert settlement(actual,observed,deadline)[0]==status
+
+
+@pytest.mark.parametrize('actual,observed,match', [
+    (0, 19, True), (0, 20, True), (1, 19, True), (2, 19, True), (2, 19, False)])
+def test_workbench_replays_same_order_without_submission(reward, work, monkeypatch, actual, observed, match):
+    from task_server.api_testing.executor import HttpExecutor, HttpResponseData
+    from task_server.services import requirement_api_workbench as wb, requirement_joint, ui_execution_service
+    case = _case()
+    case.assertions[-1].path = '$.data.rewardCount'
+    case.assertions[-1].expected = 1
+    fields = dict(accountScopeSha256='4'*64, orderScopeSha256='5'*64, observedAtMs=observed, settlementDeadlineMs=20)
+    case.assertions.extend(NS(type='json_path',path='$.data.'+k,operator='greater_than' if k.endswith('Ms') else 'equals',
+                              expected=0 if k.endswith('Ms') else v, enabled=True)
+                           for k,v in fields.items())
+    item = {k:v for k,v in reward.item.items() if k!='status' and (k=='assertion_path' or not k.startswith('assertion_'))}
+    rule = dict(RULE, scenarios=[item],material_source_id=reward.sid)
+    work.plan[:] = [wb.joint._plan_case('base1',case,NS(id='e1',method='GET',path='/balance'),[item])]
+    runtime = NS(secrets={},headers={},base_url_for=lambda _:RULE['base_url'],render=lambda value:value)
+    executor = HttpExecutor(NS(get_version=lambda _:case),NS(resolve_runtime=lambda *a,**kw:runtime))
+    body = dict(code=0,data=dict(fields,rewardCount=actual))
+    executor._request = Mock(return_value=HttpResponseData(200, {}, {},json.dumps(body),body,1,RULE['base_url']+'/balance'))
+    execution = executor.execute_case('v1','env-qa',{},joint_read_only=True)
+    work.evidence.clear()
+    work.evidence.update(execution.to_dict())
+    work.case.update(status=execution.status,failure_category=execution.failure_category)
+    pending=work.call(rule=rule,builds=reward.run['builds'])
+    work.done()
+    verified=work.call(pending,rule=rule,builds=reward.run['builds'])
+    assert verified['api_evidence_verified']
+    reward.run.update(joint_api=verified,joint_required=True)
+    reward.report.update(joint_api=requirement_joint.public_result(verified,details=True))
+    reward.attempt['result'].update(account_scope_sha256='4'*64,order_scope_sha256=('5' if match else '6')*64)
+    monkeypatch.setattr(wb.jobs,'read',lambda *_:dict(qa_report=deepcopy(reward.report)))
+    monkeypatch.setattr(wb.jobs.designs.identity,'get_access_profile',lambda _:work.profile)
+    monkeypatch.setattr(wb,'_exact_command',lambda *_:(dict(ROW,intent='run_tests'),reward.run))
+    monkeypatch.setattr(wb,'_policy',lambda *_:dict(joint_api=rule))
+    monkeypatch.setattr(wb,'_design',lambda *_:(dict(id=reward.sid,clauses=[dict(id='P1')]),reward.draft))
+    monkeypatch.setattr(ui_execution_service,'get_ui_batch',lambda *_:reward.batch)
+    value = wb.command_view('u','qa','report')['qa_report']
+    row,=value['scenario_matrix']['rows']
+    assert row['status']=='unverified', row  # Self-reported UI digests cannot prove an order.
+    assert row['api']['status']==('passed' if actual==1 else 'failed')
+    assert not value['joint_api']['api_cases'][0]['defect_eligible']
+    assert row['android']['attempt_id']=='a1'
+    assert '4'*64 not in json.dumps(value) and '5'*64 not in json.dumps(value)
+    assert not value['accepted'] and work.dispatch==['execution']
+    monkeypatch.setattr(wb.joint,'_check_record',Mock(side_effect=PermissionError()))
+    denied = wb.command_view('u','qa','report')['qa_report']
+    assert 'ec1' not in str(denied) and '种草' not in str(denied)
+    work.profile.update(is_superuser=False,permissions=[])
+    hidden=wb.command_view('u','qa','report')['qa_report']
+    assert 'scenario_matrix' not in hidden and work.dispatch==['execution']
+
+
+def test_empty_platform_slot_is_not_run_and_blocked_scope_is_not_a_test(reward):
+    from task_server.services.requirement_scenario_matrix import unavailable
+    reward.report['scope']['required_platforms'].append('ios')
+    reward.report['platforms'].append(dict(platform='ios', build_id=None, smoke=dict(status='not_run'),
+                                          regression=dict(status='not_run')))
+    assert reward.compare()['ios']==dict(status='not_run')
+    assert unavailable(dict(joint_api=dict(status='api_scope_unconfigured')))['counts']['blocked']==1
+
+
+def test_missing_permission_does_not_expose_saved_api_cases(reward,monkeypatch):
+    from task_server.services import requirement_api_workbench as wb
+    monkeypatch.setattr(wb.jobs,'read',lambda *_:dict(qa_report=reward.report))
+    monkeypatch.setattr(wb.jobs.designs.identity,'get_access_profile',lambda _:dict(user_id='u',permissions=[]))
+    assert 'ec1' not in str(wb.command_view('u','qa','report'))
