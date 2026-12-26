@@ -222,6 +222,25 @@ def test_description_and_below_threshold_approval_end_to_end(tmp_path,monkeypatc
         interrupted, due = tick(100)
         assert interrupted['reason']=='TimeoutError' and due != jobs.TERMINAL_DUE
         assert interrupted['design_gap_approval']==queued['design_gap_approval']
+        if partial:
+            # A first export mismatch must keep the submitted checkpoint. Only
+            # a fresh explicit click can resume the same approved design.
+            monkeypatch.setattr(flow.agiletc,'readback_bound_case',lambda *a:None)
+            stalled,due=tick(due)
+            assert due==jobs.TERMINAL_DUE and stalled['status']=='draft_writeback_conflict'
+            retry=jobs.read('user',key)['resume_design_delivery']
+            for changes in [dict(review_requested=True),dict(full_lifecycle=True),
+                            dict(delivery_checkpoint=dict(stalled['delivery_checkpoint'],phase='reading'))]:
+                assert not jobs._submitted_design_retry(dict(row,id=key,due=due,intent='design_cases'),dict(stalled,**changes))
+            with pytest.raises(designs.Missing):
+                jobs.confirm_design_gaps('other',key,retry)
+            resumed=jobs.confirm_design_gaps('user',key,retry)
+            assert resumed['delivery_checkpoint']==interrupted['delivery_checkpoint']
+            assert resumed['design_gap_approval']==queued['design_gap_approval']
+            with pytest.raises(ValueError):
+                jobs.confirm_design_gaps('user',key,retry)
+            monkeypatch.setattr(flow.agiletc,'readback_bound_case',lambda *a:url)
+            due=1000
         done, due = tick(due)
         assert due == jobs.TERMINAL_DUE
     else:

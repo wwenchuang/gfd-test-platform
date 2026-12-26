@@ -2219,15 +2219,18 @@ window.WorkbenchProject = (() => {
       const confirmed = !restricted && !notice && !result.preview && result.status === 'awaiting_design_confirmation' &&
         result.confirmation_revision && result.confirmation_revision === result.prd_only_revision;
       const state = result.design_progress;
+      const readbackPending = result.status === 'command_blocked' && result.reason === 'agiletc_persisted_readback_mismatch';
       const headline = [
         result.preview ? '预览' : '', result.title, ...(result.nodes || []),
         restricted ? '请核对原任务进度' : independent ? '独立接口执行，仅供参考，不计入需求联测。' :
           draftState || notice || window.WorkbenchCompanion.designProgress(result) ||
+          (result.resume_design_delivery ? '用例已提交，需核对 AgileTC 内容和飞书链接' : '') ||
+          (readbackPending ? 'AgileTC 导出内容与提交版本不一致，飞书回填待核对' : '') ||
           (result.status === 'prd_only_sync_queued' && result.design_gap_approval ? '已确认缺口，等待同步用例设计' : '') ||
           (result.manual_audit && result.design_gap_revision ? '草稿可手动同步，仍有内容待核对' : '') || designError || materialChoice ||
           lifecycleLabels[result.lifecycle_status] || messages[result.lifecycle_status] ||
           lifecycleLabels[result.status] || messages[result.status] || result.status,
-        draftState || notice || restricted || designError || window.WorkbenchCompanion.designReason(result.reason)
+        draftState || notice || restricted || designError || readbackPending || window.WorkbenchCompanion.designReason(result.reason)
           ? '' : result.status === 'design_node_pending' ? messages[result.reason] || result.reason : result.reason,
       ].filter(Boolean).join(' · ');
       const blocked = !restricted && !notice && !result.preview && !draftState &&
@@ -2269,9 +2272,32 @@ window.WorkbenchProject = (() => {
         window.WorkbenchCompanion.gapAction(links, result, apiRequest, reply => {
           if (!current() || ticket !== generation) return;
           const active = ++generation;
+          deliveryInProgress = result.id;
           render(reply);
           window.setTimeout(() => poll(result.id,active), 900);
         });
+        if (result.status === 'draft_writeback_conflict' && result.design_gap_approval &&
+            /^[a-f0-9]{64}$/.test(result.resume_design_delivery || '') && !result.agiletc_url) {
+          const retry = line(links, '核对原用例并继续回填飞书', 'button');
+          retry.type = 'button';
+          const note = line(links, '只核对已提交的用例集。一致后继续完成设计，不重新生成或建库，不覆盖其他链接。');
+          retry.onclick = async () => {
+            if (retry.disabled || ticket !== generation || !current()) return;
+            retry.disabled = true;
+            try {
+              const reply = await apiRequest('/platform/requirement-design/command/confirm-design-gaps',
+                {method:'POST', body:{id:result.id, revision:result.resume_design_delivery, accept_uncovered:true}});
+              if (!current() || ticket !== generation) return;
+              if (reply.id !== result.id || reply.status !== 'prd_only_sync_queued') throw new Error();
+              const active = ++generation;
+              deliveryInProgress = result.id;
+              render(reply);
+              window.setTimeout(() => poll(result.id,active),900);
+            } catch (_) {
+              if (current() && ticket === generation) note.textContent = '未能确认续办结果，请刷新原任务核对进度。';
+            }
+          };
+        }
         if (result.can_check_saved_gaps && result.design?.design_id) {
           const check = line(links, '核对原草稿能否同步（不重新生成）', 'button');
           check.type = 'button';
@@ -2621,6 +2647,7 @@ window.WorkbenchProject = (() => {
         }
       }
     }
+    let deliveryInProgress;
     async function poll(id, active) {
       if (!current() || !form.isConnected || active !== generation) return;
       let pending = true, fast = false;
@@ -2629,6 +2656,12 @@ window.WorkbenchProject = (() => {
         fast = window.WorkbenchCompanion.designPending(result);
         if (!current() || active !== generation) return;
         if (result.id !== id) throw new Error();
+        if (result.design_gap_approval && fast) deliveryInProgress = id;
+        if (deliveryInProgress === id && result.status === 'completed' && result.design_node === 'completed'
+            && !result.delivery_unverified && window.WorkbenchCompanion.validCaseUrl(result.agiletc_url)) {
+          deliveryInProgress = null;
+          panel.closest('.ui-practice-page')?.dispatchEvent(new Event('workbench:design-delivered'));
+        }
         const key = coverageKey(result);
         if (!key || key !== coverageRenderKey) render(result);
         else {
@@ -2638,6 +2671,11 @@ window.WorkbenchProject = (() => {
         if (result.material_refresh?.repair_draft) {
           if (result.material_refresh.status !== 'queued') return;
         } else if (window.WorkbenchCompanion.scopeNotice(result)) return;
+        if (result.status === 'command_blocked' && result.reason === 'agiletc_persisted_readback_mismatch' &&
+            result.delivery_checkpoint?.phase === 'submitted' && result.design_gap_approval) {
+          window.setTimeout(() => poll(id, active), document.hidden ? 45000 : 12000);
+          return;
+        }
         if (result.design_gap_revision || (result.saved_gaps_checked && result.status === 'prd_design_coverage_pending') || (result.design_gap_approval &&
             ['design_inputs_changed','command_blocked','prd_design_coverage_pending'].includes(result.status))) return;
         pending = result.material_refresh?.status === 'queued' ||

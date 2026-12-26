@@ -2407,3 +2407,46 @@ for (const width of [390,1500]) test('incomplete audit shows an explicit one-cli
   await page.getByText(/已人工接受未核实项/).waitFor({timeout:2500});
   assert.deepEqual(posts,[{id,revision,accept_uncovered:true}]);
 });
+
+test('direct design task loads the release summary independently and only once', async t => {
+  const id='b'.repeat(64);
+  const {page}=await open(t,{search:'?workbench_view=home&requirement_command='+id,
+    pendingDesign:{id,title:'测试助手',status:'design_running'}});
+  await page.locator('.desk-summary [aria-label="选择要查看的版本"]').waitFor();
+  await page.locator('.wb-queue').getByText('线盒色号筛选',{exact:true}).first().waitFor();
+  assert.equal(await page.getByText('正在读取我的需求…').count(),0);
+  assert.equal(await page.evaluate(()=>performance.getEntriesByType('resource').filter(x=>x.name.endsWith('/my-versions')).length),1);
+});
+
+test('a submitted draft can continue Feishu delivery without another generation', async t => {
+  const id='a'.repeat(64), revision='b'.repeat(64);
+  const pendingDesign={id,status:'draft_writeback_conflict',title:'测试助手',design_gap_approval:{revision:'c'.repeat(64)},
+    resume_design_delivery:revision};
+  const {page}=await open(t,{width:390,pendingDesign,search:'?workbench_view=home&requirement_command='+id});
+  const posts=[];
+  await page.route('**/requirement-design/command/confirm-design-gaps',route=>{
+    posts.push(route.request().postDataJSON());
+    return route.fulfill({json:{ok:true,id,status:'prd_only_sync_queued',design_gap_approval:pendingDesign.design_gap_approval}});
+  });
+  await page.getByRole('button',{name:'核对原用例并继续回填飞书'}).click();
+  await page.getByText(/已确认缺口，等待同步用例设计/).waitFor();
+  assert.deepEqual(posts,[{id,revision,accept_uncovered:true}]);
+  const refreshed=page.waitForResponse(/\/my-versions$/);
+  Object.assign(pendingDesign,{status:'completed',design_node:'completed',
+    agiletc_url:'http://qa-agiletc.gongfudou.com/caseManager/1/51/undefined/0'});
+  await refreshed;
+  await page.getByRole('link',{name:'查看 AgileTC 用例'}).waitFor();
+  assert.equal(posts.length,1);
+});
+
+test('overview read failure can be retried on a deep link without resubmitting the task', async t => {
+  const id='c'.repeat(64);
+  const {page}=await open(t,{search:'?workbench_view=home&requirement_command='+id,
+    pendingDesign:{id,status:'design_running',title:'测试助手'}});
+  let reads=0;
+  await page.route('**/my-versions',route=>++reads===1?route.abort():route.fulfill({json:{status:'ready',versions:[]}}));
+  await page.reload();
+  await page.getByRole('button',{name:'重试加载需求'}).click();
+  await page.locator('.desk-summary').getByText('暂无可汇总的个人需求。').waitFor();
+  assert.equal(reads,2);
+});

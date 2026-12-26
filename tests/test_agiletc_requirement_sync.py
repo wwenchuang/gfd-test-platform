@@ -203,3 +203,39 @@ def test_text_patch_replay_does_not_save_again(monkeypatch):
     monkeypatch.setattr(sync,'persisted_outline',lambda cid:sync._outline(live['root']))
     monkeypatch.setattr(sync.Editor,'save',lambda *a,**k:1/0)
     assert sync.correct_bound_text(dict(case_id=123,username='test'),'url',original,changes)==live
+
+
+def test_export_line_break_projection_requires_exact_original(monkeypatch):
+    from task_server.services import agiletc_requirement_sync as a
+    import pytest
+    story, url = '42', 'https://project.feishu.cn/example/story/detail/42'
+    target = dict(case_id=51, username='qa', biz_id='b')
+    draft = [dict(cases()[0], precondition='1. 扫码；\n2. 设备空闲；\n3. 应用在前台')]
+    def tree(data):
+        return merge_design(sample(), story, data)
+    original = tree(draft)
+    folded = tree([dict(draft[0], precondition=draft[0]['precondition'].replace('\n',' '))])
+    monkeypatch.setattr(a, '_verified_bound_case', lambda *args: dict(productLineId=1))
+    monkeypatch.setattr(a.Editor, 'read', lambda self: original)
+    monkeypatch.setattr(a.Editor, 'save', lambda *args, **kw: pytest.fail('must not save again'))
+    monkeypatch.setattr(a, 'persisted_outline', lambda _: a._outline(folded['root']))
+    monkeypatch.setattr(a.time, 'sleep', lambda _: None)
+    receipt = a.sync_bound_case(target,url,story,draft)
+    assert receipt.endswith('/1/51/undefined/0')
+    assert a.readback_bound_case(target,url,story,draft) == receipt
+    assert a.verify_review_cases(target,url,story,draft)
+    monkeypatch.setattr(a.Editor, 'read', lambda self: folded)
+    assert not a.readback_bound_case(target,url,story,draft)
+    monkeypatch.setattr(a.Editor, 'read', lambda self: original)
+    for bad in [dict(draft[0],precondition='1. 扫码； 2. 设备繁忙； 3. 应用在前台'),
+                dict(draft[0],steps=[]),dict(draft[0],expected='其他结果')]:
+        if bad['steps']:
+            changed=tree([bad])
+        else:
+            import copy
+            changed=copy.deepcopy(folded)
+            changed['root']['children'][-1]['children'][0]['children'].pop()
+        monkeypatch.setattr(a, 'persisted_outline', lambda _: a._outline(changed['root']))
+        assert not a.readback_bound_case(target,url,story,draft)
+        with pytest.raises(ValueError, match='persisted_readback_mismatch'):
+            a.sync_bound_case(target,url,story,draft)

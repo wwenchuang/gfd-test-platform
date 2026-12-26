@@ -343,6 +343,9 @@ def read(owner, identifier):
             except (AccessDenied, designs.Missing, sqlite3.Error, OSError, ValueError, KeyError, TypeError, AttributeError):
                 pass  # Advisory context must never hide the command receipt.
         progress.snapshot(db, row, result)
+        resume = _submitted_design_retry(row, json.loads(row['result']))
+        if resume:
+            result['resume_design_delivery'] = resume
         if _can_check_saved_gaps(result, row['due']):
             result['can_check_saved_gaps'] = True
         report = result.get("qa_report")
@@ -527,6 +530,29 @@ def check_saved_gaps(owner, identifier, run):
         return dict(value,id=identifier)
 
 
+def _submitted_design_retry(row, receipt):
+    """Offer only re-verification of a submitted, previously approved design."""
+    checkpoint = receipt.get('delivery_checkpoint') or {}
+    approval = receipt.get('design_gap_approval') or {}
+    draft = receipt.get('design') or {}
+    if not (row['intent'] == 'design_cases' and row['due'] == TERMINAL_DUE
+            and receipt.get('status') == 'draft_writeback_conflict'
+            and checkpoint.get('phase') == 'submitted'
+            and type(checkpoint.get('case_id')) is int and checkpoint['case_id'] > 0
+            and re.fullmatch('[0-9a-f]{64}', str(checkpoint.get('sha256', '')))
+            and approval.get('owner') == row['owner'] and approval.get('revision')
+            and draft.get('design_id') and approval.get('design') == draft['design_id']
+            and (receipt.get('selection') or {}).get('version_case_design') is True
+            and not any(receipt.get(k) for k in ('full_lifecycle', 'review_requested', 'review_node',
+                       'design_node', 'design_gap_revision', 'agiletc_url', 'material_refresh',
+                       'lifecycle_execution', '_joint_reservation'))):
+        return None
+    # A delayed click for an earlier conflict must not restart a newer attempt.
+    return hashlib.sha256(json.dumps(['resume-submitted', row['id'], row['owner'], checkpoint,
+        approval['revision'], receipt.get('updated_at'), receipt.get('delivery_retry_count', 0)],
+        sort_keys=True).encode()).hexdigest()
+
+
 def confirm_design_gaps(owner, identifier, revision):
     """One approval is bound to one immutable draft and does not advance review or testing."""
     if not isinstance(revision, str) or not re.fullmatch('[0-9a-f]{64}', revision):
@@ -539,6 +565,14 @@ def confirm_design_gaps(owner, identifier, revision):
         if not row:
             raise designs.Missing()
         value = json.loads(row['result'])
+        if _submitted_design_retry(row, value) == revision:
+            # Keep the original approval and submitted checkpoint intact. The worker
+            # rechecks scope and original content before writing only a missing link.
+            value.update(status='prd_only_sync_queued', updated_at=int(time.time()),
+                         delivery_retry_count=value.get('delivery_retry_count', 0) + 1)
+            db.execute('UPDATE requirement_commands SET result=?,due=0 WHERE id=? AND owner=?',
+                       (json.dumps(value, ensure_ascii=False), identifier, owner))
+            return dict(value, id=identifier)
         if (value.get('design_gap_approval') or {}).get('revision') == revision and not value.get('design_gap_revision'):
             return _receipt(row)
         stats = value.get('design_sync_coverage') or {}

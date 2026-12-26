@@ -731,6 +731,7 @@ window.WorkbenchVersions = (() => {
     add(title, 'h2', '我的版本');
     add(title, 'p', '飞书项目 · 近 30 天更新的版本及我负责的需求');
     let loaded = false;
+    let refreshAfterDelivery = false;
     let busy = false;
     let selectedKey;
     let selectedStatus = 'all';
@@ -1129,9 +1130,9 @@ window.WorkbenchVersions = (() => {
       }
       notice.textContent = info.textContent = '正在读取飞书版本和测试进度…';
       try {
-        const result = await apiRequest('/platform/requirement-design/my-versions');
+        const result = await apiRequest('/platform/requirement-design/my-versions', {timeoutMs:45000});
         if (!current()) return;
-        loaded = true;
+        if (result.ok === false || (result.status !== 'not_connected' && !Array.isArray(result.versions))) throw new Error();
         checkedAt = Number.isFinite(result.checked_at) ? new Date(result.checked_at).toLocaleTimeString('zh-CN', {
           timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hour12: false,
         }) : '';
@@ -1151,6 +1152,7 @@ window.WorkbenchVersions = (() => {
             render();
           }
         } else render();
+        loaded = true;
         notice.textContent = result.status === 'not_connected' ? '当前账号尚未绑定飞书项目。' :
           result.status === 'partial' ? '部分版本暂时无法读取，可刷新重试。' :
           !versions.length ? '近 30 天没有查到你负责的版本需求。' :
@@ -1175,18 +1177,31 @@ window.WorkbenchVersions = (() => {
         }
         notice.textContent = info.textContent = loaded ? '刷新失败，仍显示上次读取的需求。' : '版本进度暂时无法读取。';
         window.WorkflowTrace?.clear(page, '版本读取失败，请刷新记录。');
-        if (!loaded) window.WorkflowNavigation?.unavailable(page, notice.textContent);
+        if (!loaded) {
+          window.WorkflowNavigation?.unavailable(page, notice.textContent);
+          const summary = page.querySelector('.desk-summary');
+          if (summary) button(summary, '重试加载需求', load);
+        }
         button(info, '重新读取', load);
       } finally {
         busy = refresh.disabled = false;
         fillLabels();
+        if (refreshAfterDelivery && current() && hasPermission('ui.view')) {
+          refreshAfterDelivery = false;
+          void load();
+        }
       }
     }
 
     page.addEventListener('workbench:section-selected', event => {
-      const query = new URLSearchParams(location.search);
-      const direct = !deepLink && (query.has('requirement_command') || query.has('version_report'));
-      if (!loaded && (['requirements','history','issues'].includes(event.detail) || (event.detail === 'home' && !direct))) void load();
+      // The overview and a deep-linked command are independent. Never wait for a
+      // polling task to finish before loading the visible release and queue cards.
+      if (!loaded && ['home','requirements','history','issues'].includes(event.detail)) void load();
+    });
+    page.addEventListener('workbench:design-delivered', () => {
+      if (!current() || !hasPermission('ui.view')) return;
+      if (busy) refreshAfterDelivery = true;
+      else void load();
     });
     page.addEventListener('workbench:trace-refresh',()=>{ if(current() && hasPermission('ui.view')) void load(); });
     // Join the read-only lookup to the same account's live version list. A title

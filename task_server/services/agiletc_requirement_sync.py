@@ -261,11 +261,33 @@ def verify_review_cases(rule, requirement_url, story, cases):
 
 
 def readback_bound_case(rule, requirement_url, story, cases):
-    """Read the durable export only. Never open an editor when reconciling a lost receipt."""
+    """Verify an existing submission without replaying a create, edit or save."""
     item = _verified_bound_case(rule, requirement_url)
     if not _matches_export(item, rule, story, cases):
         return None
     return f"{DEFAULT_CASE_PLATFORM_BASE_URL}/caseManager/{item['productLineId']}/{rule['case_id']}/undefined/0"
+
+
+def _matches_precondition_export(expected, saved, story, cases, editor):
+    """Only allow XMind's LF-to-space projection of generated preconditions.
+
+    Rebuild the exact managed branch, preserving every other node, then
+    require a fresh byte-for-byte text/tree match in the collaboration copy.
+    """
+    if not any('\n' in case['precondition'] for case in cases):
+        return False
+    empty = dict(base=0, root=_node('export', ''))
+    def branch(entries):
+        return _outline(merge_design(empty, story, entries)['root'])[1][0]
+    original = branch(cases)
+    if expected[1].count(original) != 1:
+        return False
+    projected = list(expected[1])
+    projected[projected.index(original)] = branch([
+        dict(case, precondition=case['precondition'].replace('\n', ' ')) for case in cases])
+    if saved != (expected[0], projected):
+        return False
+    return _outline(editor.read()['root']) == expected
 
 
 def _matches_export(item, rule, story, cases):
@@ -273,8 +295,17 @@ def _matches_export(item, rule, story, cases):
     _, expected = _outline(draft['root'])
     root, saved = persisted_outline(rule['case_id'])
     generated_titles = {title for title, _ in expected}
-    return (not rule.get("root_title") or root == rule["root_title"].strip()) and (
-        [topic for topic in saved if topic[0] in generated_titles] == expected)
+    if rule.get("root_title") and root != rule["root_title"].strip():
+        return False
+    indices = [i for i, topic in enumerate(saved) if topic[0] in generated_titles]
+    if [saved[i] for i in indices] == expected:
+        return True
+    if len(indices) != 1 or not rule.get('username') or not any('\n' in c['precondition'] for c in cases):
+        return False
+    original = list(saved)
+    original[indices[0]] = expected[0]
+    return _matches_precondition_export((root, original), (root, saved), story, cases,
+                                         Editor(rule['case_id'], rule['username']))
 
 
 def sync_bound_case(rule, requirement_url, story, cases, *, before_save=None):
@@ -294,7 +325,8 @@ def sync_bound_case(rule, requirement_url, story, cases, *, before_save=None):
     for delay in (0, 1, 2, 4):
         if delay:
             time.sleep(delay)
-        if persisted_outline(case_id) == expected:
+        saved = persisted_outline(case_id)
+        if saved == expected or _matches_precondition_export(expected, saved, story, cases, editor):
             if rule.get("verified_business") or _quick_label(rule):
                 _verified_bound_case(rule, requirement_url)
             return f"{DEFAULT_CASE_PLATFORM_BASE_URL}/caseManager/{item['productLineId']}/{case_id}/undefined/0"
