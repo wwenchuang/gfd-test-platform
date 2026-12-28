@@ -143,3 +143,20 @@ test('D14 only acknowledges the verified empty import crash once while WeChat st
  assert.deepEqual(await check([[...before,r('发送',.4)]]),['blocked',0]);
  assert.deepEqual(await check([before,before.slice(0,-1)]),['blocked',0]);
 });
+test('D62 compares the first recommendation with the main title, not a plate filename',async()=>{
+  const card='当前设备的「今天想打印点什么」下方第一张卡片有清晰的模型封面和模型名，下面还有最近打印区域';
+  const ready='详情页顶部大图下方有主模型标题，中部「模型文件」卡片已显示文件名、材料和三轴尺寸';
+  const detail='只核对详情页顶部大图下的主模型。标题清晰，中部「模型文件」卡片中的文件名包含有效扩展名，预计打印用时、材料克数和按 X、Y、Z 标出的三项毫米尺寸均大于零';
+  for(const pair of [['多样花盆系列','多样花盆系列'],['花盆','花盆二'],['花盆','NONE'],['多样…','多样…']]){
+    const calls=[],agent=attach('D62',async p=>calls.push(p),pair.slice());
+    const check=async()=>{await agent.aiAssert(card);await agent.aiWaitFor(ready);await agent.aiAssert(detail);};
+    if(pair[0]==='多样花盆系列'){
+      await check();
+      assert.match(calls[1],/打印分盘/);assert.match(calls[2],/缩略图.*名称/);
+      assert.doesNotMatch(calls.join(),/扩展名|三轴|材料克数|多样花盆系列/);
+    }else await assert.rejects(check(),/ZXB_RECOMMEND/);
+  }
+  await assert.rejects(attach('D62',async()=>{},['花盆']).aiAssert(detail),/ZXB_RECOMMEND order/);
+  assert.equal(dailyPrompt('D13',detail),detail);
+  assert.equal(dailyPrompt('D62',detail+'另测'),detail+'另测');
+});

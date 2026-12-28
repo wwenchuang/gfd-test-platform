@@ -341,7 +341,14 @@ const recentContent='最近打印区域第一张卡片下方有完整可读的�
 const scanReturn='已返回「上传照片」，空框内仍有「点击上传照片」，下方是「选图建议」，未生成照片';
 const lessonEnd='系统播放器中的智小白片尾，左下角已播 0:14，右下角剩余 -0:00 或 0:00，左上角圆形关闭叉号可见';
 const replayEnd='本节取放打印平台教学视频自然播放结束，出现圆形重播标记和重播文字';
+const recommendation='当前设备的「今天想打印点什么」下方第一张卡片有清晰的模型封面和模型名，下面还有最近打印区域';
+const recommendationDetail='只核对详情页顶部大图下的主模型。标题清晰，中部「模型文件」卡片中的文件名包含有效扩展名，预计打印用时、材料克数和按 X、Y、Z 标出的三项毫米尺寸均大于零';
 const journeyChecks={
+  D62:new Map([
+    ['详情页顶部大图下方有主模型标题，中部「模型文件」卡片已显示文件名、材料和三轴尺寸',
+     '详情页顶部大图下有主模型标题，打印分盘或模型文件区域至少一张卡片已加载，页面无错误提示'],
+    [recommendationDetail,'主模型大图和标题清晰，打印分盘或模型文件区域至少一张卡片有实际模型缩略图和名称，不能用下方其他推荐替代，没有加载失败或空白占位']
+  ]),
   D06:new Map([
     ['「模型文件」列表中只有一行完整文件名为「保龄球套装2.stl」或「保龄球套装2」，缩略图为单个带指孔的球，同一行完整显示 X、Y、Z 三轴尺寸各为 22 mm',
      '「模型文件」列表中只有一行主名为「保龄球套装2」，缩略图为单个带指孔的球，三轴尺寸均为正数'],
@@ -401,6 +408,21 @@ function versionRow(rows){
 // Wrap the existing navigation and per-case adapters, keeping every business step.
 function bindDaily(agent,key,guard,read,env){
   let first=true, leftEntry=false, recentName, compared=false;
+  let recommended;
+  async function checkRecommendation(prompt,signal){
+    const detail=prompt===recommendationDetail;
+    if(detail && !recommended)throw Error('ZXB_RECOMMEND order');
+    signal?.throwIfAborted();
+    const raw=await agent.aiString((detail?'大图下方的主模型标题，不要读取分盘名或文件名':
+      '今天想打印点什么区域最左侧第一张推荐封面上的模型名，不要读取最近打印')+
+      '。仅返回完整名称原文。截断、空白或无法识别时只返回 NONE。',{abortSignal:signal});
+    signal?.throwIfAborted();
+    const name=typeof raw==='string'?raw.trim():'';
+    if(!name || name.length>120 || /[\r\n…]|\.\.\.|^(?:NONE|null|undefined|未知)$/i.test(name))throw Error('ZXB_RECOMMEND unreadable');
+    if(!detail)recommended=name;
+    else if(name!==recommended)throw Error('ZXB_RECOMMEND mismatch');
+    process.stdout.write('ZXB_RECOMMEND '+(detail?'matched':'captured')+'\n');
+  }
   async function checkName(prompt,signal){
     const list=prompt===firstRecord;
     if((list && !recentName) || (prompt===recentBack+recent && !compared))throw Error('ZXB_RECENT order');
@@ -455,6 +477,9 @@ function bindDaily(agent,key,guard,read,env){
           signal?.throwIfAborted();
           process.stdout.write('ZXB_READ_RETRY D16 response_format\n');
           result=await original(next,...args);
+        }
+        if(key==='D62' && method==='aiAssert' && [recommendation,recommendationDetail].includes(prompt)){
+          await checkRecommendation(prompt,signal);
         }
         if(key==='D58' && method==='aiAssert' && journeyChecks.D58.has(prompt)){
           await checkName(prompt,signal);

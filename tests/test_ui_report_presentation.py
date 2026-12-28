@@ -211,6 +211,7 @@ def test_effective_expectations_match_case_app_and_exact_runner_receipt():
     for task, receipt, check in [
         ('D06 选择套装单球，核对构建板与三轴尺寸',
          'ZXB_DAILY_CHECK D06 aiAssert 构建板只有一个保龄球球体，没有球瓶。底部缩放为 100%，X、Y、Z 三轴尺寸清晰可读且均为正数，页面无加载错误', '正数'),
+        ('D62 设备推荐首张模型文件与详情返回', 'ZXB_RECOMMEND captured', '分盘'),
         ('D58 当前设备最近打印进入全部记录后返回', 'ZXB_RECENT_CHECK captured', '首条'),
         ('D59 机器操作视频播放至结束，返回核对模型打印课程',
          'ZXB_DAILY_CHECK D59 aiAssert 教学片尾显示播放键，已播时长大于零，剩余为 0:00 或 -0:00，画面是智小白片尾，不能是暂停在中途', '播完'),

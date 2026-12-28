@@ -102,6 +102,8 @@ def test_read_multi_line_context_only_at_prerequisite(platform,case,step,error,h
 
 @pytest.mark.parametrize('case,error,hint',[
     ('D45','ZXB_INVITE unavailable','未点击'),
+    ('D62','ZXB_RECOMMEND mismatch','主模型标题'),
+    ('D62','ZXB_RECOMMEND unreadable','完整读取'),
     ('D58','ZXB_RECENT mismatch','不一致'),
     ('D58','ZXB_RECENT unreadable','不完整'),
     ('D06','ZXB_PAGE_ERROR D06 waitFor timeout: 搜索','网络')])

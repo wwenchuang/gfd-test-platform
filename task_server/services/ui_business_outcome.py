@@ -133,6 +133,12 @@ def daily_diagnosis(attempt):
         return '未匹配到可点击的播放器控件，请核对播放画面。'
     if case == 'D45' and error == 'ZXB_INVITE unavailable':
         return '个人页未确认唯一的邀请打印入口，未点击。请核对活动状态和当前账号。'
+    if case == 'D62' and error.startswith('ZXB_RECOMMEND '):
+        return {
+            'ZXB_RECOMMEND mismatch': '推荐首张卡片与详情主模型标题不一致，请核对打开的模型。',
+            'ZXB_RECOMMEND order': '未取得推荐首张卡片的名称，无法核对详情。',
+            'ZXB_RECOMMEND unreadable': '推荐名称或主模型标题无法完整读取，无法确认是否为同一模型。',
+        }.get(error, '')
     if case == 'D58' and error.startswith('ZXB_RECENT '):
         return {'ZXB_RECENT mismatch':'最近打印与全部记录首条或返回后的模型名不一致。',
                 'ZXB_RECENT unreadable':'最近打印或列表首条名称不完整，无法比对。',
