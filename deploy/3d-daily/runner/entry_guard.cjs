@@ -134,7 +134,38 @@ function historyControl(rows,menu){
      Math.abs(labels[0].y-hasFilter[0].y)>.025||!only(/打印编号/).length)return null;
   return clean(labels[0].text).startsWith(target)?'ready':labels[0];
 }
-async function selectHistory({phone,platform,read,sleep=wait,signal}){
+// A busy iOS worker can spend most of the freshness window on text recognition.
+// Renew the timestamp only after capturing an identical entire image, never by
+// matching a title, a crop or an old OCR result against itself.
+function historyReader(capture,recognize,signal,clock=Date.now){
+  let sampledAt;
+  const read=async()=>{
+    for(let i=0;i<2;i++){
+      signal?.throwIfAborted();
+      try{
+        let at=clock();
+        const image=await capture();
+        signal?.throwIfAborted();
+        if(typeof image!=='string'||!image)continue;
+        const rows=await recognize(image);
+        signal?.throwIfAborted();
+        if(!Array.isArray(rows)||!rows.length)continue;
+        if(clock()-at>4200){
+          at=clock();
+          const current=await capture();
+          signal?.throwIfAborted();
+          if(current!==image||clock()-at>4200)continue;
+        }
+        sampledAt=at;
+        return rows;
+      }catch(e){signal?.throwIfAborted();}
+    }
+    throw Error('ZXB_ENTRY_BLOCKED capture');
+  };
+  read.sampledAt=()=>sampledAt;
+  return read;
+}
+async function selectHistory({phone,platform,read,sleep=wait,signal,clock=Date.now}){
   const size=await phone.size();
   const seen=new Set();
   let menu=false;
@@ -146,8 +177,8 @@ async function selectHistory({phone,platform,read,sleep=wait,signal}){
     }
     if(first==='ready')return false;
     if(!first)throw Error('ZXB_ENTRY_BLOCKED history');
-    const at=Date.now(), second=historyControl((await read())||[],menu);
-    if(!first||!second||second==='ready'||second.text!==first.text||Date.now()-at>4200||
+    const at=clock(), second=historyControl((await read())||[],menu);
+    if(!first||!second||second==='ready'||second.text!==first.text||clock()-(read.sampledAt?.()??at)>4200||
         ![first,second].every(r=>r.x>0&&r.x<.9&&r.y>0&&r.y<1)||
         Math.hypot(first.x-second.x,first.y-second.y)>.01)throw Error('ZXB_ENTRY_BLOCKED history');
     const x=Math.round(second.x*size.width),y=Math.round(second.y*size.height);
@@ -218,7 +249,10 @@ function install(agent,sharp,platform){
       historyChecked=true;
       const signal=args[0]?.abortSignal??args[0]?.signal;
       let frame;
-      const read=reader(async()=>{signal?.throwIfAborted();frame=await phone.screenshotBase64();return readText(frame,4500);},signal);
+      const capture=async()=>{signal?.throwIfAborted();frame=await phone.screenshotBase64();return frame;};
+      const read=refresh && platform==='ios' ?
+        historyReader(capture,image=>readText(image,10000),signal) :
+        reader(async()=>readText(await capture(),4500),signal);
       await wait(900,undefined,{signal});
       let selected;
       try {
@@ -275,4 +309,4 @@ function install(agent,sharp,platform){
     return original(prompt,...args);
   };
 }
-module.exports={freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
+module.exports={historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};

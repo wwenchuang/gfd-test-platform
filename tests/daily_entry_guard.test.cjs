@@ -211,3 +211,35 @@ test('a slow update read discards the screenshot and rechecks before a single de
   assert.ok(taps[0].x<240);
   assert.equal(n,8);
 });
+test('slow iOS history OCR needs a new identical whole screenshot before using its coordinates',async()=>{
+  const {historyReader,selectHistory}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+  const base=[row('打印记录',.5,.08),row('筛选',.88,.16),row('打印编号：123',.3,.39)];
+  const other=[...base,row('Eplus-123456789ABC',.3,.16)];
+  const menu=[...other,row('EP3-9888E0094F2A',.3,.24),row('EP7-123456789ABC',.3,.30)];
+  const done=[...base,row('EP3-9888E0094F2A',.3,.16)];
+  for(const mode of ['same','changed','stale','aborted','unreadable']){
+    let now=0, frames=0, reads=0, taps=0;
+    const ctl=new AbortController();
+    const read=historyReader(async()=>{
+      frames++;
+      if(mode==='aborted' && frames===4)ctl.abort();
+      if(mode==='stale' && frames%2===0)now+=5200;
+      return mode==='changed'?String(frames):'full-screen-'+taps;
+    },async()=>{
+      reads++;
+      now+=5000;
+      if(mode==='unreadable')throw Error('timeout');
+      return [other,menu,done][taps];
+    },ctl.signal,()=>now);
+    const run=selectHistory({phone:{size:()=>({width:400,height:900}),tap:()=>{taps++;}},
+      platform:'ios',signal:ctl.signal,read,sleep:async()=>{},clock:()=>now});
+    if(mode==='same'){
+      assert.equal(await run,true);
+      assert.deepEqual([taps,reads,frames],[2,5,10]);
+    }else{
+      await assert.rejects(run,mode==='aborted'?/aborted/i:/BLOCKED capture/);
+      assert.equal(taps,0);
+      assert.equal(reads,2);
+    }
+  }
+});
