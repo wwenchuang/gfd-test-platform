@@ -894,7 +894,7 @@ def ios_app_mappings():
 def ios_device_metadata(device_id):
     cached = _IOS_METADATA_CACHE.get(device_id)
     if cached and time.monotonic() - cached[0] < 60:
-        return dict(cached[1])
+        return {**cached[1], "battery_level": ios_battery_level(device_id)}
     # Read-only, selected UDID only; retain a small allowlist, not the full plist.
     row = {"device_id": device_id, "status": "online", "platform": "ios",
            "brand": "Apple", "model": "iPhone", "label": "iPhone (iOS)",
@@ -1617,7 +1617,14 @@ def detect_devices():
         raw_label = " ".join([part for part in [brand, model] if part]).strip() or device_id
         display_name = device_market_name(adb_bin, device_id, brand, model) or raw_label
         preflight_ok = bool(adb_bin and device_id)
+        # Inventory only. No extra ADB requests on the busy-job heartbeat.
+        try:
+            power = adb_shell_text(adb_bin, device_id, "dumpsys", "battery", timeout=2)
+            level = parse_battery_state(power)["battery_level"]
+        except (OSError, subprocess.SubprocessError, RuntimeError):
+            level = None
         devices.append({
+            "battery_level": level if type(level) is int and 0 <= level <= 100 else None,
             "device_id": device_id,
             "platform": "android",
             "status": "online",

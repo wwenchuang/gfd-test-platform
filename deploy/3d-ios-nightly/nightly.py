@@ -25,7 +25,7 @@ TARGET = dict(platform='ios', runner_id='mac-ios-adouceshi', device_id='00008110
 SMOKE = ('打印记录查看', '个人导入文件保存期限', '个人作品按类型筛选')
 APP = 'com.kfb.model'
 BASE = 'http://101.34.197.12:8088'
-RETRYABLE = {'device_busy', 'device_queued', 'device_not_ready', 'runner_offline', 'device_offline'}
+RETRYABLE = {'device_busy', 'device_queued', 'device_not_ready', 'runner_offline', 'device_offline', 'device_low_battery'}
 
 
 def phases(rows, configured=False):
@@ -60,6 +60,8 @@ def dispatch(record, path, label, group, deadline):
             if daily.now() >= deadline:
                 return '执行时间窗口已结束'
             check = preflight_ui_batch(None, request)
+            if daily.now() >= deadline:
+                return '执行时间窗口已结束'
             if check['ready']:
                 break
             blockers = {item['code'] for item in check['blockers']}

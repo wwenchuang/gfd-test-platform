@@ -1,4 +1,5 @@
-from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 from deploy import mac_runner_agent as agent
 
@@ -66,13 +67,19 @@ def main():
 """)
     monkeypatch.setattr(agent.os, 'environ', dict(os.environ, ANDROID_SERIAL='wrong-target'))
     monkeypatch.setitem(sys.modules, 'mac_phone_runner', None)
-    monkeypatch.setattr(agent, 'has_space', lambda path: False)
+    disk = SimpleNamespace(free=5 * 1024**3 - 1)
+    monkeypatch.setattr(agent.shutil, 'disk_usage', lambda path: disk)
     with (root / ('runner.lock' if platform == 'android' else 'preview.lock')).open('a') as lock:
         agent.fcntl.flock(lock, agent.fcntl.LOCK_EX | agent.fcntl.LOCK_NB)
         with pytest.raises(BlockingIOError):
             agent.serve_local(root, workspace, platform, runner_id)
     agent.serve_local(root, workspace, platform, runner_id)
-    monkeypatch.setattr(agent, 'has_space', lambda path: True)
     module = sys.modules['mac_phone_runner']
+    # The same running agent resumes at the threshold and pauses again below it.
+    disk.free += 1
     assert module.workspace_is_writable(workspace)
     assert not module.workspace_is_writable(tmp_path)
+    disk.free = 8 * 1024**3
+    assert module.workspace_is_writable(workspace)
+    disk.free = 5 * 1024**3 - 1
+    assert not module.workspace_is_writable(workspace)

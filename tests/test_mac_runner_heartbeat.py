@@ -105,3 +105,33 @@ def test_ios_job_does_not_probe_adb_or_fetch_model(monkeypatch):
     monkeypatch.setattr(runner, "http_json", lambda *args, **kw: sent.append(args[2]) or {})
     runner.keep_job_alive(StopAfterWaits(1), "ios-job", [])
     assert len(sent) == 1 and sent[0]["capabilities"]["midscene_model_name"] == ""
+
+
+def test_phone_inventory_refreshes_battery_for_origin_only(monkeypatch):
+    r = load_runner()
+    monkeypatch.setattr(r, 'RUNNER_PLATFORM', 'android')
+    monkeypatch.setattr(r, 'detect_device_ids', lambda: ['origin'])
+    monkeypatch.setattr(r, 'resolve_adb_with_devices', lambda **kw: ('adb', []))
+    monkeypatch.setattr(r, 'device_market_name', lambda *args: 'phone')
+    monkeypatch.setattr(r, 'runner_app_packages', lambda: [])
+    levels = iter(['level: 9', 'level: 81', 'unavailable', 'level: 201', OSError()])
+    def shell(adb, device, *args, **kwargs):
+        assert adb == 'adb' and device == 'origin'
+        if args == ('dumpsys', 'battery'):
+            value = next(levels)
+            if isinstance(value, Exception):
+                raise value
+            return value
+        return ''
+    monkeypatch.setattr(r, 'adb_shell_text', shell)
+    for expected in (9, 81, None, None, None):
+        row, = r.detect_devices()
+        assert row.get('battery_level') == expected
+        assert row['preflight_status'] == 'ready'
+
+
+def test_ios_cached_app_facts_do_not_freeze_low_battery(monkeypatch):
+    r = load_runner()
+    r._IOS_METADATA_CACHE['origin'] = (r.time.monotonic(), {'device_id':'origin','battery_level':9})
+    monkeypatch.setattr(r, 'ios_battery_level', lambda d: 75 if d == 'origin' else None)
+    assert r.ios_device_metadata('origin')['battery_level'] == 75

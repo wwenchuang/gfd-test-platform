@@ -44,7 +44,8 @@ def test_preflight_reports_before_smoke_and_honors_terminal_job(monkeypatch, tmp
     import mobile_app_environment as app_env
 
     received = threading.Event()
-    job = {'job_id': 'environment-test', 'device_id': 'iphone', 'runtime_environment': 'qa'}
+    job = {'job_id': 'environment-test', 'device_id': 'iphone',
+           'target_package': 'com.kfb.3d', 'runtime_environment': 'qa'}
     sent = []
     def send(method, path, data, timeout):
         sent.append((path, data))

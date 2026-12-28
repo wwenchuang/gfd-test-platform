@@ -35,7 +35,8 @@ def test_selected_stages_preserve_print_and_admission(daily):
 
 @pytest.mark.parametrize('platform', ['android', 'ios'])
 @pytest.mark.parametrize('manual', [False, True])
-def test_worker_dispatches_dated_snapshot_and_pinned_selection_once(daily, tmp_path, monkeypatch, platform, manual):
+@pytest.mark.parametrize('power_delay', [False, True])
+def test_worker_dispatches_dated_snapshot_and_pinned_selection_once(daily, tmp_path, monkeypatch, platform, manual, power_delay):
     from task_server.services import ui_execution_contract, ui_execution_service, ui_execution_store
 
     from task_server.services import ui_schedule_service
@@ -75,8 +76,12 @@ def test_worker_dispatches_dated_snapshot_and_pinned_selection_once(daily, tmp_p
         return {'ui_batch_id': 'batch'}
     monkeypatch.setattr(services, 'create_ui_batch', create)
     checked = []
+    waits = []
+    monkeypatch.setattr(common.time, 'sleep', waits.append)
     def preflight(actor, request):
         checked.append(dict(request))
+        if power_delay and not manual and len(checked) == 1:
+            return {'ready':False, 'blockers':[{'code':'device_low_battery'}]}
         return {'ready': True}
     monkeypatch.setattr(services, 'preflight_ui_batch', preflight)
     monkeypatch.setattr(common, 'watch', lambda *args, **kwargs: [
@@ -86,7 +91,8 @@ def test_worker_dispatches_dated_snapshot_and_pinned_selection_once(daily, tmp_p
     worker.main()
     worker.main()
     assert len(submissions) == 1
-    assert checked == submissions
+    assert waits == ([10] if power_delay and not manual else [])
+    assert checked == submissions * (1 + len(waits))
     assert submissions[0].get('runtime_environment') == 'production'
     assert submissions[0]['targets'] == [target]
     assert submissions[0]['cases'] == [{'case_id': r['case_id'], 'revision': r['revision']} for r in rows[:2]]
@@ -144,3 +150,26 @@ def test_phone_blockers_are_distinct(daily, monkeypatch, usage, code):
     receipt = {}
     assert daily.phone_target(chosen, record=receipt) is None
     assert receipt['blockers'] == [code]
+
+
+def test_bounded_preflight_refresh(daily, monkeypatch):
+    clock = daily.now()
+    waits = []
+    monkeypatch.setattr(daily, 'now', lambda: clock + daily.timedelta(seconds=sum(waits)))
+    monkeypatch.setattr(daily.time, 'sleep', waits.append)
+    for code in ['device_not_ready', 'device_low_battery', 'runner_offline']:
+        attempts = []
+        def probe():
+            attempts.append(1)
+            return {'ready': len(attempts) == 2, 'blockers': [{'code':code}]}
+        assert daily.refresh_preflight(probe, clock + daily.timedelta(minutes=10))['ready']
+        assert len(attempts) == 2
+    assert waits == [10, 10, 10]
+    for blockers in [[], [{'code':'app_version_changed'}, {'code':'device_offline'}]]:
+        failed = {'ready':False, 'blockers':blockers}
+        assert daily.refresh_preflight(lambda: failed, clock + daily.timedelta(minutes=10)) is failed
+        assert len(waits) == 3
+    unavailable = {'ready':False, 'blockers':[{'code':'device_offline'}]}
+    assert not daily.refresh_preflight(lambda: unavailable, clock + daily.timedelta(seconds=42))['ready']
+    assert sum(waits) <= 42
+    assert daily.refresh_preflight(lambda: pytest.fail('outside window'), clock) is None

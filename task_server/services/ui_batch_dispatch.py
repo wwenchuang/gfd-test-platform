@@ -119,6 +119,11 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
         from .mobile_release_replay import confirms_installed_retry
         if not confirms_installed_retry(batch, attempt, snapshot, versions[0]):
             return 'app_version_changed'
+    if batch['app_id'] == 'com.kfb.model' and _required_environment(batch) == 'production':
+        level = next((d.get('heartbeat_battery') for d in runner.get('devices') or []
+                      if d.get('device_id') == attempt['device_id'] and d.get('platform') == attempt['platform']), None)
+        if type(level) is int and 0 <= level <= 20:
+            return 'device_low_battery'
     if '平台打印取消恢复v1：' in attempt['compiled_case'].get('yaml_content','') and resolved['capabilities'].get('ui_print_recovery_v1') is not True:
         return 'print_recovery_unsupported'
     if not set(attempt['compiled_case']['required_actions']) <= set(resolved['capabilities'].get('ui_actions') or []):

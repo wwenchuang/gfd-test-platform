@@ -23,6 +23,7 @@ BLOCKER_MESSAGES = {
     'runner_execution_disabled': '所选执行器当前仅支持预览，尚未启用执行。',
     'runner_capability_missing': '所选执行器不支持用例需要的操作。',
     'target_required': '请选择明确的执行器和手机。',
+    'device_low_battery': '手机电量不足，请充电至 20% 以上。平台会复查原手机和安装包后继续。',
     'device_offline': 'Sonic 显示手机离线，请检查设备连接和 Sonic Agent。',
     'device_not_found': '所选手机未连接到指定执行器。',
     'device_not_ready': '所选手机尚未就绪，请检查连接、解锁和控制服务。',

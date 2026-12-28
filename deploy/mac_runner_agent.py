@@ -9,6 +9,8 @@ import plistlib
 import subprocess
 import sys
 
+# Local job admission only. QA report retention runs on a different filesystem.
+LOCAL_MIN_FREE_BYTES = 5 * 1024**3
 SERVICES = {'android': ('MidsceneAndroid', 'run-android.py'), 'ios': ('MidsceneIOS', 'run-preview.py')}
 
 
@@ -73,7 +75,7 @@ def serve_local(root, workspace, platform, runner_id):
 
 
 def has_space(path):
-    return shutil.disk_usage(path).free >= 12 * 1024**3
+    return shutil.disk_usage(path).free >= LOCAL_MIN_FREE_BYTES
 
 
 def start(home, platform, pinned, local=False):

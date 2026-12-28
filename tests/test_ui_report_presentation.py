@@ -190,3 +190,43 @@ def test_history_diagnosis_keeps_a_failure_and_does_not_expose_raw_evidence():
     assert view['conclusion_status'] == 'failed'
     text = presentation.render_markdown(view)
     assert '核对本人归属' in text and 'ZXB_EVIDENCE' not in text
+
+
+def test_favorite_journey_reports_effective_checks_only_with_matching_runner_receipt():
+    data = snapshot()
+    item = data['attempts'][0]
+    item['metadata'].update(task_name='D41 收藏分类切换，核对套娃文件和返回位置',
+                            expected='套娃.stl 预计用料63g')
+    render = lambda: presentation.render_markdown(presentation.build_presentation(data))
+    assert '63g' in render()
+    item['result']['stdout'] = 'ZXB_DAILY_CHECK D41 aiAssert 可爱套娃详情的收藏星标为橙色实心（已收藏），打印分盘区域可见「套娃」分盘，页面没有加载失败提示'
+    text = render()
+    assert '63g' not in text and '已收藏' in text and '返回' in text
+    assert 'ZXB_' not in text and '63g' in item['metadata']['expected']
+    item['metadata']['task_name'] = 'D42 其他场景'
+    assert '63g' in render()
+
+
+def test_effective_expectations_match_case_app_and_exact_runner_receipt():
+    for task, receipt, check in [
+        ('D06 选择套装单球，核对构建板与三轴尺寸',
+         'ZXB_DAILY_CHECK D06 aiAssert 构建板只有一个保龄球球体，没有球瓶。底部缩放为 100%，X、Y、Z 三轴尺寸清晰可读且均为正数，页面无加载错误', '正数'),
+        ('D58 当前设备最近打印进入全部记录后返回', 'ZXB_RECENT_CHECK captured', '首条'),
+        ('D59 机器操作视频播放至结束，返回核对模型打印课程',
+         'ZXB_DAILY_CHECK D59 aiAssert 教学片尾显示播放键，已播时长大于零，剩余为 0:00 或 -0:00，画面是智小白片尾，不能是暂停在中途', '播完'),
+    ]:
+        data = snapshot()
+        item = data['attempts'][0]
+        item['metadata'].update(task_name=task, expected='旧样本')
+        def render():
+            return presentation.render_markdown(presentation.build_presentation(data))
+        for text in ['', receipt + ' suffix', 'prefix ' + receipt]:
+            item['result']['stdout'] = text
+            assert '旧样本' in render()
+        item['result']['stdout'] = receipt
+        assert '旧样本' not in render() and check in render()
+        data['app_id'] = 'other'
+        assert '旧样本' in render()
+        data['app_id'] = 'com.kfb.model'
+        item['metadata']['task_name'] = 'D41 收藏'
+        assert '旧样本' in render()

@@ -101,6 +101,11 @@ def save_runners(runners: Dict[str, Dict[str, Any]]) -> None:
 
 def _merge_device_snapshot(previous: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, Any]:
     row = dict(current)
+    # battery_level can survive multiple heartbeats as a display-only snapshot.
+    # Dispatch must never pause a phone on that cached value.
+    level = current.get('battery_level')
+    if type(level) is int and 0 <= level <= 100:
+        row['heartbeat_battery'] = level
     for key in DEVICE_SNAPSHOT_FIELDS:
         if key in previous and key not in row:
             row[key] = previous[key]

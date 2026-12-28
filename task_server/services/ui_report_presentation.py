@@ -26,6 +26,32 @@ def _name(value, fallback):
     return fallback if not value or re.fullmatch(r'[a-zA-Z0-9_]+(?:\.[a-zA-Z0-9_]+){2,}', value) else value
 
 
+# The stored baseline can predate an adjustment. Only a matching, complete
+# Runner log line may change the displayed expectation, never the outcome.
+_DAILY_EXPECTATIONS = {
+    'D41': ('套娃',
+            'ZXB_DAILY_CHECK D41 aiAssert 可爱套娃详情的收藏星标为橙色实心（已收藏），打印分盘区域可见「套娃」分盘，页面没有加载失败提示',
+            '收藏分类可切换，打开可爱套娃后显示已收藏及套娃分盘，返回后保留原列表位置。'),
+    'D06': ('套装单球',
+            'ZXB_DAILY_CHECK D06 aiAssert 构建板只有一个保龄球球体，没有球瓶。底部缩放为 100%，X、Y、Z 三轴尺寸清晰可读且均为正数，页面无加载错误',
+            '选择保龄球套装的单球文件，构建板只有单球，缩放为 100%，三轴尺寸均为正数。'),
+    'D58': ('最近打印', 'ZXB_RECENT_CHECK captured',
+            '核对指定设备的最近打印首张卡片、全部记录首条以及返回后的模型名一致。'),
+    'D59': ('机器操作视频',
+            'ZXB_DAILY_CHECK D59 aiAssert 教学片尾显示播放键，已播时长大于零，剩余为 0:00 或 -0:00，画面是智小白片尾，不能是暂停在中途',
+            '取放打印平台教程自然播完，已播时长大于零且剩余为零，关闭后返回课程并核对学习状态及模型打印分组。'),
+}
+
+
+def _daily_expectation(name, attempt, fallback):
+    rule = _DAILY_EXPECTATIONS.get(name.split()[0])
+    if rule and rule[0] in name:
+        stdout = (attempt.get('result') or {}).get('stdout')
+        if rule[1] in str(stdout or '').splitlines():
+            return rule[2]
+    return fallback
+
+
 def build_presentation(snapshot):
     attempts = snapshot.get('attempts') or []
     app = _name(snapshot.get('app_name'), '应用').replace('测试报告', '').strip() or '应用'
@@ -63,6 +89,8 @@ def build_presentation(snapshot):
         name = _name(meta.get('task_name'), f'用例 {index}')
         scenario = str(meta.get('goal') or name + '（未填写独立场景说明）')
         expected = str(meta.get('expected') or '；'.join(attempt.get('expectations') or []) or '未填写')
+        if snapshot.get('app_id') == 'com.kfb.model':
+            expected = _daily_expectation(name, attempt, expected)
         result = RESULTS.get(attempt.get('status'), '状态待确认') if attempt.get('started_ns') else '未执行'
         if is_preflight_blocked(attempt):
             hint = entry_blocker(attempt)

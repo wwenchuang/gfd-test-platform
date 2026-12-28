@@ -308,6 +308,24 @@ def resume_batch(previous, record, rows):
     return previous['ui_batch_id']
 
 
+def refresh_preflight(probe, deadline):
+    """Recheck only transient device conditions before the first submission."""
+    stop = min(deadline, now() + timedelta(minutes=5))
+    transient = {'device_not_ready', 'runner_offline', 'device_offline', 'device_low_battery'}
+    check = None
+    for _ in range(31):
+        if now() >= deadline:
+            return check if check and not check['ready'] else None
+        check = probe()
+        if check['ready']:
+            return check if now() < deadline else None
+        blockers = {item['code'] for item in check['blockers']}
+        if not blockers or not blockers <= transient or now() + timedelta(seconds=10) > stop:
+            break
+        time.sleep(10)
+    return check
+
+
 def run_stages(record, path, phases, deadline):
     from task_server.services.ui_execution_service import create_ui_batch, preflight_ui_batch
     from task_server.services.ui_execution_store import UiExecutionStore
@@ -319,7 +337,18 @@ def run_stages(record, path, phases, deadline):
         else:
             if now() >= deadline:
                 return 'dispatch_window_ended'
-            target = phone_target(record['target'], record=record) if record.get('schedule_digest') else phone_target()
+            retry = bool(record.get('schedule_digest') and not record.get('manual_run_id') and name != 'dragon')
+            if retry:
+                def probe_phone():
+                    current = phone_target(record['target'], record=record)
+                    return {'ready': bool(current), 'target': current,
+                            'blockers': [{'code': code} for code in record.get('blockers', [])]}
+                checked = refresh_preflight(probe_phone, deadline)
+                if checked is None:
+                    return 'dispatch_window_ended'
+                target = checked['target']
+            else:
+                target = phone_target(record['target'], record=record) if record.get('schedule_digest') else phone_target()
             if not target:
                 return 'skipped_phone_busy_or_unavailable_' + name
             if record.get('target') and target != record['target']:
@@ -328,7 +357,10 @@ def run_stages(record, path, phases, deadline):
             capture_phone(record, target)
             record['target'] = target
             request = batch_request(target, group)
-            preflight = preflight_ui_batch(None, request)
+            preflight = (refresh_preflight(lambda: preflight_ui_batch(None, request), deadline)
+                         if retry else preflight_ui_batch(None, request))
+            if preflight is None or now() >= deadline:
+                return 'dispatch_window_ended'
             if not preflight['ready']:
                 record['blockers'] = sorted({b['code'] for b in preflight['blockers']})
                 return 'preflight_blocked_' + name

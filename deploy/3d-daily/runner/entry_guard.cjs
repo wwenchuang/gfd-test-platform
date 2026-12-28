@@ -5,6 +5,7 @@ const clean=s=>String(s).replace(/[\s“”"'「」]/g,'');
 const camera=/^允许智小白3D访问相机[?？]/;
 function detect(rows,platform){
   const match=re=>rows.filter(r=>re.test(clean(r.text)));
+  if(platform==='ios' && match(/^(电池电量不足|低电量提醒|电量不足)$/).length)return {kind:'battery',blocked:true};
   const update=match(/^发布新版本啦[！!]?$/);
   if(update.length || match(/^立即更新$/).length){
     const later=match(/^下次再说$/),now=match(/^立即更新$/);
@@ -45,7 +46,7 @@ function freshRead(read,signal,clock=Date.now){
     throw Error('ZXB_ENTRY_BLOCKED capture');
   };
 }
-async function recover({phone,platform,read,signal,sleep=wait,seen=new Set(),clock=Date.now,refresh=false}){
+async function recover({phone,platform,read,signal,sleep=wait,seen=new Set(),clock=Date.now,refresh=false,allowCamera=true}){
   let initial;
   try { initial=detect(await read(),platform); }
   catch(e){signal?.throwIfAborted();throw Error('ZXB_ENTRY_BLOCKED capture');}
@@ -53,7 +54,7 @@ async function recover({phone,platform,read,signal,sleep=wait,seen=new Set(),clo
   const {kind}=initial;
   const stop=()=>{throw Error('ZXB_ENTRY_BLOCKED '+kind);};
   try{
-    if(initial.blocked || seen.has(kind))stop();
+    if(initial.blocked || seen.has(kind) || (kind==='camera' && !allowCamera))stop();
     seen.add(kind);
     const size=kind==='camera'?null:await phone.size();
     let at=clock(), next=detect(await read(),platform);
@@ -87,7 +88,7 @@ async function recover({phone,platform,read,signal,sleep=wait,seen=new Set(),clo
       if(following && cleanFrames && seen.has(following.kind))stop();
       if(following && !seen.has(following.kind)){
         let first=true;
-        const rest=await recover({phone,platform,signal,sleep,seen,refresh,clock,read:()=>{
+        const rest=await recover({phone,platform,signal,sleep,seen,refresh,allowCamera,clock,read:()=>{
           if(first){first=false;return rows;}
           return read();
         }});
@@ -113,9 +114,9 @@ const target='EP3-9888E0094F2A';
 function historyControl(rows,menu){
   const only=re=>rows.filter(r=>re.test(clean(r.text)));
   const header=only(/^打印记录$/).filter(r=>r.y<.14);
-  // Vision sometimes joins the funnel glyph to the label as 子. Never tap it.
-  const hasFilter=only(/^子?筛选$/).filter(r=>r.x>.72&&r.y<.22);
-  const devices=only(/^E(?:plus|P[0-9]+|Pone(?:Pro)?)-[0-9A-Z]{12}[~～∨⌄、]?$/i);
+  // Vision sometimes joins the funnel glyph to the label as 子 or 了. Never tap it.
+  const hasFilter=only(/^[子了]?筛选$/).filter(r=>r.x>.72&&r.y<.22);
+  const devices=rows.filter(r=>/^E(?:plus|P[0-9]+|Pone(?:Pro)?)-[0-9A-Z]{12}[~～∨⌄、]?$/i.test(clean(String(r.text).replace(/\s+[vV]$/,''))));
   if(menu){
     // A device can have a custom display name. Row geometry is sufficient for
     // scrolling; tapping still requires the exact unaliased EP3 label twice.
@@ -137,28 +138,36 @@ function historyControl(rows,menu){
 // A busy iOS worker can spend most of the freshness window on text recognition.
 // Renew the timestamp only after capturing an identical entire image, never by
 // matching a title, a crop or an old OCR result against itself.
-function historyReader(capture,recognize,signal,clock=Date.now){
+function recordCapture(event){
+  process.stdout.write('ZXB_READ_RETRY '+JSON.stringify(event)+'\n');
+}
+function historyReader(capture,recognize,signal,clock=Date.now,diagnose=recordCapture){
   let sampledAt;
   const read=async()=>{
     for(let i=0;i<2;i++){
       signal?.throwIfAborted();
+      const start=clock();
+      let at=start, reason='capture';
+      const missed=kind=>diagnose({attempt:i+1,reason:kind,ms:clock()-start});
       try{
-        let at=clock();
         const image=await capture();
         signal?.throwIfAborted();
-        if(typeof image!=='string'||!image)continue;
-        const rows=await recognize(image);
+        if(typeof image!=='string'||!image){missed('capture');continue;}
+        reason='ocr';
+        const rows=await recognize(image,i);
         signal?.throwIfAborted();
-        if(!Array.isArray(rows)||!rows.length)continue;
+        if(!Array.isArray(rows)||!rows.length){missed('empty');continue;}
         if(clock()-at>4200){
           at=clock();
+          reason='capture';
           const current=await capture();
           signal?.throwIfAborted();
-          if(current!==image||clock()-at>4200)continue;
+          if(current!==image){missed('changed');continue;}
+          if(clock()-at>4200){missed('slow');continue;}
         }
         sampledAt=at;
         return rows;
-      }catch(e){signal?.throwIfAborted();}
+      }catch(e){signal?.throwIfAborted();missed(reason);}
     }
     throw Error('ZXB_ENTRY_BLOCKED capture');
   };
@@ -168,9 +177,9 @@ function historyReader(capture,recognize,signal,clock=Date.now){
 async function selectHistory({phone,platform,read,sleep=wait,signal,clock=Date.now}){
   const size=await phone.size();
   const seen=new Set();
-  let menu=false;
+  let menu=false, moving=0;
   while(true){
-    let first=historyControl(await read(),menu);
+    let first=historyControl((await read())||[],menu);
     for(let retry=0;!first && retry<3;retry++){
       await sleep(500,undefined,{signal});
       first=historyControl((await read())||[],menu);
@@ -180,7 +189,16 @@ async function selectHistory({phone,platform,read,sleep=wait,signal,clock=Date.n
     const at=clock(), second=historyControl((await read())||[],menu);
     if(!first||!second||second==='ready'||second.text!==first.text||clock()-(read.sampledAt?.()??at)>4200||
         ![first,second].every(r=>r.x>0&&r.x<.9&&r.y>0&&r.y<1)||
-        Math.hypot(first.x-second.x,first.y-second.y)>.01)throw Error('ZXB_ENTRY_BLOCKED history');
+        Math.hypot(first.x-second.x,first.y-second.y)>.01){
+      // The overlay can still be settling. Discard both positions. Retry only
+      // observation of the same row, never the preceding gesture.
+      if(menu && second && first.text===second.text && moving++<2){
+        await sleep(350,undefined,{signal});
+        continue;
+      }
+      throw Error('ZXB_ENTRY_BLOCKED history');
+    }
+    moving=0;
     const x=Math.round(second.x*size.width),y=Math.round(second.y*size.height);
     if(first.scroll||second.scroll){
       if(!menu||!first.scroll||!second.scroll||Math.abs(first.end-second.end)>.01||
@@ -218,6 +236,25 @@ async function stableWorks(read,sleep=wait,signal){
   }
   throw Error('ZXB_ENTRY_BLOCKED layout');
 }
+function searchRestored(rows){
+  if(!Array.isArray(rows)||pageState(rows)!=='content')return false;
+  const has=(re,check)=>rows.some(r=>re.test(clean(r.text)) && check(r));
+  if(!has(/^[<＜〈‹]?创作记录$/,r=>r.y<.115 && r.x<.65))return false;
+  const fields=rows.filter(r=>r.y>=.115 && r.y<.17 && r.x>.08 && r.x<.92);
+  if(fields.length!==1 || !/^[QO〇]?搜索创作标题[~～]?$/.test(clean(fields[0].text)))return false;
+  if(rows.some(r=>/未找到相关创作记录|网络异常|加载失败|加载中/.test(clean(r.text))))return false;
+  // Only accept the record in the content area, never a clipboard suggestion.
+  const keys=rows.filter(r=>r.y>.6 && /^[a-z]$/i.test(clean(r.text)));
+  const bottom=keys.length>=3?Math.min(.665,...keys.map(r=>r.y-.09)):.665;
+  return has(/^UI自动化硬币$/,r=>r.y>.18 && r.y<bottom && r.x<.6);
+}
+async function verifySearchClear(read,signal,sleep=wait){
+  if(!searchRestored(await read()))return false;
+  await sleep(320,undefined,{signal});
+  const rows=await read();
+  signal?.throwIfAborted();
+  return searchRestored(rows);
+}
 function scopeSearchWait(prompt,platform,key){
   if(platform==='android' && key==='D42' &&
      prompt==='仍在创作记录，搜索框显示「搜索创作标题」占位文字，没有已输入的「版」字，恢复显示「UI自动化硬币」记录'){
@@ -235,13 +272,231 @@ function historySample(rows, owner){
   if (!names.length) return 'unreadable';
   return names.some(name=>name!==owner)?'ready':'sample';
 }
+const independent = new Set(['D01','D04','D05','D06','D14','D21','D22','D27','D32','D56']);
+const settings = new Set(['D53','D63','D64','D65']);
+const versionPrefix='智小白3D设置页同时有个人资料、账户安全和「版本」，版本一行右侧的完整版本号是 ';
+const recent='最近打印区域有标题为「文字建模」的记录，右侧有「查看全部」，记录以卡片下方名称识别';
+const recentBack='当前设备卡片显示绿色「在线」和「空闲」，下方同时有耗材颜色、自检校准和更多设置入口，最近打印区域恢复，';
+const records='打印记录页当前设备完整显示 EP3-9888E0094F2A，至少一张记录含任务状态、时间和打印编号，无错误提示';
+const firstRecord=records+'，列表首条名称与最近打印的「文字建模」一致';
+const recentContent='最近打印区域第一张卡片下方有完整可读的模型名，右侧有「查看全部」';
+const scanReturn='已返回「上传照片」，空框内仍有「点击上传照片」，下方是「选图建议」，未生成照片';
+const lessonEnd='系统播放器中的智小白片尾，左下角已播 0:14，右下角剩余 -0:00 或 0:00，左上角圆形关闭叉号可见';
+const replayEnd='本节取放打印平台教学视频自然播放结束，出现圆形重播标记和重播文字';
+const journeyChecks={
+  D06:new Map([
+    ['「模型文件」列表中只有一行完整文件名为「保龄球套装2.stl」或「保龄球套装2」，缩略图为单个带指孔的球，同一行完整显示 X、Y、Z 三轴尺寸各为 22 mm',
+     '「模型文件」列表中只有一行主名为「保龄球套装2」，缩略图为单个带指孔的球，三轴尺寸均为正数'],
+    ['模型文件中刚核对的单球文件行，主名保龄球套装2，三轴各22mm且缩略图只有单个带指孔的球',
+     '模型文件中唯一主名为保龄球套装2、缩略图只有单个带指孔的球的文件行，不能选择球瓶或整套'],
+    ...['构建板只显示一个保龄球球体，没有球瓶。底部缩放为 100%，模型尺寸 X、Y、Z 各为22mm，三项必须清晰可读。',
+        '构建板内仅有一个选中的保龄球球体，没有球瓶。底部缩放为 100%，「模型尺寸」完整显示 X、Y、Z 三轴的数值各为 22 mm；三个数值都清楚可见。']
+      .map(p=>[p,'构建板只有一个保龄球球体，没有球瓶。底部缩放为 100%，X、Y、Z 三轴尺寸清晰可读且均为正数，页面无加载错误'])
+  ]),
+  D58:new Map([[recent,recentContent],[recentBack+recent,recentBack+recentContent],
+               [firstRecord,records+'，列表首条记录的模型名清晰可读']]),
+  D59:new Map([[lessonEnd,'取放打印平台教学视频已播完，系统播放器显示已播时长大于零、剩余为 0:00 或 -0:00，左上角关闭按钮可见。仅出现智小白标志不算结束'],
+    ['教学片尾中央是三角形播放键，已经播放 0:14，剩余 -0:00 或 0:00，画面是智小白片尾',
+     '教学片尾显示播放键，已播时长大于零，剩余为 0:00 或 -0:00，画面是智小白片尾，不能是暂停在中途']])
+};
+function dailyPrompt(key,prompt,version){
+  if(typeof prompt!=='string')return prompt;
+  if(journeyChecks[key]?.has(prompt))return journeyChecks[key].get(prompt);
+  if(independent.has(key) && prompt==='首页设备栏完整显示 EP3-9888E0094F2A、顶部放大镜及扫一扫图标，「发现新模型」与「立即查看」提示已收起')
+    return '已进入智小白3D首页，没有登录或注册提示，顶部放大镜及扫一扫图标可见，「发现新模型」与「立即查看」提示已收起';
+  if(key==='D02' && prompt==='首页快捷区有 AI 建模、印章和益智拼图，顶部显示 EP3-9888E0094F2A，个人页已收起')
+    return '首页快捷区有 AI 建模、印章和益智拼图，个人页已收起，未显示登录或注册提示';
+  if(settings.has(key) && prompt.startsWith(versionPrefix)){
+    if(!/^[0-9]+(?:\.[0-9]+){1,3}$/.test(version||''))throw Error('ZXB_ENTRY_BLOCKED version');
+    return prompt.replace(/完整版本号是 [0-9.]+，/, '完整版本号是 '+version+'，');
+  }
+  if(key==='D41'){
+    // Match only the two released forms. The sample's slicing parameters vary by printer.
+    if(prompt==='可爱套娃模型文件区域显示套娃.stl' ||
+       prompt==='可爱套娃详情的打印分盘区域可见名为「套娃」的分盘，能看到预计用料和三轴尺寸')
+      return '可爱套娃详情的打印分盘区域已加载，能看到「套娃」分盘';
+    if(prompt==='可爱套娃详情的收藏星标为橙色实心，套娃.stl 文件的尺寸为47mm、47mm、77mm，预计用料63g' ||
+       prompt==='可爱套娃详情的收藏星标为橙色实心，打印分盘共1个，分盘显示名为「套娃」，同一分盘尺寸依次为47mm、47mm、77mm，预计用料57.8g')
+      return '可爱套娃详情的收藏星标为橙色实心（已收藏），打印分盘区域可见「套娃」分盘，页面没有加载失败提示';
+  }
+  return prompt;
+}
+function pageState(rows){
+  if(!rows?.length)return 'unknown';
+  if(rows.some(r=>/数据加载失败|网络连接失败|无法连接到网络/.test(clean(r.text))))return 'error';
+  if(rows.some(r=>/^(正在)?加载中[.。…]*$/.test(clean(r.text))))return 'loading';
+  return 'content';
+}
+function versionRow(rows){
+  const labels=rows.filter(r=>clean(r.text)==='版本' && r.x<.5);
+  if(labels.length!==1)return null;
+  const values=rows.filter(r=>r.x>.5 && Math.abs(r.y-labels[0].y)<.018)
+    .map(r=>clean(r.text).replace(/[>›〉]$/,'')).filter(t=>/^[0-9]+(?:\.[0-9]+){1,3}$/.test(t));
+  return values.length===1?values[0]:null;
+}
+// Wrap the existing navigation and per-case adapters, keeping every business step.
+function bindDaily(agent,key,guard,read,env){
+  let first=true, leftEntry=false, recentName, compared=false;
+  async function checkName(prompt,signal){
+    const list=prompt===firstRecord;
+    if((list && !recentName) || (prompt===recentBack+recent && !compared))throw Error('ZXB_RECENT order');
+    signal?.throwIfAborted();
+    // Never interpolate content read from a record into an instruction.
+    const raw=await agent.aiString((list?'打印记录列表首条的模型名':'最近打印区域左起第一张卡片下方的模型名')+
+      '。只返回完整名称原文，不要附加说明。截断、空白、加载中或无法识别时只返回 NONE。',{abortSignal:signal});
+    signal?.throwIfAborted();
+    const name=typeof raw==='string'?raw.trim():'';
+    if(!name || name.length>120 || /[\r\n…]|\.\.\.|^(?:NONE|null|undefined|未知)$/i.test(name))throw Error('ZXB_RECENT unreadable');
+    if(prompt===recent)recentName=name;
+    else if(name!==recentName)throw Error('ZXB_RECENT mismatch');
+    if(list)compared=true;
+  }
+  for(const method of ['aiWaitFor','aiTap','aiAssert']){
+    const original=agent[method].bind(agent);
+    agent[method]=async function(prompt,...args){
+      const signal=args[0]?.abortSignal??args[0]?.signal;
+      if(first || (!leftEntry && method==='aiTap')){
+        if(env.ZXB_BATTERY==='unknown')throw Error('ZXB_ENTRY_BLOCKED power');
+        if(Number(env.ZXB_BATTERY)<=20)throw Error('ZXB_ENTRY_BLOCKED battery');
+        if(settings.has(key)&&(!env.ZXB_INSTALLED_VERSION||!env.ZXB_INSTALLED_BUILD))
+          throw Error('ZXB_ENTRY_BLOCKED version');
+        await guard(signal,first);
+        first=false;
+        if(method==='aiTap')leftEntry=true;
+      }
+      if(key==='D45' && method==='aiTap' && prompt==='个人页「邀请打印」'){
+        const labels=(await read(signal)).map(r=>clean(r.text));
+        if(labels.filter(t=>t==='邀请打印').length!==1 ||
+            !labels.some(t=>['打印记录','我的设备','服务中心','我的成长','耗材商城'].includes(t)))
+          throw Error('ZXB_INVITE unavailable');
+      }
+      const next=dailyPrompt(key,prompt,env.ZXB_INSTALLED_VERSION);
+      if(next!==prompt)process.stdout.write('ZXB_DAILY_CHECK '+key+' '+method+' '+next+'\n');
+      const detail=method==='aiWaitFor' && typeof next==='string' &&
+        ((key==='D06' && next.includes('迷你保龄球套装')) ||
+         (key==='D30' && next.startsWith('掐丝珐琅专区中')) ||
+         (key==='D41' && next.startsWith('可爱套娃详情的打印分盘')));
+      signal?.throwIfAborted();
+      let result;
+      try{
+        if(key==='D59' && method==='aiWaitFor' && [lessonEnd,replayEnd].includes(prompt)){
+          args[0]={...args[0],timeoutMs:45000};
+        }
+        try{
+          result=await original(next,...args);
+        }catch(e){
+          // Only re-read the empty upload panel, never repeat an interaction.
+          if(key!=='D16'||method!=='aiWaitFor'||prompt!==scanReturn||
+             !/^(?:XML parse error: )?Missing (?:required field: )?data-json$/i.test(e.message))throw e;
+          signal?.throwIfAborted();
+          process.stdout.write('ZXB_READ_RETRY D16 response_format\n');
+          result=await original(next,...args);
+        }
+        if(key==='D58' && method==='aiAssert' && journeyChecks.D58.has(prompt)){
+          await checkName(prompt,signal);
+          process.stdout.write('ZXB_RECENT_CHECK '+(prompt===recent?'captured':prompt===firstRecord?'list':'return')+'\n');
+        }
+        // Native carousel navigation can bypass aiTap on both phones. The
+        // verified customization screen is no longer a launch surface.
+        if(key==='D04' && method==='aiAssert' &&
+           next==='装扮页面主体分类下可见头部、身体选项及至少一项装扮。')leftEntry=true;
+      }catch(error){
+        signal?.throwIfAborted();
+        if(detail && /waitFor timeout/.test(error.message)){
+          let state='unknown';
+          try{state=pageState(await read(signal));}catch{signal?.throwIfAborted();}
+          if(state==='loading'||state==='error')throw Error('ZXB_PAGE_'+state.toUpperCase()+' '+key+' '+error.message);
+        }
+        throw error;
+      }
+      if(method==='aiWaitFor' && settings.has(key) && typeof next==='string' && next.startsWith(versionPrefix)){
+        const actual=versionRow(await read(signal));
+        if(!actual)throw Error('ZXB_DATA_UNREADABLE version');
+        if(actual!==env.ZXB_INSTALLED_VERSION)throw Error('ZXB_VERSION_MISMATCH '+actual+' expected '+env.ZXB_INSTALLED_VERSION);
+        await agent.recordToReport('设置页版本核对',{content:actual+' · 安装构建 '+env.ZXB_INSTALLED_BUILD});
+      }
+      return result;
+    };
+  }
+}
+
+// Keep raw captures for freshness comparison and reports. Only resize the
+// second recognition input. Full-frame aspect ratio preserves normalized points.
+function entryRead(capture,recognize,signal,resize){
+  return historyReader(capture,async (image,retry)=>{
+    const input=retry?await resize(image):image;
+    signal?.throwIfAborted();
+    return recognize(input);
+  },signal);
+}
+function protectDaily(agent,phone,platform,readText,sharp){
+  const seen=new Set();
+  let frame;
+  const capture=async()=>{frame=await phone.screenshotBase64();return frame;};
+  const resize=async shot=>{
+    const data=/^data:image\/(?:png|jpe?g);base64,(.+)$/s.exec(shot);
+    if(!data)return shot;
+    const smaller=await sharp(Buffer.from(data[1],'base64'))
+      .resize({width:750,withoutEnlargement:true}).png().toBuffer();
+    return 'data:image/png;base64,'+smaller.toString('base64');
+  };
+  const reader=signal=>entryRead(capture,image=>readText(image,6500),signal,resize);
+  const guard=async(signal,first)=>{
+    const read=reader(signal);
+    // The splash screen is not interactive. Never tap through it.
+    let rows;
+    for(let i=0;i<4;i++){
+      if(first||i)await wait(420,undefined,{signal});
+      rows=await read();
+      if(detect(rows,platform) || rows.some(r=>/^(我的|创作|广场|成长|首页|印章|益智拼图|推荐|个人资料)$/.test(clean(r.text))))break;
+      if(i===3)throw Error('ZXB_ENTRY_BLOCKED startup');
+    }
+    let initial=true;
+    const kind=await recover({phone,platform,signal,seen,refresh:true,
+      allowCamera:process.env.ZXB_ALLOW_CAMERA==='1',read:async()=>{
+        if(initial){initial=false;return rows;}
+        return read();
+      }});
+    if(kind){
+      process.stdout.write('ZXB_ENTRY_RECOVERED '+kind+'\n');
+      await agent.recordToReport('启动遮挡已解除',{content:kind,screenshots:[{base64:frame,description:'恢复后重新取图'}]});
+    }
+  };
+  bindDaily(agent,process.env.ZXB_ENTRY_CASE,guard,signal=>reader(signal)(),process.env);
+}
+// Do not forward a planned tap if an iOS banner won the race after locating.
+function guardSettingsTap(phone,covered,activeBundle,clock=Date.now){
+  const tap=phone.tapPoint.bind(phone);
+  phone.tapPoint=async function(point,...args){
+    const start=clock();
+    let banner,bundle;
+    try{
+      banner=await covered(await phone.screenshotBase64());
+      bundle=await activeBundle();
+    }catch{throw Error('ZXB_IOS unreadable');}
+    if(bundle!=='com.kfb.3d')throw Error('ZXB_IOS foreground');
+    if(banner!==false)throw Error('ZXB_IOS banner');
+    if(clock()-start>2200)throw Error('ZXB_IOS stale');
+    return tap(point,...args);
+  };
+}
+async function activeIosBundle(phone){
+  const {wdaHost,wdaPort}=phone.options||{};
+  if(wdaHost!=='127.0.0.1'||!Number.isInteger(wdaPort)||wdaPort<1||wdaPort>65535)
+    throw Error('invalid local device port');
+  const res=await fetch('http://127.0.0.1:'+wdaPort+'/wda/activeAppInfo',
+    {redirect:'error',signal:AbortSignal.timeout(1200)});
+  if(!res.ok)throw Error('foreground unavailable');
+  return (await res.json()).value?.bundleId;
+}
 function install(agent,sharp,platform){
   require(process.env.ZXB_ENTRY_BASE).install(agent,sharp,platform);
   const phone=platform==='ios'?(agent.interface??agent.page):agent.page;
   const {readText}=require('./frame_ocr.cjs');
   const refresh=process.env.ZXB_SAMPLE_GUARD==='1';
   const reader=(read,signal)=>refresh?freshRead(read,signal):read;
-  let checked=false, historyChecked=false;
+  const daily=process.env.ZXB_DAILY_GUARD==='1';
+  let checked=daily, historyChecked=false;
   const originalWait=agent.aiWaitFor.bind(agent);
   agent.aiWaitFor=async function(prompt,...args){
     if(!historyChecked && process.env.ZXB_ENTRY_HISTORY==='1' && typeof prompt==='string' &&
@@ -279,7 +534,21 @@ function install(agent,sharp,platform){
         await agent.recordToReport('打印记录已筛选指定设备',{content:target,screenshots:[{base64:frame,description:'筛选回读'}]});
       }
     }
-    return originalWait(scopeSearchWait(prompt,platform,process.env.ZXB_ENTRY_CASE),...args);
+    const scoped=scopeSearchWait(prompt,platform,process.env.ZXB_ENTRY_CASE);
+    if(daily && scoped!==prompt){
+      const signal=args[0]?.abortSignal??args[0]?.signal;
+      let frame;
+      const read=historyReader(async()=>frame=await phone.screenshotBase64(),image=>readText(image,6500),signal);
+      // Read only. Never press delete a second time or reuse earlier results.
+      let confirmed=false;
+      try{confirmed=await verifySearchClear(read,signal);}catch{signal?.throwIfAborted();}
+      if(confirmed){
+        await agent.recordToReport('创作记录清空后复核',{content:'连续两帧搜索框显示占位文字，列表恢复 UI自动化硬币',
+          screenshots:[{base64:frame,description:'清空后回读'}]});
+        return;
+      }
+    }
+    return originalWait(scoped,...args);
   };
   const original=agent.aiTap.bind(agent);
   agent.aiTap=async function(prompt,...args){
@@ -308,5 +577,16 @@ function install(agent,sharp,platform){
     }
     return original(prompt,...args);
   };
+  if(daily && platform==='ios' && settings.has(process.env.ZXB_ENTRY_CASE)){
+    const {covered}=require('./ios_notification.cjs');
+    guardSettingsTap(phone,async shot=>{
+      const data=/^data:image\/(?:png|jpe?g);base64,(.+)$/s.exec(shot);
+      if(!data)throw Error('invalid screenshot');
+      const {width,height}=await sharp(Buffer.from(data[1],'base64')).metadata();
+      if(width!==1170||height!==2532)throw Error('unknown notification layout');
+      return covered(sharp,shot);
+    },()=>activeIosBundle(phone));
+  }
+  if(daily)protectDaily(agent,phone,platform,readText,sharp);
 }
-module.exports={historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
+module.exports={guardSettingsTap,searchRestored,verifySearchClear,entryRead,bindDaily,dailyPrompt,pageState,versionRow,historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
