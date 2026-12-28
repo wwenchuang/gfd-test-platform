@@ -249,6 +249,13 @@ window.WorkbenchProject = (() => {
         const label = {current:'最近有采集',stale:'采集已过期',unavailable:'尚无可用采集'};
         line(output,label[data.status] || '采集状态待核对');
         const stamp = value => value ? new Date(value*1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai'}) : '';
+        for (const poll of data.requirement_polls || []) {
+          const name = poll.scope === 'mobile' ? '手机需求' : '全局加载需求';
+          const state = {ok:'轮询正常',partial:'个别需求缺少当前节点，已隔离，下轮重查',failed:'轮询失败，请核对服务日志'}[poll.state];
+          line(output, ['飞书 · '+name, poll.stale ? '回执过期，请检查定时服务' : state,
+            '已确认流程结束 '+poll.finished+' 条', '重新读取成功 '+poll.recovered+' 条',
+            '未解决 '+poll.unresolved+' 条', stamp(poll.at)].join(' · '));
+        }
         const names = {'midscene-task.service':'工作台后端','midscene-api-worker.service':'接口任务执行器','midscene-api-thinking-worker.service':'接口 AI 执行器','midscene-api-scheduler.service':'接口定时调度',
           'midscene-mobile-acceptance.service':'需求设计与发包验收','midscene-visual-regression.service':'视觉巡检','midscene-web-acceptance.service':'网页验收'};
         const coverage = {complete:'采集完整',partial:'采集不完整',source_unavailable:'来源不可用',unobserved:'未采集'};

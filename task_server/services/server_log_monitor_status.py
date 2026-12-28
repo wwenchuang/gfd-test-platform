@@ -57,6 +57,23 @@ def _summary(unit, record, end):
     return summary
 
 
+def _polls(now):
+    from .requirement_design import _root
+    for scope in ('mobile', 'global'):
+        try:
+            with (_root() / ('feishu-poll-' + scope + '.json')).open('rb') as f:
+                data = json.loads(f.read(1025))
+            at = data['at']
+            if (type(at) is not int or not 0 < at <= now or data['state'] not in ('ok','partial','failed')
+                    or not all(type(data[k]) is int and 0 <= data[k] <= 10000
+                               for k in ('finished','recovered','unresolved'))):
+                continue
+            yield dict(scope=scope, at=at, state=data['state'], stale=now-at > 900,
+                       finished=data['finished'], recovered=data['recovered'], unresolved=data['unresolved'])
+        except (OSError, ValueError, TypeError, KeyError, RecursionError):
+            continue
+
+
 def read_status():
     now, state = int(time.time()), _load()
     sources = []
@@ -87,7 +104,8 @@ def read_status():
     status = "unavailable"
     if any(item["window_end"] for item in sources):
         status = "current" if all(item["fresh"] for item in sources) else "stale"
-    return {"ok": True, "scope": "workbench_systemd", "window_seconds": 300, "status": status, "sources": sources}
+    return {"ok": True, "scope": "workbench_systemd", "window_seconds": 300, "status": status, "sources": sources,
+            "requirement_polls": list(_polls(now))}
 
 
 def require_investigation_access(actor):

@@ -161,3 +161,71 @@ def test_recovered_nodes_cannot_supply_missing_prd(observed, monkeypatch):
     outcome = poll.sync(cfg(mode='development_design'), post=api(observed, initial, [detail(19, fields=[])]))
     assert outcome['errors'] == [{'item_id':'19','code':'prd_document_required'}]
     assert not outcome['counts'] and observed[2] == [('P','app','19')]
+
+
+def finished():
+    row = detail(19, work_item_status={'state_key':'end', 'is_archived_state':False},
+                 workflow_infos={'workflow_nodes':[dict(id='state_'+str(i),status=3,actual_finish_time=123456789)
+                                                   for i in range(19)]})
+    del row['current_nodes']
+    return row
+
+
+def test_finished_requires_fresh_complete_workflow(observed):
+    outcome = poll.sync(cfg(), post=api(observed, [finished(),detail(20)], [finished()]))
+    assert outcome['counts'] == {'finished_confirmed':1, 'submitted':1}
+    assert outcome['node_rechecks'][0]['status'] == 'finished_confirmed'
+    assert not outcome['errors'] and [e['requirement_id'] for e in observed[1]] == ['20']
+
+
+@pytest.mark.parametrize('field', ['active', 'unfinished', 'duplicate', 'null', 'time', 'empty'])
+def test_no_inferred_finish_on_conflicting_fields(observed,field):
+    row = finished()
+    nodes = row['workflow_infos']['workflow_nodes']
+    if field == 'active': row['work_item_status']['state_key']='doing'
+    if field == 'unfinished': nodes[0]['status']=2
+    if field == 'duplicate': nodes[0]['id']=nodes[-1]['id']
+    if field == 'null': row['current_nodes']=None
+    if field == 'time': nodes[-1]['actual_finish_time']=False
+    if field == 'empty': nodes.clear()
+    outcome = poll.sync(cfg(), post=api(observed, [finished()], [row]))
+    assert outcome['errors'] and not observed[1]
+
+
+def test_only_single_sparse_item_with_healthy_neighbors_is_degraded():
+    error = dict(item_id='19',code='project_current_nodes_unavailable')
+    assert poll._poll_state(dict(errors=[error,error],counts={'submitted':1})) == 'partial'
+    for errors,counts in [([error],{}),([error,dict(error,item_id='22')],{'submitted':1}),
+                          ([dict(error,code='project_current_nodes_readback_failed')],{'submitted':1})]:
+        assert poll._poll_state(dict(errors=errors,counts=counts)) == 'failed'
+
+
+def test_actual_feishu_timestamp_format_and_monitor_redaction(tmp_path,monkeypatch):
+    from task_server.services import server_log_monitor_status as monitor
+    row = finished()
+    for node in row['workflow_infos']['workflow_nodes']:
+        node['actual_finish_time']='2026-08-24T06:31:19.716Z'
+    assert poll._confirmed_end(row)
+    node['actual_finish_time']='2026-99-00T06:31:19.716Z'
+    assert not poll._confirmed_end(row)
+    monkeypatch.setattr(poll.requirement_intake.requirement_design,'_root',lambda:tmp_path)
+    monkeypatch.setenv('MIDSCENE_FEISHU_REQUIREMENT_CONFIG','/etc/mobile-lifecycle.json')
+    result = dict(errors=[],node_rechecks=[dict(item_id='11111111',status='finished_confirmed')]*2)
+    poll._publish(result,'ok')
+    rows = list(monitor._polls(int(poll.time.time())+901))
+    assert rows[0]['stale'] and rows[0]['finished']==1 and '11111111' not in json.dumps(rows)
+    poll._publish(dict(errors=[dict(item_id='123')]),'partial')
+    assert list(monitor._polls(int(poll.time.time())))[0]['unresolved']==1
+
+
+@pytest.mark.parametrize("timestamp,valid", [
+    ("2026-09-23T06:48:27.42Z", True), ("2026-11-20T06:10:18.52Z", True),
+    ("2026-11-24T13:06:54.15Z", True), ("2026-11-24T13:06:54.1Z", True),
+    ("2026-11-24T13:06:54Z", True), ("2026-11-24T13:06:54.123456Z", True),
+    ("2026-11-24Z", False), ("2026-11-24T13:06:54.Z", False),
+    ("2026-11-24T13:06:54.1234567Z", False), ("2026-11-24T13:06:54.15", False),
+])
+def test_complete_utc_only_across_python_versions(timestamp, valid):
+    row = finished()
+    row["workflow_infos"]["workflow_nodes"][3]["actual_finish_time"] = timestamp
+    assert poll._confirmed_end(row) is valid

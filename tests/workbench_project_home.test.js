@@ -123,3 +123,14 @@ test('group scenarios by application and requirement, keep earlier failed eviden
   history.open=true;
   assert.equal(history.querySelector('a').getAttribute('href'),'?ui_batch='+batch);
 });
+
+test('admins can distinguish degraded and stale Feishu polls without private errors', async t=>{
+  const {page}=mount(t,['platform.configure','ui.view'],async path=>path.includes('log-monitor')?
+    {requirement_polls:[{scope:'mobile',state:'partial',at:1234,unresolved:1,finished:2,recovered:1,error:'PRIVATE'},
+      {scope:'global',state:'ok',at:3456,stale:true,unresolved:0,finished:0,recovered:0}]}:{items:[]});
+  const button=[...page.querySelectorAll('button')].find(b=>b.textContent==='刷新采集状态');
+  button.click(); await tick();
+  assert.match(page.textContent,/手机需求.*已隔离.*已确认流程结束 2 条/);
+  assert.match(page.textContent,/全局加载需求.*回执过期/);
+  assert.doesNotMatch(page.textContent,/PRIVATE/);
+});

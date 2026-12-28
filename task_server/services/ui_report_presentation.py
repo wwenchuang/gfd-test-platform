@@ -2,7 +2,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 
-from .ui_business_outcome import is_preflight_blocked
+from .ui_business_outcome import entry_blocker, is_preflight_blocked
 
 ZONE = timezone(timedelta(hours=8))
 RESULTS = {'passed': '通过', 'success': '通过', 'failed': '未通过', 'timeout': '超时',
@@ -48,7 +48,8 @@ def build_presentation(snapshot):
         verdict = {'passed': '通过', 'failed': '未通过', 'incomplete': '未完成'}[outcome]
         conclusion = f'{scope}{verdict}。本报告仅记录{scope}结果，不能作为整版发布结论。'
     if blocked:
-        conclusion = f'预检受阻 {blocked} 次，业务执行 {len(executed)} 条。' + conclusion
+        label = '启动受阻' if sum(bool(entry_blocker(a)) for a in attempts)==blocked else '预检受阻'
+        conclusion = f'{label} {blocked} 次，业务执行 {len(executed)} 条。' + conclusion
     owner = str(snapshot.get('owner_display_name') or '未记录')
     coverage, environments, concerns, test_versions = [], [], [], []
     targets_by_platform, target_order = {}, {}
@@ -64,7 +65,8 @@ def build_presentation(snapshot):
         expected = str(meta.get('expected') or '；'.join(attempt.get('expectations') or []) or '未填写')
         result = RESULTS.get(attempt.get('status'), '状态待确认') if attempt.get('started_ns') else '未执行'
         if is_preflight_blocked(attempt):
-            result = '预检阻塞，业务未执行'
+            hint = entry_blocker(attempt)
+            result = ('启动受阻，' + hint) if hint else '预检阻塞，业务未执行'
         attempt_no = int(attempt.get('attempt_no') or 1)
         platform = {'ios': '苹果系统', 'android': '安卓系统'}.get(attempt.get('platform'), '系统未记录')
         phone = str(device.get('label') or device.get('model') or '测试手机')

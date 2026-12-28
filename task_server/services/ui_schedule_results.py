@@ -7,7 +7,7 @@ import sqlite3
 
 from . import ui_execution_service, ui_schedule_clock as clock
 from .ui_execution_messages import blocker_message
-from .ui_business_outcome import is_preflight_blocked
+from .ui_business_outcome import entry_blocker, is_preflight_blocked
 
 PHASES = {
     'android': ('daily-3d-', {'smoke': ('smoke', '冒烟'), 'remaining': ('remaining', '功能回归'),
@@ -123,6 +123,8 @@ def _stopped_before_business(attempt):
     result = result if isinstance(result, dict) else {}
     if result.get('business_executed') is True or not is_preflight_blocked(attempt):
         return False
+    if entry_blocker(attempt):
+        return True
     steps = attempt.get('steps')
     return steps is None or (isinstance(steps, list) and all(
         isinstance(step, dict) and step.get('status') == 'pending' for step in steps))
@@ -164,12 +166,17 @@ def _phase_result(result, record, phase, label, batch, cutoff):
         if guard:
             status = 'blocked'
             result['preflight_count'] += 1
-            hints.append(_preflight_hint(attempt))
+            hint = entry_blocker(attempt)
+            if hint:
+                result['entry_count'] = result.get('entry_count', 0) + 1
+            hints.append(hint or _preflight_hint(attempt))
         result['counts'][status] += 1
         if status in PROBLEMS:
             item = {'name': names.get(case_id) or case_id, 'status': status}
             if guard:
                 item['raw_status'] = original
+                if hint:
+                    item['reason'] = hint
             identifier = attempt.get('attempt_id', '')
             if ATTEMPT.fullmatch(identifier):
                 item.update(batch_id=batch['ui_batch_id'], attempt_id=identifier)
@@ -201,19 +208,20 @@ def _result(platform, record, app_id):
         hints.update(_phase_result(result, record, phase, label, batch, cutoff))
     guards = result['preflight_count']
     if guards and record.get('final') and state != 'error':
+        label = '启动受阻' if result.get('entry_count') == guards else '预检受阻'
         if guards == sum(result['counts'].values()):
             result['state'] = 'blocked'
-            reason = f'预检受阻 {guards} 次，业务执行 0 条'
+            reason = f'{label} {guards} 次，业务执行 0 条'
             stages = set(record.get('batches', {})) | set(record.get('outcomes', {}))
             if stages <= {'smoke', '冒烟'} and state == 'stopped':
                 reason += '，后续回归未启动'
-            if len(hints) == 1 and '' not in hints:
-                reason += '。' + next(iter(hints))
+            if hints - {''}:
+                reason += '。' + '、'.join(sorted(hints - {''}))
             result['reason'] = reason
         else:
             if state == 'passed':
                 result['state'] = 'failed' if result['counts']['failed'] or result['counts']['timeout'] else 'stopped'
-            result['reason'] = '，'.join(filter(None, [f'预检受阻 {guards} 次', reason]))
+            result['reason'] = '，'.join(filter(None, [f'{label} {guards} 次', reason]))
     return result
 
 

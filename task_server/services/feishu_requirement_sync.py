@@ -1,11 +1,14 @@
 """Poll test-ready requirements from Feishu Project's typed work-item search API."""
 from collections import Counter
+from datetime import datetime
 from functools import partial
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import re
+import tempfile
+import time
 
 from . import requirement_intake
 from .feishu_project_client import ProjectRejected, ProjectUnavailable
@@ -199,6 +202,39 @@ def _active_nodes(row):
     return {node['id'] for node in nodes}  # An explicit empty list means no active node.
 
 
+def _confirmed_end(row):
+    """Only a second, scoped detail with a complete terminal workflow can omit current_nodes."""
+    state, workflow = row.get('work_item_status'), row.get('workflow_infos')
+    if ('current_nodes' in row or not isinstance(state, dict) or state.get('state_key') != 'end'
+            or not isinstance(workflow, dict)):
+        return False
+    nodes = workflow.get('workflow_nodes')
+    if not isinstance(nodes, list) or not nodes:
+        return False
+    seen = set()
+    for node in nodes:
+        if not isinstance(node, dict):
+            return False
+        key, finish = node.get('id'), node.get('actual_finish_time')
+        if isinstance(finish, str):
+            # Feishu trims fractional trailing zeros. Python 3.10 fromisoformat
+            # accepts only 3 or 6 digits, including on the QA poll worker.
+            if not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,6})?Z', finish):
+                return False
+            if '.' in finish:
+                whole, fraction = finish[:-1].split('.')
+                finish = whole + '.' + fraction.ljust(6, '0') + 'Z'
+            try:
+                finish = int(datetime.fromisoformat(finish[:-1] + '+00:00').timestamp())
+            except (ValueError, OverflowError, OSError):
+                return False
+        if (not isinstance(key, str) or not KEY.fullmatch(key) or key in seen
+                or node.get('status') != 3 or type(finish) is not int or finish <= 0):
+            return False
+        seen.add(key)
+    return True
+
+
 def _recheck_nodes(cfg, details, fields, post):
     """Re-query only scoped, unambiguous rows with unavailable nodes, once per page."""
     if not cfg.get('current_node_ids'):
@@ -231,7 +267,8 @@ def _recheck_nodes(cfg, details, fields, post):
         except ValueError as exc:
             statuses[key] = str(exc)
         else:
-            statuses[key] = ('project_current_nodes_unavailable' if _active_nodes(row) is None
+            statuses[key] = ('finished_confirmed' if _confirmed_end(row) else
+                             'project_current_nodes_unavailable' if _active_nodes(row) is None
                              else 'nodes_recovered')
     return statuses
 
@@ -280,6 +317,9 @@ def sync(cfg, *, post=None, page_size=50, excluded_nodes=()):
                     candidate = _scoped_id(cfg,row,allow_missing=True)
                     if candidate in details:
                         item_id = candidate
+                        if statuses.get(candidate) == 'finished_confirmed':
+                            counts['finished_confirmed'] += 1
+                            continue
                         if candidate in statuses and statuses[candidate] != 'nodes_recovered':
                             raise ValueError(statuses[candidate])
                         row = _scoped_detail(cfg, details[candidate])
@@ -395,6 +435,43 @@ def _resume_qa(cfg, item_id, row):
         return ()
 
 
+def _poll_state(result):
+    errors = result['errors']
+    if not errors:
+        return 'ok'
+    # Never downgrade transport, auth, malformed replies, or a whole failed scan.
+    counts = result['counts']
+    neighbors = {key for key, group in counts.items() if isinstance(group, dict) and any(group.values())}
+    if any(isinstance(v, dict) for v in counts.values()):
+        affected = {r['mode'] for r in result.get('node_rechecks', [])
+                    if r['status'] == 'project_current_nodes_unavailable'}
+        neighbors = bool(affected) and affected <= neighbors
+    else:
+        neighbors = any(counts.values())
+    if (neighbors and len({e['item_id'] for e in errors}) == 1 and errors[0]['item_id']
+            and all(e['code'] == 'project_current_nodes_unavailable' for e in errors)):
+        return 'partial'
+    return 'failed'
+
+
+def _publish(result, state):
+    # Each configured invocation has an independent receipt. Never include PRD or credentials.
+    config = Path(os.environ.get('MIDSCENE_FEISHU_REQUIREMENT_CONFIG', '')).name
+    scope = {'mobile-lifecycle.json':'mobile', 'global-loading.json':'global'}.get(config)
+    if not scope:
+        return
+    root = requirement_intake.requirement_design._root()
+    rows = result.get('node_rechecks', [])
+    data = dict(at=int(time.time()), state=state,
+                finished=len({r['item_id'] for r in rows if r['status']=='finished_confirmed'}),
+                recovered=len({r['item_id'] for r in rows if r['status']=='nodes_recovered'}),
+                unresolved=len({e['item_id'] for e in result['errors']}),
+                reason='nodes' if state=='partial' else 'poll' if state=='failed' else '')
+    with tempfile.NamedTemporaryFile(mode='w', dir=root, delete=False) as tmp:
+        json.dump(data, tmp)
+    os.replace(tmp.name, root / ('feishu-poll-' + scope + '.json'))
+
+
 def main():
     try:
         config_path = os.environ['MIDSCENE_FEISHU_REQUIREMENT_CONFIG']
@@ -422,10 +499,19 @@ def main():
             result = sync(configs)
     except Exception as exc:
         # Configuration, upstream errors, and PRD fields can include private data.
+        try:
+            _publish({'errors':[]}, 'failed')
+        except OSError:
+            pass
         print(json.dumps({'ok':False, 'error':type(exc).__name__}))
         return 1
-    print(json.dumps(result, ensure_ascii=False))
-    return int(bool(result['errors']))
+    state = _poll_state(result)
+    try:
+        _publish(result, state)
+    except OSError:
+        result['receipt_unavailable'] = True
+    print(json.dumps(dict(result, poll_state=state), ensure_ascii=False))
+    return int(state == 'failed')
 
 
 if __name__ == '__main__':
