@@ -236,17 +236,75 @@ async function stableWorks(read,sleep=wait,signal){
   }
   throw Error('ZXB_ENTRY_BLOCKED layout');
 }
-function searchRestored(rows){
+function clearedSearch(rows){
   if(!Array.isArray(rows)||pageState(rows)!=='content')return false;
   const has=(re,check)=>rows.some(r=>re.test(clean(r.text)) && check(r));
   if(!has(/^[<＜〈‹]?创作记录$/,r=>r.y<.115 && r.x<.65))return false;
   const fields=rows.filter(r=>r.y>=.115 && r.y<.17 && r.x>.08 && r.x<.92);
   if(fields.length!==1 || !/^[QO〇]?搜索创作标题[~～]?$/.test(clean(fields[0].text)))return false;
   if(rows.some(r=>/未找到相关创作记录|网络异常|加载失败|加载中/.test(clean(r.text))))return false;
-  // Only accept the record in the content area, never a clipboard suggestion.
-  const keys=rows.filter(r=>r.y>.6 && /^[a-z]$/i.test(clean(r.text)));
-  const bottom=keys.length>=3?Math.min(.665,...keys.map(r=>r.y-.09)):.665;
-  return has(/^UI自动化硬币$/,r=>r.y>.18 && r.y<bottom && r.x<.6);
+  return true;
+}
+function keyboard(rows){
+  return rows.filter(r=>r.y>.67 && /^[a-z]$/i.test(clean(r.text))).length>=3 ||
+    rows.some(r=>r.y>.7 && /^(换行|英中|中英|[?？]123)$/.test(clean(r.text)));
+}
+function hiddenByIme(rows){
+  return clearedSearch(rows) && keyboard(rows) &&
+    rows.some(r=>r.y>.2 && r.y<.62 && clean(r.text)==='自由创作');
+}
+function searchRestored(rows){
+  if(!clearedSearch(rows))return false;
+  return rows.some(r=>{
+    if(r.y<=.18 || r.x>=.6 || clean(r.text)!=='UI自动化硬币')return false;
+    if(r.y<.665)return true;
+    return !keyboard(rows) && r.y<.94 &&
+      rows.some(s=>clean(s.text)==='自由创作' && Math.abs(r.x-s.x)<.1 && s.y>r.y && s.y-r.y<.06);
+  });
+}
+async function androidKey(key,signal){
+  const {ADB_BIN,ANDROID_SERIAL}=process.env;
+  if(!ANDROID_SERIAL || !['keyboard','list'].includes(key))throw Error('ZXB_UNCONFIRMED phone');
+  const run=require('node:util').promisify(require('node:child_process').execFile);
+  const command="dumpsys activity activities | awk '/mResumedActivity:/ {n++; if ($0 ~ / u0 com[.]kfb[.]model\\//) ok++} END {exit !(n==1 && ok==1)}' && "+
+    (key==='keyboard'?"dumpsys input_method | grep -qw 'mInputShown=true' && ":"")+'input keyevent KEYCODE_BACK';
+  await run(ADB_BIN||'adb',['-s',ANDROID_SERIAL,'shell',command],{timeout:3600,signal});
+}
+function selectedPrinter(rows){
+  const only=(label,match)=>rows.filter(r=>clean(r.text)===label && match(r));
+  const badge=only('当前设备',r=>r.x>.72 && r.y<.21);
+  const id=only(target,r=>r.x<.7 && r.y>.1 && r.y<.22);
+  return only('我的设备',r=>r.y<.12).length===1 && only('添加设备',r=>r.y>.86).length===1 &&
+    badge.length===1 && id.length===1 && rows.filter(r=>clean(r.text).includes('9888E0094F2A')).length===1 &&
+    Math.abs(badge[0].y-id[0].y)<.035 && !rows.some(r=>/^(确认|取消|确定|绑定设备|解除绑定)$/.test(clean(r.text)));
+}
+function verifiedCard(rows){
+  const labels=rows.map(r=>clean(r.text));
+  if(!['当前设备','耗材颜色','更多设置'].every(s=>labels.includes(s)) ||
+     labels.some(t=>/打印中|工作中|取消打印|暂停打印|确认|绑定设备|立即更新/.test(t)))return null;
+  const ids=rows.filter(r=>r.x>.12 && r.x<.68 && r.y>.1 && r.y<.18 &&
+    /^(?:EP3-9888E00(?:[.。]{2,3}|…)|EP3-9888E0094F2A[、]?)$/.test(clean(r.text)));
+  return ids.length===1?ids[0]:null;
+}
+async function verifyCurrent(agent,phone,signal){
+  let frame;
+  const read=historyReader(async()=>frame=await phone.screenshotBase64(),
+    image=>require('./frame_ocr.cjs').readText(image,4500),signal);
+  const size=await phone.size();
+  const first=verifiedCard(await read()), at=Date.now(), second=verifiedCard(await read());
+  if(!first || !second || first.text!==second.text || Math.hypot(first.x-second.x,first.y-second.y)>.01 ||
+    Date.now()-at>4200)throw Error('ZXB_UNCONFIRMED card');
+  signal?.throwIfAborted();
+  await phone.tapPoint({x:Math.round(second.x*size.width),y:Math.round(second.y*size.height)});
+  await wait(1100,undefined,{signal});
+  if(!selectedPrinter(await read()) || !selectedPrinter(await read()))throw Error('ZXB_UNCONFIRMED current');
+  const evidence=frame;
+  await androidKey('list',signal);
+  await wait(850,undefined,{signal});
+  if(!verifiedCard(await read()))throw Error('ZXB_UNCONFIRMED return');
+  await agent.recordToReport('指定设备完整编号核对',{content:'当前设备标记同行完整显示 '+target+'，已返回设备详情',
+    screenshots:[{base64:evidence,description:'当前设备选中行'},{base64:frame,description:'返回后设备详情'}]});
+  process.stdout.write('ZXB_CURRENT_VERIFIED '+target+'\n');
 }
 async function verifySearchClear(read,signal,sleep=wait){
   if(!searchRestored(await read()))return false;
@@ -301,6 +359,12 @@ const journeyChecks={
 };
 function dailyPrompt(key,prompt,version){
   if(typeof prompt!=='string')return prompt;
+  if(['D46','D47','D58','D62'].includes(key) && prompt.startsWith('当前设备卡片显示绿色「在线」和「空闲」，下方同时有耗材颜色、自检校准和更多设置入口')){
+    const adjusted=journeyChecks[key]?.get(prompt)??prompt;
+    return adjusted.replace('显示绿色「在线」和「空闲」','设备名下有表示在线的绿色状态点及「空闲」，没有离线或工作中标志');
+  }
+  if(key==='D62' && prompt==='已返回当前设备，显示在线、空闲、耗材颜色、更多设置和最近打印，今天想打印点什么区域的第一张卡片有模型名与封面')
+    return prompt.replace('显示在线、空闲','设备名下显示绿色在线状态点及空闲');
   if(journeyChecks[key]?.has(prompt))return journeyChecks[key].get(prompt);
   if(independent.has(key) && prompt==='首页设备栏完整显示 EP3-9888E0094F2A、顶部放大镜及扫一扫图标，「发现新模型」与「立即查看」提示已收起')
     return '已进入智小白3D首页，没有登录或注册提示，顶部放大镜及扫一扫图标可见，「发现新模型」与「立即查看」提示已收起';
@@ -496,6 +560,14 @@ function install(agent,sharp,platform){
   const refresh=process.env.ZXB_SAMPLE_GUARD==='1';
   const reader=(read,signal)=>refresh?freshRead(read,signal):read;
   const daily=process.env.ZXB_DAILY_GUARD==='1';
+  if(daily && platform==='android' && ['D46','D47','D58','D62'].includes(process.env.ZXB_ENTRY_CASE)){
+    const assertion=agent.aiAssert.bind(agent);
+    agent.aiAssert=async function(prompt,...args){
+      if(prompt==='当前设备卡片完整编号为 EP3-9888E0094F2A，不能以型号、部分编号或其他行代替')
+        return verifyCurrent(agent,phone,args[0]?.abortSignal??args[0]?.signal);
+      return assertion(prompt,...args);
+    };
+  }
   let checked=daily, historyChecked=false;
   const originalWait=agent.aiWaitFor.bind(agent);
   agent.aiWaitFor=async function(prompt,...args){
@@ -539,7 +611,13 @@ function install(agent,sharp,platform){
       const signal=args[0]?.abortSignal??args[0]?.signal;
       let frame;
       const read=historyReader(async()=>frame=await phone.screenshotBase64(),image=>readText(image,6500),signal);
-      // Read only. Never press delete a second time or reuse earlier results.
+      // Dismiss a confirmed keyboard once. Never repeat deletion or trust a previous list.
+      const before=await read();
+      if(hiddenByIme(before) && !searchRestored(before) && hiddenByIme(await read())){
+        await androidKey('keyboard',signal);
+        await wait(450,undefined,{signal});
+        process.stdout.write('ZXB_KEYBOARD_DISMISSED D42\n');
+      }
       let confirmed=false;
       try{confirmed=await verifySearchClear(read,signal);}catch{signal?.throwIfAborted();}
       if(confirmed){
@@ -589,4 +667,4 @@ function install(agent,sharp,platform){
   }
   if(daily)protectDaily(agent,phone,platform,readText,sharp);
 }
-module.exports={guardSettingsTap,searchRestored,verifySearchClear,entryRead,bindDaily,dailyPrompt,pageState,versionRow,historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
+module.exports={hiddenByIme,selectedPrinter,verifiedCard,guardSettingsTap,searchRestored,verifySearchClear,entryRead,bindDaily,dailyPrompt,pageState,versionRow,historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};

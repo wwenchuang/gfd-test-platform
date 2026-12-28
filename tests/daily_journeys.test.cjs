@@ -68,3 +68,32 @@ test('D45 requires visible invite entry on profile before attempting any tap',as
   rows.push(row('邀请打印'));
   await agent.aiTap('个人页「邀请打印」');assert.equal(sent,1);
 });
+const {searchRestored,hiddenByIme,selectedPrinter,verifiedCard}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+test('D42 accepts a low restored result only after keyboard dismissal and with row evidence',()=>{
+  const row=(text,x,y)=>({text,x,y});
+  const base=[row('＜ 创作记录',.2,.09),row('Q 搜索创作标题～',.28,.14),row('Q版硬币',.25,.24),row('自由创作',.25,.27)];
+  const keys=['a','b','c','d'].map((t,i)=>row(t,.2+i*.1,.83));
+  const full=base.concat([row('UI自动化硬币',.25,.85),row('自由创作',.25,.88)]);
+  assert.equal(hiddenByIme(base.concat(keys)),true);
+  assert.equal(hiddenByIme(base.concat(keys,row('版',.2,.14))),false);
+  assert.equal(searchRestored(full),true);
+  assert.equal(searchRestored(full.concat(keys)),false);
+  assert.equal(searchRestored(full.slice(0,-1)),false);
+});
+test('D46 only the complete current row may prove the printer identity',()=>{
+  const row=(text,x,y)=>({text,x,y});
+  const labels=[row('我的设备',.49,.07),row('添加设备',.5,.94),row('当前设备',.87,.126)];
+  const target=row('EP3-9888E0094F2A',.47,.147);
+  assert.equal(selectedPrinter([...labels,target]),true);
+  for(const other of [row('EP3-9888E00..',.47,.147),row('EP3-9888E0094F2A',.47,.28),row('EP3-9888E0094F2B',.47,.147)])
+    assert.equal(selectedPrinter([...labels,other]),false);
+  assert.equal(selectedPrinter([...labels,target,target]),false);
+  const card=[row('当前设备',.5,.08),row('耗材颜色',.3,.32),row('更多设置',.73,.32),row('EP3-9888E00..',.31,.14)];
+  assert.equal(verifiedCard(card).text,'EP3-9888E00..');
+  assert.equal(verifiedCard([...card,row('取消打印',.5,.79)]),null);
+});
+test('approved EP3 screens require an online marker, idle text and all three controls',()=>{
+ const original='当前设备卡片显示绿色「在线」和「空闲」，下方同时有耗材颜色、自检校准和更多设置入口';
+ assert.match(dailyPrompt('D46',original),/绿色状态点及「空闲」.*没有离线或工作中.*耗材颜色、自检校准和更多设置/);
+ assert.equal(dailyPrompt('D44',original),original);
+});
