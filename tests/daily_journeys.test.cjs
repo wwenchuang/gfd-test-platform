@@ -97,3 +97,49 @@ test('approved EP3 screens require an online marker, idle text and all three con
  assert.match(dailyPrompt('D46',original),/绿色状态点及「空闲」.*没有离线或工作中.*耗材颜色、自检校准和更多设置/);
  assert.equal(dailyPrompt('D44',original),original);
 });
+
+test('D29 fast screen accepts only a complete native portrait RGBA frame on the approved phone',async()=>{
+ const {screenPixels,lessonCapture}=require('../deploy/3d-daily/runner/lesson_motion.cjs');
+ const bytes=1200*2640*4;
+ const raw=Buffer.alloc(16+bytes);
+ raw.writeUInt32LE(1200,0);raw.writeUInt32LE(2640,4);raw.writeUInt32LE(1,8);
+ assert.equal(screenPixels(raw).length,bytes);
+ assert.equal(screenPixels(raw.subarray(0,12+bytes)).length,bytes);
+ for(const [offset,value] of [[0,1199],[4,1200],[8,3]]){
+   const bad=Buffer.from(raw);bad.writeUInt32LE(value,offset);
+   assert.equal(screenPixels(bad),null);
+ }
+ assert.equal(screenPixels(raw.subarray(0,-1)),null);
+ let native=0,fallback=0;
+ const slow=async()=>{fallback++;return 'original'};
+ const capture=async()=>{native++;return {stdout:raw}};
+ const sharp=()=>({png:()=>({toBuffer:async()=>Buffer.from('frame')})});
+ const env={ANDROID_SERIAL:'UQG0220513008845',ZXB_ENTRY_CASE:'D29',ZXB_DAILY_GUARD:'1'};
+ for(const change of [{ANDROID_SERIAL:'other'},{ZXB_ENTRY_CASE:'D59'},{ZXB_DAILY_GUARD:'0'}])
+   assert.equal(await lessonCapture(sharp,slow,{...env,...change},capture),'original');
+ assert.equal(native,0);
+ assert.match(await lessonCapture(sharp,slow,env,capture),/^data:image\/png;base64,/);
+ assert.equal(native,1);
+ assert.equal(await lessonCapture(sharp,slow,env,async()=>({stdout:Buffer.alloc(0)})),'original');
+ assert.equal(fallback,4);
+});
+
+test('D14 only acknowledges the verified empty import crash once while WeChat stays foreground',async()=>{
+ const {confirmImportError}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+ const r=(text,y)=>({text,x:.5,y});
+ const empty=[r('导入微信文件',.08),r('导入模型',.617),r('暂无内容，点击按钮上传吧',.653),r('选择文件',.922)];
+ const before=[...empty,r('提示',.445),r('小程序意外退出，请稍候重试',.492),r('确定',.573)];
+ async function check(frames,bundle='com.tencent.xin'){
+  let taps=0;
+  const active=async()=>bundle,read=async()=>frames.shift(),tap=async()=>taps++;
+  const result=await confirmImportError({read,active,tap,sleep:async()=>{}});
+  return [result,taps];
+ }
+ assert.deepEqual(await check([before,before,empty]),['acknowledged',1]);
+ assert.deepEqual(await check([before,before,before]),['blocked',1]);
+ assert.deepEqual(await check([before,before,empty],'com.kfb.3d'),['blocked',0]);
+ assert.deepEqual(await check([before,[...before,r('取消',.57)]]),['blocked',0]);
+ assert.deepEqual(await check([empty]),['absent',0]);
+ assert.deepEqual(await check([[...before,r('发送',.4)]]),['blocked',0]);
+ assert.deepEqual(await check([before,before.slice(0,-1)]),['blocked',0]);
+});

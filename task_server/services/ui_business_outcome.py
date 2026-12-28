@@ -118,6 +118,19 @@ def daily_diagnosis(attempt):
     if len(failed) != 1:
         return ''
     case, step, error = failed[0].groups()
+    platform = attempt.get('platform')
+    if (platform, case, step, error) == ('ios', 'D14', '8', 'ZXB_WECHAT_ALERT blocked'):
+        return '微信小程序异常退出提示未能安全处理，文件选择和模型导入尚未验证。'
+    if platform == 'android' and case in ('D46', 'D47', 'D58', 'D62') and error.startswith('ZXB_UNCONFIRMED '):
+        return {
+            'ZXB_UNCONFIRMED card': '未确认稳定的设备卡片，请核对设备状态和截图时间。',
+            'ZXB_UNCONFIRMED current': '未在当前设备行核实指定打印机完整编号，未切换设备。',
+            'ZXB_UNCONFIRMED return': '已核实编号，但未确认返回设备详情，后续步骤未执行。',
+        }.get(error, '')
+    if platform == 'android' and case == 'D29' and error.startswith('未点击目标播放器控件，'):
+        if '/找到控件' in error:
+            return '播放器控件出现但未点击，请检查取图耗时和控件可见时间。'
+        return '未匹配到可点击的播放器控件，请核对播放画面。'
     if case == 'D45' and error == 'ZXB_INVITE unavailable':
         return '个人页未确认唯一的邀请打印入口，未点击。请核对活动状态和当前账号。'
     if case == 'D58' and error.startswith('ZXB_RECENT '):

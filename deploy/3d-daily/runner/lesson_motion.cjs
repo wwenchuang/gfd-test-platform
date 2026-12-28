@@ -39,11 +39,36 @@ async function freshMovieFrame(start,focus,grab,signal,clock=Date.now){
   }
   throw Error('实拍画面已变化或过期');
 }
+// Native screencap avoids waiting on the phone's PNG compressor. Accept
+// exactly one complete RGBA8888 frame with the Android 12 or 16 byte header.
+function screenPixels(raw){
+  if(!Buffer.isBuffer(raw))return null;
+  const header=raw.length-1200*2640*4;
+  if((header!==12 && header!==16) || raw.readUInt32LE(0)!==1200 ||
+    raw.readUInt32LE(4)!==2640 || raw.readUInt32LE(8)!==1)return null;
+  return raw.subarray(header);
+}
+const exec=require('node:util').promisify(require('node:child_process').execFile);
+async function lessonCapture(sharp,original,env=process.env,run=exec){
+  if(env.ZXB_DAILY_GUARD!=='1' || env.ZXB_ENTRY_CASE!=='D29' ||
+     env.ANDROID_SERIAL!=='UQG0220513008845')return original();
+  try{
+    const {stdout}=await run(env.ADB_BIN||'adb',['-s',env.ANDROID_SERIAL,'exec-out','screencap'],
+      {timeout:1600,maxBuffer:13*1024*1024,encoding:'buffer'});
+    const pixels=screenPixels(stdout);
+    if(pixels){
+      const shot=await sharp(pixels,{raw:{width:1200,height:2640,channels:4}})
+        .png({compressionLevel:1}).toBuffer();
+      return 'data:image/png;base64,'+shot.toString('base64');
+    }
+  }catch{/* Unsupported format or transport. Keep the original freshness cutoff. */}
+  return original();
+}
 function attach(agent,sharp,platform){
   const tap=agent.aiTap.bind(agent),wait=agent.aiWaitFor.bind(agent),phone=agent.page;
   let pending;
   const grab=async()=>{
-    const start=Date.now(),shot=await phone.screenshotBase64();
+    const start=Date.now(),shot=await lessonCapture(sharp,()=>phone.screenshotBase64());
     const bytes=Buffer.from(shot.split(',')[1],'base64');
     const data=await sharp(bytes).removeAlpha().resize(W,H,{fit:'fill'}).greyscale().raw().toBuffer();
     return {shot,data,start,point:active(data)};
@@ -89,7 +114,18 @@ function attach(agent,sharp,platform){
   };
 }
 function install(agent,sharp,platform) {
-  require('./nav.cjs').install(agent,sharp,platform);
+  if(platform==='android' && process.env.ZXB_ENTRY_CASE==='D29' && process.env.ZXB_DAILY_GUARD==='1'){
+    // Restrict faster capture to the existing transient player control adapter.
+    // Do not replace the SDK's screenshot method, locator or touch deadlines.
+    require(process.env.QA_LOCAL_BASE_NAV).install(agent,sharp,platform);
+    const phone=agent.page;
+    const controls={aiTap:agent.aiTap.bind(agent),recordToReport:agent.recordToReport.bind(agent),
+      page:{size:()=>phone.size(),getAdjustScale:()=>phone.getAdjustScale(),
+        tapPoint:p=>phone.tapPoint(p),
+        screenshotBase64:()=>lessonCapture(sharp,()=>phone.screenshotBase64())}};
+    require(process.env.QA_LOCAL_PLAYER).install(controls,sharp,platform);
+    agent.aiTap=controls.aiTap.bind(controls);
+  }else require('./nav.cjs').install(agent,sharp,platform);
   attach(agent,sharp,platform);
 }
-module.exports={freshMovieFrame,moving,active,waitPrompt,attach,install};
+module.exports={screenPixels,lessonCapture,freshMovieFrame,moving,active,waitPrompt,attach,install};

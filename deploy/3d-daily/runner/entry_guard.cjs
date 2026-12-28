@@ -553,6 +553,38 @@ async function activeIosBundle(phone){
   if(!res.ok)throw Error('foreground unavailable');
   return (await res.json()).value?.bundleId;
 }
+// Only before the file chooser. No permission, transfer, import or retry clicks.
+async function confirmImportError({read,active,tap,signal,sleep=wait,clock=Date.now}){
+  const message='小程序意外退出，请稍候重试';
+  function empty(rows){
+    const has=(label,lo,hi)=>rows.filter(r=>clean(r.text)===label && r.y>lo && r.y<hi).length===1;
+    return has('导入微信文件',.04,.13) && has('导入模型',.55,.7) &&
+      has('暂无内容，点击按钮上传吧',.6,.75) && has('选择文件',.82,.98) &&
+      !rows.some(r=>/授权|允许|发送|取消|确认导入|支付|删除|重试按钮|文件传输助手|打印任务/.test(r.text));
+  }
+  function dialog(rows){
+    const label=t=>rows.filter(r=>clean(r.text)===t);
+    const ok=label('确定'),title=label('提示'),error=label(message);
+    if(!empty(rows)||ok.length!==1||title.length!==1||error.length!==1)return null;
+    if(rows.filter(r=>r.y>.38 && r.y<.6).length!==3)return null;
+    if([ok[0],title[0],error[0]].some(r=>Math.abs(r.x-.5)>.05))return null;
+    return Math.abs(ok[0].y-.573)<.025 && Math.abs(title[0].y-.445)<.025 &&
+      Math.abs(error[0].y-.492)<.025 ? ok[0]:null;
+  }
+  const rows=await read();
+  if(!rows.some(r=>clean(r.text)===message))return 'absent';
+  const first=dialog(rows);
+  if(!first || await active()!=='com.tencent.xin')return 'blocked';
+  const start=clock(),second=dialog(await read());
+  if(!second || Math.hypot(first.x-second.x,first.y-second.y)>.008 ||
+     await active()!=='com.tencent.xin' || clock()-start>3600)return 'blocked';
+  signal?.throwIfAborted();
+  await tap(second);
+  await sleep(800,undefined,{signal});
+  const after=await read();
+  return await active()==='com.tencent.xin' && empty(after) && !after.some(r=>/退出|提示|确定/.test(r.text))
+    ?'acknowledged':'blocked';
+}
 function install(agent,sharp,platform){
   require(process.env.ZXB_ENTRY_BASE).install(agent,sharp,platform);
   const phone=platform==='ios'?(agent.interface??agent.page):agent.page;
@@ -568,9 +600,27 @@ function install(agent,sharp,platform){
       return assertion(prompt,...args);
     };
   }
-  let checked=daily, historyChecked=false;
+  let checked=daily, historyChecked=false, importChecked=false;
   const originalWait=agent.aiWaitFor.bind(agent);
   agent.aiWaitFor=async function(prompt,...args){
+    if(daily && !importChecked && platform==='ios' && process.env.ZXB_ENTRY_CASE==='D14' &&
+       prompt==='微信小程序的导入页底部可见「选择文件」，页面不含智小白 App 的「本地导入」选项或系统确认弹窗'){
+      importChecked=true;
+      const signal=args[0]?.abortSignal??args[0]?.signal;
+      const size=await phone.size();
+      const frames=[];
+      const state=await confirmImportError({signal,active:()=>activeIosBundle(phone),
+        read:async()=>{const shot=await phone.screenshotBase64();frames.push(shot);return readText(shot,4200);},
+        tap:point=>phone.tap(Math.round(point.x*size.width),Math.round(point.y*size.height))});
+      if(state!=='absent'){
+        await agent.recordToReport('微信导入出现小程序意外退出提示',{content:state==='blocked'?
+          '未能确认可恢复，停止导入':'已关闭唯一提示，后续须验证选择文件可用及导入结果',
+          screenshots:frames.map(base64=>({base64,description:'文件选择前的核对'}))});
+        process.stdout.write('ZXB_WECHAT_ALERT '+state+'\n');
+        if(state==='blocked')throw Error('ZXB_WECHAT_ALERT blocked');
+        prompt+='。选择文件按钮可用，不能是灰色禁用状态，页面无错误。';
+      }
+    }
     if(!historyChecked && process.env.ZXB_ENTRY_HISTORY==='1' && typeof prompt==='string' &&
         prompt.startsWith('打印记录页当前设备完整显示 '+target)){
       historyChecked=true;
@@ -667,4 +717,4 @@ function install(agent,sharp,platform){
   }
   if(daily)protectDaily(agent,phone,platform,readText,sharp);
 }
-module.exports={hiddenByIme,selectedPrinter,verifiedCard,guardSettingsTap,searchRestored,verifySearchClear,entryRead,bindDaily,dailyPrompt,pageState,versionRow,historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
+module.exports={confirmImportError,hiddenByIme,selectedPrinter,verifiedCard,guardSettingsTap,searchRestored,verifySearchClear,entryRead,bindDaily,dailyPrompt,pageState,versionRow,historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};

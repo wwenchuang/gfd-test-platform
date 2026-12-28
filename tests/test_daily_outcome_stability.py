@@ -110,3 +110,22 @@ def test_journey_evidence_cannot_override_product_result(case,error,hint):
     assert hint in daily_diagnosis(attempt)
     assert not is_preflight_blocked(attempt)
     assert not daily_diagnosis(failure('D01', 6, error))
+
+
+@pytest.mark.parametrize('platform,case,step,error,hint', [
+    ('ios','D14',8,'ZXB_WECHAT_ALERT blocked','小程序'),
+    ('android','D29',12,'未点击目标播放器控件，2330ms/找到控件，已唤出一次','取图'),
+    ('android','D29',12,'未点击目标播放器控件，1240ms/未匹配，未触摸','未匹配'),
+    ('android','D46',7,'ZXB_UNCONFIRMED card','卡片'),
+    ('android','D47',7,'ZXB_UNCONFIRMED current','编号'),
+    ('android','D58',7,'ZXB_UNCONFIRMED return','返回')])
+def test_scoped_daily_advice_preserves_failure(platform, case, step, error, hint):
+    a = failure(case, step, error)
+    a['platform'] = platform
+    assert hint in daily_diagnosis(a)
+    assert a['status'] == 'failed' and not is_preflight_blocked(a)
+    a['platform'] = 'android' if platform == 'ios' else 'ios'
+    assert not daily_diagnosis(a)
+    a['platform'] = platform
+    a['result']['stdout'] = a['result']['stdout'].replace(case, 'D01')
+    assert not daily_diagnosis(a)
