@@ -29,3 +29,25 @@
 后续同批用例可指向首条核验任务。只看到目标环境、报告的「测试环境」栏目名、
 QA 服务器地址或任务提交成功，都不能代替 App 的实际环境回执。
 本地验证用 `python3 -m pytest -q tests/test_daily_ui_schedule_workers.py tests/test_mobile_environment_activity.py tests/test_mobile_app_environment.py`。
+
+### D41 分盘和 D44 打印记录
+
+- 只处理华为 D41 和双端 D44。由发布流程读取已发布的原始 YAML，调用
+  `revise_daily.migrate(source, platform, key)`，校验原文件摘要、变更步骤、
+  静态检查和可执行性。源文件漂移时停下核对，禁止拿其他用例替代。
+- 空闲时先备份适配器与白名单。安装同目录的 `revise_daily.py`、
+  `daily_evidence.py`、`entry_guard.cjs` 和 `release_runtime.py`。以各端实际
+  执行 YAML 的 tasks 计算 `release_runtime.task_key`，在本机 approved.json 对应
+  平台中新增 D41:sample2 或 D44:sample2，保留在用的旧摘要。iOS 启动包名由平台
+  转换，不能套用 Android 的执行摘要。离线调用 configure 核对设备、策略及返回版本。
+  Runner 每次执行重新读取，无需重启。缺任一文件或摘要不一致时禁止发布。
+- D41 以校准过的 UI 样本核对收藏、分盘、尺寸及用料。样本变化时需核实详情和历史截图，
+  不用当前页面数据自动更新预期。D44 要求指定设备首屏存在显示名不同的对照行。
+  显示名只用于界面比较。执行器从筛选前、只看本人、重置后三个断言提取独立截图，
+  校验可见记录的编号、用户名、顺序和时间，保留 daily-evidence.json。没有独立截图、
+  数据不足或识别失败均不能通过。不能由昵称推断服务端用户身份。
+- 在工作台使用正式环境的隔离候选逐端验证，回读批次、原件摘要及用例报告。
+  通过后用平台的版本备份和发布锁更新原用例，核对 latest_selection 只变更目标摘要，
+  保留定时配置、暂缓项和旧报告。异常时恢复原 YAML、适配器和白名单并复查。
+- 本地运行 `python3 -m pytest -q tests/test_daily_dynamic_evidence.py tests/test_ui_report_presentation.py`
+  和 `node --test tests/daily_entry_guard.test.cjs`。定时列表和报告提供排查建议，不覆盖原执行结果。

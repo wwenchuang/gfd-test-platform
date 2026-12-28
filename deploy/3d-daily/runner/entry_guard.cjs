@@ -168,6 +168,16 @@ function scopeSearchWait(prompt,platform,key){
   }
   return prompt;
 }
+// Check data after selecting the device, before operating the filter.
+// Unknown OCR text cannot establish business failure or justify tapping a card.
+function historySample(rows, owner){
+  if (!owner || historyControl(rows,false)!=='ready') return 'unreadable';
+  const dates=rows.filter(r=>/^20[0-9]{2}-[0-9]{2}-[0-9]{2}[0-9]{2}:[0-9]{2}:[0-9]{2}$/.test(clean(r.text)));
+  const names=dates.flatMap(t=>rows.filter(r=>r.x<.55 && r.y-t.y>.025 && r.y-t.y<.09))
+    .map(r=>clean(r.text).replace(/^[•·●]+/,'')).filter(Boolean);
+  if (!names.length) return 'unreadable';
+  return names.some(name=>name!==owner)?'ready':'sample';
+}
 function install(agent,sharp,platform){
   require(process.env.ZXB_ENTRY_BASE).install(agent,sharp,platform);
   const phone=platform==='ios'?(agent.interface??agent.page):agent.page;
@@ -192,6 +202,15 @@ function install(agent,sharp,platform){
           screenshots:[{base64:frame,description:'最后一次筛选核对'}],
         });
         throw e;
+      }
+      if(process.env.ZXB_HISTORY_OWNER){
+        const sample=historySample(await read(),process.env.ZXB_HISTORY_OWNER);
+        if(sample!=='ready'){
+          await agent.recordToReport('打印记录对照样本待核',{
+            content:sample==='sample'?'首屏缺少他人记录':'日期或记录归属无法确认',
+            screenshots:[{base64:frame,description:'筛选前记录'}]});
+          throw Error(sample==='sample'?'ZXB_DATA_SAMPLE D44':'ZXB_DATA_UNREADABLE D44');
+        }
       }
       if(selected){
         process.stdout.write('ZXB_ENTRY_RECOVERED history\n');
@@ -228,4 +247,4 @@ function install(agent,sharp,platform){
     return original(prompt,...args);
   };
 }
-module.exports={install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
+module.exports={historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};

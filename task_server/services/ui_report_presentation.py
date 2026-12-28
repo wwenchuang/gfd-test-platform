@@ -2,7 +2,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 
-from .ui_business_outcome import entry_blocker, is_preflight_blocked
+from .ui_business_outcome import daily_diagnosis, entry_blocker, is_preflight_blocked
 
 ZONE = timezone(timedelta(hours=8))
 RESULTS = {'passed': '通过', 'success': '通过', 'failed': '未通过', 'timeout': '超时',
@@ -120,7 +120,7 @@ def build_presentation(snapshot):
         if environment not in environments:
             environments.append(environment)
         if row['result'] != '通过':
-            reason = str(attempt.get('block_message') or '').strip()
+            reason = daily_diagnosis(attempt) or str(attempt.get('block_message') or '').strip()
             # Raw diagnostics remain in the private snapshot/evidence, not in the release brief.
             detail=str((attempt.get('result') or {}).get('stderr') or '').strip()
             if detail.startswith('环境预检阻塞：'):

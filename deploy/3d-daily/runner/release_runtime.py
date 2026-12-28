@@ -19,6 +19,14 @@ def configure(env, tasks, root=ROOT):
     key = json.loads((root/'approved.json').read_text())[platform].get(task_key(tasks))
     if not key:
         return None
+    revision = key
+    dynamic = key in ('D41:sample2', 'D44:sample2')
+    if dynamic:
+        key = key.split(':')[0]
+        if runpy.run_path(str(root/'revise_daily.py'))['check_sample'](tasks) != key:
+            raise ValueError('daily sample mismatch')
+        if key == 'D44':
+            env['ZXB_HISTORY_OWNER'] = '智小白用户8972'
     if platform=='ios' and key=='D01':
         env.update(QA_LOCAL_BASE_NAV=original, MIDSCENE_ZXB_NAV_MODULE=str(root/'ios_notification.cjs'))
     if platform=='ios' and key=='D07':
@@ -52,10 +60,21 @@ def configure(env, tasks, root=ROOT):
             env.update(ZXB_ENTRY_CASE=key, ZXB_ENTRY_HISTORY='1' if key == 'D44' else '0',
                        ZXB_ENTRY_BASE=env['MIDSCENE_ZXB_NAV_MODULE'],
                        MIDSCENE_ZXB_NAV_MODULE=str(root/'entry_guard.cjs'))
-    return key
+    if dynamic and env.get('ZXB_ENTRY_CASE') != key:
+        raise ValueError('daily sample device mismatch')
+    return revision
 
 
 def check_frames(job_dir, key, root=ROOT):
+    if key == 'D44:sample2':
+        try:
+            report, = (job_dir/'midscene_run'/'report').glob('*.html')
+            check = runpy.run_path(str(root/'daily_evidence.py'))['check_report']
+            evidence = check(report, root/'ocr', '智小白用户8972')
+        except Exception:
+            evidence = dict(passed=False, reason='unreadable')
+        (job_dir/'daily-evidence.json').write_text(json.dumps(evidence, ensure_ascii=False))
+        return '' if evidence['passed'] else 'ZXB_EVIDENCE D44 ' + evidence['reason']
     modules={'D09':'recommendation','D44':'print_filter','D62':'device_recommendation'}
     if key not in modules:
         return ''

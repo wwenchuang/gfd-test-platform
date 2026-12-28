@@ -83,7 +83,9 @@
       const linked=batches.some(entry=>entry.batch_id===item.batch_id)&&/^[A-Za-z0-9_-]{1,128}$/.test(item.attempt_id||'');
       const entry=linked?reportLink(row,'',item.batch_id,item.attempt_id,historySelection):appendText(row,'div','');
       entry.className='schedule-failure-row';
-      appendText(entry,'span',item.name).className='schedule-failure-name';
+      const label=appendText(entry,'span',item.name);
+      label.className='schedule-failure-name';
+      if (item.reason) appendText(label,'small',item.reason).style.display='block';
       const result=appendText(entry,'span',outcomes[item.status]||'待核对');
       result.className='schedule-pill';result.dataset.outcome=item.status;
       if(linked)appendText(entry,'span','→').setAttribute('aria-hidden','true');

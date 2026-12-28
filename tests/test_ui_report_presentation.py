@@ -181,3 +181,12 @@ def test_mobile_special_and_restore_never_issue_a_release_verdict():
         assert '通过' in view['conclusion']
         assert '发布结论' in view['conclusion']
     assert '发布测试报告' in presentation.build_presentation(snapshot())['title']
+
+
+def test_history_diagnosis_keeps_a_failure_and_does_not_expose_raw_evidence():
+    data = snapshot('failed')
+    data['attempts'][0]['result'] = dict(stderr='ZXB_EVIDENCE D44 membership')
+    view = presentation.build_presentation(data)
+    assert view['conclusion_status'] == 'failed'
+    text = presentation.render_markdown(view)
+    assert '核对本人归属' in text and 'ZXB_EVIDENCE' not in text

@@ -7,7 +7,7 @@ import sqlite3
 
 from . import ui_execution_service, ui_schedule_clock as clock
 from .ui_execution_messages import blocker_message
-from .ui_business_outcome import entry_blocker, is_preflight_blocked
+from .ui_business_outcome import daily_diagnosis, entry_blocker, is_preflight_blocked
 
 PHASES = {
     'android': ('daily-3d-', {'smoke': ('smoke', '冒烟'), 'remaining': ('remaining', '功能回归'),
@@ -177,6 +177,8 @@ def _phase_result(result, record, phase, label, batch, cutoff):
                 item['raw_status'] = original
                 if hint:
                     item['reason'] = hint
+            elif diagnosis := daily_diagnosis(attempt):
+                item["reason"] = diagnosis
             identifier = attempt.get('attempt_id', '')
             if ATTEMPT.fullmatch(identifier):
                 item.update(batch_id=batch['ui_batch_id'], attempt_id=identifier)

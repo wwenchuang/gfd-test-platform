@@ -62,3 +62,45 @@ def entry_blocker(attempt):
     if attempt.get('platform')=='ios' and re.search(r'智小白\s*3D.{0,5}访问相机', message):
         return _ENTRY_HINTS['camera']
     return ''
+
+
+_DAILY_DIAGNOSTICS = {
+    'device': '设备证据不足，核对打印记录页的完整设备标识。',
+    'sample': '首屏缺少不同显示名的对照记录，请核对测试数据。',
+    'unreadable': '截图识别或回放证据不足，核对账号、时间和打印编号。',
+    'order': '疑似记录排序异常，请对照原图核实时间顺序。',
+    'duplicate': '疑似重复记录，请核对截图中的打印编号。',
+    'membership': '疑似筛选范围异常，请核对本人归属及筛选前后打印编号。',
+    'reset': '重置后记录有变化，请先排除并发新任务，再核对筛选重置。',
+}
+
+
+def daily_diagnosis(attempt):
+    """Advice only. Never infer a pass, a confirmed defect or a preflight from this hint."""
+    result = attempt.get('result') or {}
+    if attempt.get('status') != 'failed' or not isinstance(result, dict):
+        return ''
+    if is_preflight_blocked(attempt):
+        return ''
+    stderr = str(result.get('stderr') or '').strip()
+    code = re.fullmatch(r'ZXB_EVIDENCE D44 ([a-z]+)', stderr)
+    if code:
+        return _DAILY_DIAGNOSTICS.get(code[1], '')
+    log = str(result.get('stdout') or '')
+    failed = re.findall(r'(?m)^\s*✘ (D41|D44) [^\n]+ \(task (\d+)/\d+\)\s+error:\s*([^\n]+)', log)
+    if len(failed) != 1:
+        return ''
+    case, step, error = failed[0]
+    if case == 'D44' and step == '6' and error in ('ZXB_DATA_SAMPLE D44','ZXB_DATA_UNREADABLE D44'):
+        return _DAILY_DIAGNOSTICS['sample' if 'SAMPLE' in error else 'unreadable']
+    if not error.startswith(('waitFor timeout:', 'Assertion failed', 'AI assertion failed')):
+        return ''
+    if case == 'D41' and step in ('17','18') and '套娃' in log:
+        return '基线数据待核，核对模型版本、文件显示名、尺寸与预计用料。'
+    if case == 'D44' and step in ('6', '7', '14', '15', '20', '25', '26') and '关节龙' in log and '首条' in log:
+        return '旧基线依赖固定首条模型，请核对历史数据变化及记录归属。'
+    if case == 'D44' and step in ('6', '7', '20', '25', '26') and '昵称' in log:
+        return '请核对首屏用户名栏和打印编号。仅凭显示名无法判定账号身份。'
+    if case == 'D44' and step in ('14', '15'):
+        return '请核对只看本人筛选状态、当前账号、可见记录及打印编号。'
+    return ''

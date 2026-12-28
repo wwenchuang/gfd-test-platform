@@ -154,3 +154,13 @@ test('mixed printer names anchor a scroll only, never a selection by similar ID 
  await assert.rejects(run([page,page,alias,alias,alias,alias]),/BLOCKED history/);
  assert.deepEqual(actions,['tap']);
 });
+
+test('require an independent comparison user on the intended history page',()=>{
+ const {historySample}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+ const base=[row('打印记录',.5,.08),row('EP3-9888E0094F2A ~',.3,.15),row('子 筛选',.86,.15),
+  row('2026-12-21 09:46:15',.2,.2),row('打印编号：1584507286230827008',.47,.36)];
+ assert.equal(historySample([...base,row('其他用户',.23,.26)],'本人'),'ready');
+ assert.equal(historySample([...base,row('本人',.23,.26)],'本人'),'sample');
+ assert.equal(historySample([...base,row('已完成',.83,.26)],'本人'),'unreadable');
+ assert.equal(historySample(base.slice(1),'本人'),'unreadable');
+});

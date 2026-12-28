@@ -1277,7 +1277,7 @@ test('首页与每日回归沿用同一预检受阻计数，直达原始尝试',
   const batch='uib_'+'4'.repeat(32), reason='预检受阻 3 次，业务执行 0 条，后续回归未启动。登录前未能确认正式环境，请在 App 内核对测试和 H5 预发开关。';
   const run={date:'2026-12-13',state:'blocked',reason,preflight_count:3,counts:{blocked:3},
     batches:[{batch_id:batch,label:'冒烟'}],failures:[1,2,3].map(n=>({
-      batch_id:batch,attempt_id:'guard-'+n,name:'预检样例 '+n,status:'blocked',raw_status:'failed'}))};
+      batch_id:batch,attempt_id:'guard-'+n,name:'预检样例 '+n,reason:'核对设备 '+n,status:'blocked',raw_status:'failed'}))};
   const methods=[];
   const {page}=await open(t,{configure:false,schedules:[{platform:'ios',target:{platform:'ios',runner_id:'mac',device_id:'phone'},cases:[],time:'22:00',last_run:run}],scheduleCalls:methods});
   const writes=[];
@@ -1299,6 +1299,7 @@ test('首页与每日回归沿用同一预检受阻计数，直达原始尝试',
   assert.equal(await alerts.count(),3);
   for (let i=0;i<3;i++) {
     assert.match(await alerts.nth(i).innerText(),/受阻/);
+    assert.equal(await alerts.nth(i).locator('small').innerText(),'核对设备 '+(i+1));
     assert.equal(await alerts.nth(i).getAttribute('href'), '?ui_batch='+batch+'&ui_attempt=guard-'+(i+1)+'&ui_origin=schedule');
   }
   assert.ok(methods.length>0 && methods.every(method=>method==='GET'));
