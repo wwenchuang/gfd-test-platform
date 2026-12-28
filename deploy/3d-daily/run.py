@@ -292,7 +292,9 @@ def watch(batch_id, deadline, dragon=False):
 
 
 def batch_request(target, rows):
-    return {'app_id': APP, 'targets': [target],
+    # Both daily workers use this request for preflight, dispatch and resume.
+    # Never inherit the phone's last QA or H5 setting from a previous task.
+    return {'app_id': APP, 'targets': [target], 'runtime_environment': 'production',
             'cases': [{'case_id': row['case_id'], 'revision': row['sha256']} for row in rows],
             'release_report': {'enabled': True}, 'notifications': {'enabled': False}}
 

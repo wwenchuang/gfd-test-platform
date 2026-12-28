@@ -149,18 +149,18 @@ class _Preflight:
         self._progress = progress
         self._blocked = blocked
         self._bounds = bounds
-        self._opening = self._dismissed = self._known_only = False
+        self._opening = self._dismissed = self._known_only = self._deferred = False
 
     def __getattr__(self, name):
         return getattr(self._device, name)
 
     def launch(self):
         self._device.launch()
-        self._opening, self._dismissed = True, False
+        self._opening, self._dismissed, self._deferred = True, False, False
 
     def restart(self):
         self._device.restart()
-        self._opening, self._dismissed = True, False
+        self._opening, self._dismissed, self._deferred = True, False, False
 
     def _controls(self, root):
         android = self.platform == 'android'
@@ -266,17 +266,71 @@ class _Preflight:
             raise self._blocked('iPhone 前台或活动弹窗位置已变化')
         self.call('POST', path + '/click', {})
 
+    def _update_buttons(self, root):
+        prefix = _ANDROID + ':id/base_u3d_dlg_'
+        nodes = [n for n in root.iter() if n.get('resource-id', '').startswith(prefix)]
+        if not nodes:
+            return None
+        self._check_overlay(root)
+        buttons = []
+        for suffix, label in (('title', '发布新版本啦'), ('update_content_title', '更新内容'),
+                              ('btn_later', '下次再说'), ('btn_update', '立即更新')):
+            choices = [n for n in nodes if n.get('resource-id') == prefix + suffix]
+            if len(choices) != 1 or choices[0].get('package') != _ANDROID or choices[0].get('text') != label:
+                raise self._blocked('未能确认可选升级弹窗，未操作')
+            node = choices[0]
+            if suffix.startswith('btn_'):
+                if node.get('enabled') != 'true' or node.get('clickable') != 'true' or node.get('visible-to-user') == 'false':
+                    raise self._blocked('升级控件不可用，未操作')
+                buttons.append(self._bounds(node))
+        (l, t, r, b), (x, y, right, bottom) = buttons
+        if not (0 <= l < r <= x < right and 0 <= t < b and 0 <= y < bottom and max(y, t) < min(b, bottom)):
+            raise self._blocked('升级选项无法安全区分')
+        return buttons
+
+    def _startup_source(self):
+        if (self.platform != 'android' or self._known_only
+                or getattr(self._device, 'device_id', '') != 'UQG0220513008845'):
+            return self._device.source()
+        activity = 'com.mango.bridge.update.ui.AppUpdateTransAct'
+        try:
+            root = self._device.source()
+        except self._blocked as exc:
+            # The native updater can replace the animated home while it is captured.
+            # Discard that frame and read the new window once, never tap from stale data.
+            if str(exc) != '当前界面不属于目标应用，已丢弃预检画面' or not _focused(self._device, activity):
+                raise
+            root = self._device.source()
+            if not self._update_buttons(root):
+                raise
+        buttons = self._update_buttons(root)
+        if not buttons:
+            return root
+        if (self._deferred or not _focused(self._device, activity)
+                or self._update_buttons(self._device.source()) != buttons or not _focused(self._device, activity)):
+            raise self._blocked('升级提示重复或窗口已变化，未操作')
+        l, t, r, b = buttons[0]
+        self._deferred = True
+        self._device.tap((l + r) // 2, (t + b) // 2)
+        for _ in range(5):
+            time.sleep(.35)
+            root = self._device.source()
+            if not self._update_buttons(root) and _focused(self._device, '.main.shell.MainActivity'):
+                self._progress('已选择下次再说并确认返回智小白首页')
+                return root
+        raise self._blocked('未确认升级提示消失，已停止重复点击')
+
     def source(self):
         # A launch may briefly expose the home page before the campaign loads.
         # Continue checking later preflight reads without delaying each one.
         opening, self._opening = self._opening, False
-        root = self._device.source()
+        root = self._startup_source()
         popup = self._popup(root)
         for _ in range(2 if opening else 0):
             if popup:
                 break
             time.sleep(.35)
-            root = self._device.source()
+            root = self._startup_source()
             popup = self._popup(root)
         if not popup:
             return root
@@ -296,7 +350,7 @@ class _Preflight:
             clear = False
             for _ in range(4):
                 time.sleep(.25)
-                root = self._device.source()
+                root = self._startup_source()
                 self._check_overlay(root)
                 closes, views = self._controls(root)
                 if not closes and not views:

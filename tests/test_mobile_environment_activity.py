@@ -258,3 +258,74 @@ def test_second_popup_before_restart_cannot_be_dismissed_twice(monkeypatch):
         env.verify_in_scope(phone, dict(device_id='virtual', target_package=APP,
                                        runtime_environment='qa'), lambda _: None)
     assert len(phone.clicks) == 1 and not env._verified_scopes
+
+
+UPDATE = APP + '/com.mango.bridge.update.ui.AppUpdateTransAct'
+
+
+def update_modal():
+    root = home()
+    for suffix, label, box in [
+            ('title', '发布新版本啦', '[30,20][130,60]'),
+            ('update_content_title', '更新内容', '[30,80][130,115]'),
+            ('btn_later', '下次再说', '[10,200][100,250]'),
+            ('btn_update', '立即更新', '[120,200][210,250]')]:
+        ET.SubElement(root, 'node', {'package': APP, 'resource-id': APP + ':id/base_u3d_dlg_' + suffix,
+                                    'text': label, 'bounds': box, 'enabled': 'true', 'clickable': 'true'})
+    return root
+
+
+def update_guard(*frames):
+    phone = Phone('android', *frames)
+    phone.current = window(UPDATE)
+    phone.device_id = 'UQG0220513008845'
+    return phone, env.preflight_device(phone, lambda _: None, env.EnvironmentBlocked, env.bounds)
+
+
+def test_update_preflight_rechecks_native_choice_and_exit():
+    panel = update_modal()
+    phone, guard = update_guard(panel, panel, home())
+    phone.tap = lambda x, y: (phone.clicks.append((x, y)), setattr(phone, 'current', window(MAIN)))
+    guard.launch()
+    guard.source()
+    assert phone.clicks == [(55, 225)]
+
+
+@pytest.mark.parametrize('bad', ['stuck', 'other', 'force', 'overlap', 'moves', 'disabled', 'foreign'])
+def test_update_preflight_never_touches_unsafe_button(bad):
+    panel, again = update_modal(), update_modal()
+    phone, guard = update_guard(panel, again)
+    if bad == 'force':
+        panel.remove(panel[2])
+    if bad == 'other':
+        phone.current = window(MAIN)
+    if bad == 'overlap':
+        panel[3].set('bounds', panel[2].get('bounds'))
+    if bad == 'moves':
+        again[2].set('bounds', '[1,200][80,250]')
+    if bad == 'disabled':
+        panel[2].set('enabled', 'false')
+    if bad == 'foreign':
+        panel[2].set('package', 'other')
+    with pytest.raises(env.EnvironmentBlocked):
+        guard.source()
+    assert phone.clicks == ([(55, 225)] if bad == 'stuck' else [])
+
+
+@pytest.mark.parametrize("known", [True, False])
+def test_drop_stale_home_frame_on_update_transition(known):
+    phone, guard = update_guard(update_modal(), update_modal(), home())
+    original = phone.source
+    def transition():
+        phone.source = original
+        raise env.EnvironmentBlocked('当前界面不属于目标应用，已丢弃预检画面')
+    phone.source = transition
+    phone.tap = lambda x, y: (phone.clicks.append((x, y)), setattr(phone, 'current', window(MAIN)))
+    if known:
+        guard.source()
+        assert phone.clicks == [(55, 225)]
+    else:
+        phone.current = window('other/.Login')
+        with pytest.raises(env.EnvironmentBlocked, match='丢弃'):
+            guard.source()
+        assert not phone.clicks

@@ -138,3 +138,19 @@ test('scroll only inside two identical history menus and stop on a repeated scre
   assert.equal(swipes.length,0);assert.equal(taps.length,1);
  }
 });
+test('mixed printer names anchor a scroll only, never a selection by similar ID or alias',async()=>{
+ const {selectHistory}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+ const header=[row('打印记录',.5,.08),row('筛选',.87,.16),row('打印编号：123',.3,.67)];
+ const page=[...header,row('Eplus-123456789ABC~',.38,.16)];
+ const mixed=[...page,row('EPIus-9070692981CE',.33,.24),row('打印室AD5X-123456789ABD',.37,.3),
+   row('打印室AD5M-123456789ABE',.39,.36),row('EP3-9888E0090CF6',.32,.42)];
+ const actions=[];
+ const phone={size:()=>({width:500,height:1000}),tap:()=>actions.push('tap'),swipePoint:()=>actions.push('scroll')};
+ const run=frames=>selectHistory({phone,platform:'ios',sleep:async()=>{},read:()=>frames.shift()||[]});
+ await assert.rejects(run([page,page,mixed,mixed,mixed,mixed]),/BLOCKED history/);
+ assert.deepEqual(actions,['tap','scroll']);
+ actions.length=0;
+ const alias=[...mixed.slice(0,-1),row('其他名称-9888E0094F2A',.32,.42)];
+ await assert.rejects(run([page,page,alias,alias,alias,alias]),/BLOCKED history/);
+ assert.deepEqual(actions,['tap']);
+});

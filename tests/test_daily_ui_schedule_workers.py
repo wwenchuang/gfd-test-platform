@@ -74,7 +74,11 @@ def test_worker_dispatches_dated_snapshot_and_pinned_selection_once(daily, tmp_p
         submissions.append(request)
         return {'ui_batch_id': 'batch'}
     monkeypatch.setattr(services, 'create_ui_batch', create)
-    monkeypatch.setattr(services, 'preflight_ui_batch', lambda *args: {'ready': True})
+    checked = []
+    def preflight(actor, request):
+        checked.append(dict(request))
+        return {'ready': True}
+    monkeypatch.setattr(services, 'preflight_ui_batch', preflight)
     monkeypatch.setattr(common, 'watch', lambda *args, **kwargs: [
         dict(case_id=r['case_id'], case_revision=r['revision'], status='passed', attempt_no=1)
         for r in submissions[-1]['cases']])
@@ -82,6 +86,8 @@ def test_worker_dispatches_dated_snapshot_and_pinned_selection_once(daily, tmp_p
     worker.main()
     worker.main()
     assert len(submissions) == 1
+    assert checked == submissions
+    assert submissions[0].get('runtime_environment') == 'production'
     assert submissions[0]['targets'] == [target]
     assert submissions[0]['cases'] == [{'case_id': r['case_id'], 'revision': r['revision']} for r in rows[:2]]
     record = json.loads((tmp_path / ((manual_id if manual else '2026-11-25') + '.json')).read_text())
@@ -118,7 +124,9 @@ def test_snapshot_resume_reuses_only_matching_batch(daily):
         ui_execution_service._normalize_request(request))}
     record = {'target': target, 'schedule_digest': 'immutable'}
     assert daily.resume_batch(prior, record, [row]) == 'prior'
-    for changed in [daily.batch_request(dict(target, runner_id='r2'), [row]),
+    legacy = {k: v for k, v in request.items() if k != 'runtime_environment'}
+    for changed in [legacy, dict(request, runtime_environment='qa'),
+                    daily.batch_request(dict(target, runner_id='r2'), [row]),
                     daily.batch_request(target, [dict(row, sha256='b' * 64)])]:
         wrong_hash = ui_execution_service._request_hash(ui_execution_service._normalize_request(changed))
         with pytest.raises(ValueError, match='scheduled_batch_conflict'):

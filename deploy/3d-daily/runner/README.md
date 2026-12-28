@@ -11,3 +11,21 @@
 5. 从平台报告核对弹窗消失后的画面、实际业务断言和原始日志。升级仅选择「下次再说」，成就仅关闭，系统权限仅核准智小白 3D 相机。D44 仅筛选指定设备历史，不改设备或打印。无法唯一定位、重复遮挡或超时应停止。回退时先停用本机策略，空闲后恢复备份。
 
 本地检查用 `node --test tests/daily_entry_guard.test.cjs` 和 `python3 -m pytest -q tests/test_daily_entry_outcome.py`。模拟检查不能替代真实设备回执。
+
+## 每日回归环境
+
+定时及定时页手动执行共用 `deploy/3d-daily/run.py` 的 `batch_request`，显式要求正式环境。
+两个调度器都从 `deploy/ui-schedules/dispatch.py` 进入，iOS 的 `nightly.py` 导入共用文件。
+空闲时备份并原子替换共用脚本，复核文件摘要。下次任务直接生效，不需要重启平台或修改计划。
+原任务未指定运行环境的批次不能复用为正式环境证据。专项测试的环境仍由专项请求指定。
+
+华为还要在空闲时备份 Runner 根目录的 `mobile_environment_guard.py`，替换为仓库同名文件。
+先核对本机已注册的服务和设备，确认无正在执行或等待的任务，再用
+`launchctl kickstart -k gui/$(id -u)/com.midscene.runner.android` 重载并核对心跳。
+环境预检早于业务用例，升级提示必须在此阶段核对原生窗口、四项控件和两个按钮位置。
+只在已确认的华为机上点击「下次再说」，每次启动最多一次，复查返回目标应用后再继续。
+
+首条检查应有冷启动后的正式环境及登录回执。安卓同时核对接口与 H5。
+后续同批用例可指向首条核验任务。只看到目标环境、报告的「测试环境」栏目名、
+QA 服务器地址或任务提交成功，都不能代替 App 的实际环境回执。
+本地验证用 `python3 -m pytest -q tests/test_daily_ui_schedule_workers.py tests/test_mobile_environment_activity.py tests/test_mobile_app_environment.py`。

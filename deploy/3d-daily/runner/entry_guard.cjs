@@ -91,14 +91,16 @@ function historyControl(rows,menu){
   const hasFilter=only(/^子?筛选$/).filter(r=>r.x>.72&&r.y<.22);
   const devices=only(/^E(?:plus|P[0-9]+|Pone(?:Pro)?)-[0-9A-Z]{12}[~～∨⌄、]?$/i);
   if(menu){
-    const list=devices.filter(r=>r.y>.195 && r.y<.46 && r.x>.1 && r.x<.7).sort((a,b)=>a.y-b.y);
+    // A device can have a custom display name. Row geometry is sufficient for
+    // scrolling; tapping still requires the exact unaliased EP3 label twice.
+    const list=only(/^[^<>]{1,32}-[0-9A-Z]{12}$/i).filter(r=>r.y>.195 && r.y<.46 && r.x>.1 && r.x<.7).sort((a,b)=>a.y-b.y);
     if(header.length!==1||hasFilter.length!==1||list.length<2||
        only(/绑定设备|解绑|设为默认|确认打印|开始打印/).length)return null;
     const choices=list.filter(r=>clean(r.text)===target);
     if(choices.length===1 && only(/9888E0094F2A/).length===1)return choices[0];
     if(choices.length || only(/9888E0094F2A/).length || list.length<3 ||
        list.some((r,i)=>i && (r.y-list[i-1].y<.04 || r.y-list[i-1].y>.085)))return null;
-    return {scroll:true,text:list.map(r=>r.text).join('|'),x:list[1].x,y:list.at(-1).y,end:list[0].y};
+    return {scroll:true,text:list.map(r=>clean(r.text).slice(-12)).join('|'),x:list[1].x,y:list.at(-1).y,end:list[0].y};
   }
   if(devices.some(r=>r.y>.21 && r.y<.46))return null;
   const labels=devices.filter(r=>r.y>.115&&r.y<.21&&r.x<.65);
