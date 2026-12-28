@@ -22,6 +22,7 @@ def configure(env, tasks, root=ROOT):
     revision = key
     dynamic = key in ('D41:sample2', 'D44:sample2')
     if dynamic:
+        env['ZXB_SAMPLE_GUARD'] = '1'
         key = key.split(':')[0]
         if runpy.run_path(str(root/'revise_daily.py'))['check_sample'](tasks) != key:
             raise ValueError('daily sample mismatch')

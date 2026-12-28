@@ -51,3 +51,8 @@ QA 服务器地址或任务提交成功，都不能代替 App 的实际环境回
   保留定时配置、暂缓项和旧报告。异常时恢复原 YAML、适配器和白名单并复查。
 - 本地运行 `python3 -m pytest -q tests/test_daily_dynamic_evidence.py tests/test_ui_report_presentation.py`
   和 `node --test tests/daily_entry_guard.test.cjs`。定时列表和报告提供排查建议，不覆盖原执行结果。
+
+`sample2` 任务只对取图或识别失败重取一次，耗时超过 4.2 秒的画面不能提供点击坐标。
+升级提示复核如跨过时限，必须重新取得两帧相符的新画面。重试不重新执行点击，重复弹窗、
+权限不符、取消或持续取图失败时停止。D44 在筛选前缺少对照样本或识别失败计受阻，
+保留原失败日志。进入业务断言后仍按实际执行结果统计。

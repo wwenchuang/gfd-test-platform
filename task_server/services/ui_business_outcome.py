@@ -45,6 +45,15 @@ def entry_blocker(attempt):
     if any(isinstance(s,dict) and s.get('status')=='passed'
            for s in (attempt.get('steps') or [])[int(step)-1:]):
         return ''
+    if (case, step) == ('D44', '6'):
+        first = message.splitlines()[0].strip()
+        if first == 'ZXB_DATA_SAMPLE D44':
+            return _DAILY_DIAGNOSTICS['sample']
+        if first == 'ZXB_DATA_UNREADABLE D44':
+            return _DAILY_DIAGNOSTICS['unreadable']
+        if first == 'ZXB_ENTRY_BLOCKED capture' or re.fullmatch(
+                r'Command failed: /[^\n]+/zxb_daily_1216/ocr /[^\n]+/zxb-frame-[a-zA-Z0-9_-]+/frame\.(?:png|jpe?g)', first):
+            return '筛选前截图识别中断，请检查执行器负载并重新取图。'
     marker = re.fullmatch(r'ZXB_ENTRY_BLOCKED ([a-z]+)', message.splitlines()[0].strip())
     if marker:
         key = marker[1]
@@ -91,8 +100,6 @@ def daily_diagnosis(attempt):
     if len(failed) != 1:
         return ''
     case, step, error = failed[0]
-    if case == 'D44' and step == '6' and error in ('ZXB_DATA_SAMPLE D44','ZXB_DATA_UNREADABLE D44'):
-        return _DAILY_DIAGNOSTICS['sample' if 'SAMPLE' in error else 'unreadable']
     if not error.startswith(('waitFor timeout:', 'Assertion failed', 'AI assertion failed')):
         return ''
     if case == 'D41' and step in ('17','18') and '套娃' in log:

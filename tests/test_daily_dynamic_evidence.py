@@ -55,7 +55,6 @@ def test_classification_never_changes_terminal_state():
     ('D41', 17, 'waitFor timeout: 套娃.stl', '模型版本'),
     ('D44', 14, 'waitFor timeout: 首条未显示关节龙', '旧基线'),
     ('D44', 7, 'Assertion failed: 昵称', '账号身份'),
-    ('D44', 6, 'ZXB_DATA_SAMPLE D44', '对照记录'),
     ('D44', 15, 'Assertion failed: 未出现指定记录', '只看本人'),
     ('D44', 14, 'Model service timeout: 首条关节龙', ''),
 ])

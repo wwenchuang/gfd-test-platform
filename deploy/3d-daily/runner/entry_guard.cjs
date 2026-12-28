@@ -30,7 +30,22 @@ function detect(rows,platform){
     cross.length===1 && match(/勋章/).length && cross[0].x<1 && cross[0].y>0 ?
     {kind:'achievement',x:cross[0].x,y:cross[0].y} : {kind:'achievement',blocked:true};
 }
-async function recover({phone,platform,read,signal,sleep=wait,seen=new Set()}){
+// Retry capture only. Never replay taps or accept stale coordinates.
+function freshRead(read,signal,clock=Date.now){
+  return async()=>{
+    for(let i=0;i<2;i++){
+      signal?.throwIfAborted();
+      const at=clock();
+      try{
+        const rows=await read();
+        signal?.throwIfAborted();
+        if(Array.isArray(rows) && rows.length && clock()-at<=4200)return rows;
+      }catch(e){signal?.throwIfAborted();}
+    }
+    throw Error('ZXB_ENTRY_BLOCKED capture');
+  };
+}
+async function recover({phone,platform,read,signal,sleep=wait,seen=new Set(),clock=Date.now,refresh=false}){
   let initial;
   try { initial=detect(await read(),platform); }
   catch(e){signal?.throwIfAborted();throw Error('ZXB_ENTRY_BLOCKED capture');}
@@ -41,8 +56,15 @@ async function recover({phone,platform,read,signal,sleep=wait,seen=new Set()}){
     if(initial.blocked || seen.has(kind))stop();
     seen.add(kind);
     const size=kind==='camera'?null:await phone.size();
-    const at=Date.now(), next=detect(await read(),platform);
-    if(!next||next.blocked||next.kind!==kind||Date.now()-at>4200)stop();
+    let at=clock(), next=detect(await read(),platform);
+    if(!next||next.blocked||next.kind!==kind)stop();
+    if(refresh && clock()-at>4200){
+      initial=detect(await read(),platform);
+      if(!initial||initial.blocked||initial.kind!==kind)stop();
+      at=clock();
+      next=detect(await read(),platform);
+    }
+    if(!next||next.blocked||next.kind!==kind||clock()-at>4200)stop();
     signal?.throwIfAborted();
     if(kind==='camera'){
       const alert=await phone.runWdaRequest('GET','/alert/text');
@@ -65,7 +87,7 @@ async function recover({phone,platform,read,signal,sleep=wait,seen=new Set()}){
       if(following && cleanFrames && seen.has(following.kind))stop();
       if(following && !seen.has(following.kind)){
         let first=true;
-        const rest=await recover({phone,platform,signal,sleep,seen,read:()=>{
+        const rest=await recover({phone,platform,signal,sleep,seen,refresh,clock,read:()=>{
           if(first){first=false;return rows;}
           return read();
         }});
@@ -79,7 +101,11 @@ async function recover({phone,platform,read,signal,sleep=wait,seen=new Set()}){
       }else cleanFrames=0;
     }
     stop();
-  }catch(e){signal?.throwIfAborted();stop();}
+  }catch(e){
+    signal?.throwIfAborted();
+    if(e.message==='ZXB_ENTRY_BLOCKED capture')throw e;
+    stop();
+  }
 }
 // D44 verifies history for a single device. Only interact with the read-only
 // record filter. Never use the device manager, a card, or a default selection.
@@ -182,6 +208,8 @@ function install(agent,sharp,platform){
   require(process.env.ZXB_ENTRY_BASE).install(agent,sharp,platform);
   const phone=platform==='ios'?(agent.interface??agent.page):agent.page;
   const {readText}=require('./frame_ocr.cjs');
+  const refresh=process.env.ZXB_SAMPLE_GUARD==='1';
+  const reader=(read,signal)=>refresh?freshRead(read,signal):read;
   let checked=false, historyChecked=false;
   const originalWait=agent.aiWaitFor.bind(agent);
   agent.aiWaitFor=async function(prompt,...args){
@@ -190,7 +218,7 @@ function install(agent,sharp,platform){
       historyChecked=true;
       const signal=args[0]?.abortSignal??args[0]?.signal;
       let frame;
-      const read=async()=>{signal?.throwIfAborted();frame=await phone.screenshotBase64();return readText(frame,4500);};
+      const read=reader(async()=>{signal?.throwIfAborted();frame=await phone.screenshotBase64();return readText(frame,4500);},signal);
       await wait(900,undefined,{signal});
       let selected;
       try {
@@ -207,7 +235,7 @@ function install(agent,sharp,platform){
         const sample=historySample(await read(),process.env.ZXB_HISTORY_OWNER);
         if(sample!=='ready'){
           await agent.recordToReport('打印记录对照样本待核',{
-            content:sample==='sample'?'首屏缺少他人记录':'日期或记录归属无法确认',
+            content:sample==='sample'?'首屏缺少不同显示名的对照记录':'日期或记录归属无法确认',
             screenshots:[{base64:frame,description:'筛选前记录'}]});
           throw Error(sample==='sample'?'ZXB_DATA_SAMPLE D44':'ZXB_DATA_UNREADABLE D44');
         }
@@ -226,9 +254,9 @@ function install(agent,sharp,platform){
       if(typeof prompt==='string' && /底部导航|底部.*我的/.test(prompt)){
         const signal=args[0]?.abortSignal??args[0]?.signal;
         let frame;
-        const read=async()=>{signal?.throwIfAborted();frame=await phone.screenshotBase64();return readText(frame,4500);};
+        const read=reader(async()=>{signal?.throwIfAborted();frame=await phone.screenshotBase64();return readText(frame,4500);},signal);
         await wait(450,undefined,{signal});
-        const kind=await recover({phone,platform,signal,read});
+        const kind=await recover({phone,platform,signal,read,refresh});
         if(kind){
           process.stdout.write('ZXB_ENTRY_RECOVERED '+kind+'\n');
           await agent.recordToReport('启动遮挡已解除',{content:kind.split('+').map(key=>({
@@ -247,4 +275,4 @@ function install(agent,sharp,platform){
     return original(prompt,...args);
   };
 }
-module.exports={historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
+module.exports={freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};

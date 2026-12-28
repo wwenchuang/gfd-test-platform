@@ -70,3 +70,19 @@ def test_runtime_requires_approved_task_device_and_opt_in(tmp_path,platform,case
     assert adapter()['ZXB_ENTRY_HISTORY'] == ('1' if case == 'D44' else '0')
     tasks[0]['flow'].append({'aiTap':'unexpected'})
     assert 'ZXB_ENTRY_BASE' not in adapter()
+
+
+@pytest.mark.parametrize('marker,hint', [
+    ('ZXB_ENTRY_BLOCKED capture', '截图识别中断'),
+    ('ZXB_DATA_UNREADABLE D44', '识别'),
+    ('ZXB_DATA_SAMPLE D44', '对照记录'),
+    ('Command failed: /private/test/zxb_daily_1216/ocr /tmp/zxb-frame-abcd/frame.png', '执行器负载'),
+])
+def test_history_unavailable_never_counts_as_product_failure(marker, hint):
+    attempt = sample(marker, 'ios', step=6)
+    assert hint in entry_blocker(attempt)
+    view = build_presentation({'attempts': [attempt]})
+    assert view['blocked_count'] == 1 and view['failed_count'] == view['executed_cases'] == 0
+    assert '/private/' not in str(view)
+    assert not entry_blocker(sample(marker, 'ios', step=7))
+    assert not entry_blocker(dict(attempt, result=dict(attempt['result'], business_executed=True)))

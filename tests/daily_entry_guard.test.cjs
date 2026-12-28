@@ -164,3 +164,50 @@ test('require an independent comparison user on the intended history page',()=>{
  assert.equal(historySample([...base,row('已完成',.83,.26)],'本人'),'unreadable');
  assert.equal(historySample(base.slice(1),'本人'),'unreadable');
 });
+test('transient OCR failure recaptures, persistent failure or cancellation never taps',async()=>{
+  const {freshRead}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+  let calls=0;
+  const read=freshRead(async()=>{if(++calls===1)throw Error('ocr');return home;});
+  assert.equal(await read(),home);
+  assert.equal(calls,2);
+  const fail=freshRead(async()=>{calls++;throw Error('private path');});
+  await assert.rejects(fail(),/^Error: ZXB_ENTRY_BLOCKED capture$/);
+  assert.equal(calls,4);
+  const abort=new AbortController();
+  await assert.rejects(freshRead(async()=>{calls++; abort.abort();return home;},abort.signal)(),/aborted/i);
+  assert.equal(calls,5);
+});
+test('a delayed confirmation frame must be replaced by two fresh matching frames',async()=>{
+  let now=0;
+  for(const scenario of ['recover','different','slow']){
+    let n=0, taps=0;
+    const read=async()=>{
+      ++n;
+      if(n===2 || (n===4 && scenario==='slow'))now+=5000;
+      return n>4 || (n===3 && scenario==='different') ? home : badge;
+    };
+    const run=recover({phone:{size:()=>({width:500,height:1000}),tapPoint:()=>{assert.equal(n,4);taps++;}},
+      read,platform:'android',sleep:async()=>{},clock:()=>now,refresh:true});
+    if(scenario==='recover')assert.equal(await run,'achievement');
+    else await assert.rejects(run,/ZXB_ENTRY_BLOCKED/);
+    assert.equal(taps,scenario==='recover'?1:0);
+  }
+});
+test('a slow update read discards the screenshot and rechecks before a single decline',async()=>{
+  const {freshRead}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+  let n=0,now=0;
+  const taps=[];
+  const clock=()=>now;
+  const read=freshRead(async()=>{
+    ++n;
+    if(n===2)now+=5700;
+    return n<=5?update:home;
+  },undefined,clock);
+  const result=await recover({phone:{size:()=>({width:500,height:1000}),tapPoint:point=>taps.push({n,...point})},
+    read,platform:'android',sleep:async()=>{},clock,refresh:true});
+  assert.equal(result,'update');
+  assert.equal(taps.length,1);
+  assert.equal(taps[0].n,5);
+  assert.ok(taps[0].x<240);
+  assert.equal(n,8);
+});
