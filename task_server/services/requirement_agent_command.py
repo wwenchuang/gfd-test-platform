@@ -1,5 +1,6 @@
 """Interpret an operator command without letting the model authorize execution."""
 import re
+import unicodedata
 
 INTENTS = {"run_tests", "design_cases", "regress_build", "qa_report", "check_progress", "run_api_tests"}
 BUILD_NUMBER = r"(?:Build|构建编号|构建号)\s*[:：#]?\s*([1-9][0-9]{0,17})"
@@ -26,8 +27,13 @@ def _parse_with_qwen(command):
     from .requirement_design_model import _call
 
     skill = load_ai_skill_prompt("workbench_command")
-    parsed, _, _ = _call(dashscope_text_model(), command, system_prompt=PROMPT + "\n" + skill)
+    content = [{"type": "text", "text": command}]
+    parsed, _, _ = _call(dashscope_text_model(), content, system_prompt=PROMPT + "\n" + skill)
     return parsed
+
+
+def _title_key(text):
+    return "".join(unicodedata.normalize("NFKC", text).casefold().split())
 
 
 def parse_command(command, *, model=_parse_with_qwen):
@@ -40,6 +46,11 @@ def parse_command(command, *, model=_parse_with_qwen):
     requirement = draft["requirement"]
     if not isinstance(intent, str) or intent not in INTENTS:
         raise ValueError("unclear_intent")
+    # Restore only a complete literal title from the standard workbench template.
+    literal = re.fullmatch(r"帮我测一下\s*(.+)", command.strip())
+    if (intent == "run_tests" and literal and isinstance(requirement, str)
+            and _title_key(requirement) == _title_key(literal[1])):
+        requirement = literal[1]
     if not isinstance(requirement, str) or not requirement.strip() or requirement.strip() not in command:
         raise ValueError("unclear_requirement")
     explicit_builds = {(int(match[1]), None) for match in re.finditer(BUILD_NUMBER, command, re.I)}
@@ -168,6 +179,7 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
         key = config["project_key"], config["work_item_type_key"]
         groups.setdefault(key, []).append(config)
     candidates = {}
+    title_only = set()
     for (project, item_type), rules in groups.items():
         base = f"/open_api/{project}/work_item/{item_type}"
         configured = policies.get(project, {})
@@ -177,6 +189,7 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
             (item == linked_id[1] if linked_id else any(requirement in alias for alias in policy.get("aliases", [])))
         }
         scoped_ids = set(pinned_ids)
+        exact_ids = set()
         for rule in (() if pinned_ids else rules):
             for page in range(1, 101):
                 rows = post(base + "/search/params", {
@@ -194,14 +207,21 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
                             (item_id == linked_id[1] if linked_id else requirement in title) and
                             (not rule.get("title_contains") or rule["title_contains"] in title)):
                         scoped_ids.add(int(item_id))
+                    elif (intent == "run_tests" and item_type == "story" and not linked_id
+                          and item_id.isascii() and item_id.isdigit() and isinstance(title, str)
+                          and _title_key(requirement) == _title_key(title)):
+                        # Discovery only. A title match cannot grant the right to run a job.
+                        exact_ids.add(int(item_id))
                 if len(rows) < 50:
                     break
             else:
                 raise ValueError("需求范围太大，请缩小范围")
+        title_only.update((project, str(i)) for i in exact_ids - scoped_ids)
+        scoped_ids.update(exact_ids)
         if not scoped_ids:
             continue
         if len(scoped_ids) > 50:
-            return {"status": "ambiguous_requirement"}
+            return {"status": "ambiguous_requirement", "intent": intent}
         fields = ["name", "current_nodes"]
         if intent in {"check_progress", "qa_report", "run_api_tests", "run_tests", "regress_build"}:
             fields.append("planning_version")
@@ -217,9 +237,12 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
         for row in details:
             if (isinstance(row, dict) and str(row.get("id")) in {str(i) for i in scoped_ids}
                     and row.get("project_key") == project and row.get("work_item_type_key") == item_type):
+                if ((project, str(row["id"])) in title_only
+                        and _title_key(row.get("name") or "") != _title_key(requirement)):
+                    return {"status": "requirement_not_found", "intent": intent}
                 candidates[project, row["id"]] = row, rules
     if len(candidates) != 1:
-        return {"status": "ambiguous_requirement" if candidates else "requirement_not_found"}
+        return {"status": "ambiguous_requirement" if candidates else "requirement_not_found", "intent": intent}
     row, rules = next(iter(candidates.values()))
     nodes = row.get("current_nodes") or []
     active = {node["id"] for node in nodes if isinstance(node, dict) and isinstance(node.get("id"), str)}
@@ -269,6 +292,11 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
         reason = "需求已进入 QA 验证，可在发包验收查看关联构建与报告。"
     elif intent == "run_tests" and policy and not smoke_done and smoke_node not in active and active:
         status = "not_handed_off"
+    if intent == "run_tests" and status == "prepare_and_run":
+        if not policy:
+            status = "command_story_policy_unconfigured"
+        elif (row["project_key"], str(row["id"])) in title_only:
+            status = "command_title_outside_execution_scope"
     if status in {"prepare_and_run", "prepare_specified_build"}:
         from .requirement_qa_report import planning_version
         version = planning_version(row)

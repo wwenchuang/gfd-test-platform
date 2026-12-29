@@ -1580,6 +1580,7 @@ window.WorkbenchProject = (() => {
       completed: '任务已完成',
       command_workflow_unconfigured: '工作台尚未配置飞书回写和 AgileTC 同步',
       command_story_policy_unconfigured: '此需求尚未配置回写和同步范围',
+      command_title_outside_execution_scope: '已找到需求，但标题未匹配自动执行规则。请核对项目执行范围，未启动测试。',
       feishu_command_mapping_unconfigured: '此需求尚未配置飞书节点与字段',
       command_blocked: '任务暂时受阻',
       case_sync_target_missing: '尚未匹配到唯一的用例目录，请核对飞书应用和规划版本',
@@ -2349,6 +2350,8 @@ window.WorkbenchProject = (() => {
           (readbackPending ? 'AgileTC 导出内容与提交版本不一致，飞书回填待核对' : '') ||
           (result.status === 'prd_only_sync_queued' && result.design_gap_approval ? '已确认缺口，等待同步用例设计' : '') ||
           (result.manual_audit && result.design_gap_revision ? '草稿可手动同步，仍有内容待核对' : '') || designError || materialChoice ||
+          (result.intent === 'run_tests' && result.status === 'command_story_policy_unconfigured' ?
+            '需求 #' + result.requirement_id + ' 未配置自动执行范围。请先配置冒烟节点、用例和构建的对应关系，未启动测试。' : '') ||
           lifecycleLabels[result.lifecycle_status] || messages[result.lifecycle_status] ||
           lifecycleLabels[result.status] || messages[result.status] || result.status,
         draftState || notice || restricted || designError || readbackPending || window.WorkbenchCompanion.deliveryNotice(result) || window.WorkbenchCompanion.designReason(result.reason)
@@ -3103,14 +3106,33 @@ window.WorkbenchProject = (() => {
         });
         if (!current()) return;
         if (active !== generation) return;
-        if (!previewOnly && ['requirement_not_found','ambiguous_requirement'].includes(result.status)) {
-          button.disabled = false;
-          return findDesign();
+        if (['requirement_not_found','ambiguous_requirement'].includes(result.status)) {
+          if (!previewOnly && result.intent === 'design_cases') {
+            button.disabled = false;
+            return findDesign();
+          }
+          if (result.intent === 'run_tests') {
+            output.textContent = (result.status === 'ambiguous_requirement' ? '匹配到多个需求' : '未找到可执行的需求') +
+              '。请在「我的需求」核对完整标题和测试冒烟节点，未启动测试。';
+            return;
+          }
         }
         render(result);
         if (!previewOnly && !window.WorkbenchCompanion.scopeNotice(result) && /^[a-f0-9]{64}$/.test(result.id || '')) window.setTimeout(() => poll(result.id, active), 12000);
-      } catch (_) {
-        if (current() && active === generation) output.textContent = '暂时无法确认需求或读取飞书，请检查输入后重试。';
+      } catch (error) {
+        if (!current() || active !== generation) return;
+        const detail = new Map([
+          ['model_timeout', '指令解析超时，未创建任务。请稍后再试。'],
+          ['unclear_requirement', '未能识别需求，请保留完整的飞书需求标题。'],
+          ['unclear_intent', '未能识别操作，请先选择指令框下方的动作。'],
+          ['specified_build_required', '请使用「指定包回归」并填写明确的构建编号。'],
+          ['飞书需求列表暂不可用', '飞书需求列表暂不可用，未创建任务。'],
+          ['飞书节点暂不可用', '无法读取飞书节点，未创建任务。'],
+        ]).get(error.message);
+        output.textContent = detail || (error.status === 403 ? '当前账号无权执行此操作，请核对项目权限。'
+          : /^(model_http_\d+|model_request_failed|missing_key|invalid_(model|model_response|command_result))$/.test(error.message)
+          ? '指令解析服务暂不可用，未创建任务。请检查模型配置或稍后再试。'
+          : previewOnly ? '计划预览失败，未提交任务。' : '未能确认指令提交结果，请先查看任务记录，避免重复提交。');
       } finally {
         button.disabled = preview.disabled = false;
       }

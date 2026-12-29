@@ -2768,3 +2768,25 @@ test('标题需求在当前版本和待办首页显示，生成确认不提交�
   await form.getByText(/已确认按标题生成/).first().waitFor({timeout:3500});
   assert.deepEqual(writes,['/api/platform/requirement-design/command/confirm-prd-only']);
 });
+
+test('NPS command reports its actual blocker without routing to case generation', async t => {
+  const {page} = await open(t);
+  const title = 'NPS+问卷调研（APP、Pad）';
+  const command = '帮我测一下 ' + title;
+  const sent = [];
+  await page.route('**/api/platform/requirement-design/command', async route => {
+    sent.push(route.request().postDataJSON());
+    if (sent.length === 1) return route.fulfill({status:400,json:{ok:false,error:'model_timeout'}});
+    if (sent.length === 2) return route.fulfill({json:{ok:true,status:'requirement_not_found',intent:'run_tests'}});
+    return route.fulfill({json:{ok:true,status:'command_story_policy_unconfigured',title,
+      intent:'run_tests',nodes:['测试冒烟'],requirement_id:7227905793}});
+  });
+  await page.getByRole('textbox', {name:'输入需求测试指令'}).fill(command);
+  const submit = page.getByRole('button', {name:'提交指令'});
+  for (const text of ['指令解析超时','未找到可执行的需求','未配置自动执行范围']) {
+    await submit.click();
+    await page.getByText(text,{exact:false}).first().waitFor();
+  }
+  await page.getByText(/NPS.*测试冒烟.*未配置自动执行范围/).first().waitFor();
+  assert.deepEqual(sent,[{command},{command},{command}]);
+});

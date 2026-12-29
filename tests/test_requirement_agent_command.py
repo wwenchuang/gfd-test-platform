@@ -220,3 +220,59 @@ def test_prd_catalog_checks_fail_if_the_amount_is_zero_or_missing():
     entries[0]['thresholdAmount'] = 69
     entries.append(dict(entries[0]))
     assert not rules[-1].is_valid(response)
+
+
+def test_plain_workbench_command_reaches_real_request_builder(monkeypatch):
+    import json
+    from unittest.mock import MagicMock
+    from task_server.services import requirement_design_model as design, requirement_agent_command as agent
+
+    command = '帮我测一下 NPS+问卷调研（APP、Pad）'
+    opener = MagicMock()
+    response = opener.open.return_value.__enter__.return_value
+    parsed = dict(intent='run_tests', requirement=command.split(' ')[1])
+    response.read.return_value = json.dumps(dict(choices=[dict(finish_reason='stop',
+        message=dict(content=json.dumps(parsed)))])).encode()
+    monkeypatch.setattr(design.urllib.request, 'build_opener', lambda *_: opener)
+    monkeypatch.setattr(design, 'dashscope_api_key', lambda: 'mock')
+    monkeypatch.setattr(design, 'dashscope_base_url', lambda: 'https://dashscope.aliyuncs.com/compatible-mode/v1')
+    assert agent.parse_command(command) == ('run_tests', parsed['requirement'], None)
+    messages = json.loads(opener.open.call_args.args[0].data)['messages']
+    assert messages[-1] == {'role':'user','content':[{'type':'text','text':command}]}
+
+
+def test_explicit_run_can_identify_untagged_story_without_granting_execution():
+    from task_server.services.requirement_agent_command import inspect_requirement
+    config = dict(project_key='p', app_id='app', work_item_type_key='story', search_group={'scope':'mine'},
+                  mode='qa_build_smoke', current_node_ids=['state_65'], title_contains='【APP】')
+    title = 'NPS+问卷调研（APP、Pad）'
+    records = [dict(id=7227905793, name=title, project_key='p', work_item_type_key='story',
+                    current_nodes=[dict(id='state_65',name='测试冒烟')])]
+
+    def post(path, payload):
+        if path.endswith('/search/params'):
+            assert payload['search_group'] == config['search_group']
+        else:
+            assert path.endswith('/query') and payload['work_item_ids'] == sorted(r['id'] for r in records)
+        return {'data':records}
+
+    def run(text, intent='run_tests', policies=None, parsed=None):
+        return inspect_requirement('帮我测一下 '+text, [config], post=post, policies=policies or {'p':{}},
+                                   model=lambda _:dict(intent=intent,requirement=parsed or text))
+
+    result = run(title)
+    assert result['status'] == 'command_story_policy_unconfigured'
+    assert result['requirement_id'] == 7227905793 and result['nodes'] == ['测试冒烟']
+    assert run('nps+问卷调研 (APP、PAD)')['requirement_id'] == 7227905793
+    assert run(title,'design_cases')['status'] == 'requirement_not_found'
+    assert run('NPS')['status'] == 'requirement_not_found'
+    assert run(title, parsed='NPS+问卷调研(APP、Pad)')['requirement_id'] == 7227905793
+    with pytest.raises(ValueError, match='unclear_requirement'):
+        run(title, parsed='NPS问卷调研(APP、Pad)')
+    mapped = {'p':{'7227905793':dict(smoke_node_id='state_65')}}
+    assert run(title, policies=mapped)['status'] == 'command_title_outside_execution_scope'
+    mapped['p']['7227905793']['aliases'] = [title]
+    records[0]['fields'] = [dict(field_key='planning_version', field_value=[10])]
+    assert run(title, policies=mapped)['status'] == 'prepare_and_run'
+    records.append(dict(records[0],id=72))
+    assert run(title)['status'] == 'ambiguous_requirement'
