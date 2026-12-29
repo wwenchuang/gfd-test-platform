@@ -655,6 +655,30 @@ def leave_settings(device, require_login):
 _verified_scopes = {}
 
 
+class _AndroidReadback:
+    """Retry only a fresh raw observation, below any dialog handler or gesture."""
+    def __init__(self, device, progress):
+        self.device = device
+        self.progress = progress
+        self.retried = False
+
+    def __getattr__(self, name):
+        return getattr(self.device, name)
+
+    def source(self):
+        while True:
+            try:
+                return self.device.source()
+            except EnvironmentBlocked:
+                raise
+            except (subprocess.SubprocessError, ET.ParseError, OSError, ValueError) as error:
+                kind = type(error).__name__
+                if self.retried:
+                    raise EnvironmentBlocked(f'Android 环境界面读取失败（{kind}），已停止') from None
+                self.retried = True
+                self.progress(f'Android 环境界面读取异常（{kind}），重新获取当前画面一次')
+
+
 def verify_in_scope(device, job, progress):
     target = job['runtime_environment']
     key = (device.platform, job['device_id'], job['target_package'])
@@ -666,6 +690,8 @@ def verify_in_scope(device, job, progress):
         progress('沿用同一构建首次环境回执 '+prior[2]+'，目标'+LABEL[target]+'，直接执行业务用例')
         _verified_scopes[key] = (*prior[:3], time.monotonic())
         return
+    if isinstance(device, Android) and device.package == 'com.kfb.model':
+        device = _AndroidReadback(device, progress)
     device = preflight_device(device, progress, EnvironmentBlocked, bounds)
     verify(device, target, progress)
     if scoped:
