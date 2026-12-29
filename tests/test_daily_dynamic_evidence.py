@@ -109,3 +109,13 @@ def test_same_number_seen_on_all_three_frames_is_not_three_distinct_proofs(tmp_p
     (tmp_path/'screenshots'/'single.jpg').touch()
     with pytest.raises(verify['Inconclusive']):
         verify['check_report'](report, 'unused', '本人')
+
+
+def test_only_exact_device_header_with_disclosure_glyph_is_evidence():
+    rows = frame(card())
+    rows[0]['text'] = verify['DEVICE'] + 'v'
+    assert verify['records'](rows)
+    for suffix in ('V', 'vv', 'x', '0', 'v~'):
+        rows[0]['text'] = verify['DEVICE'] + suffix
+        with pytest.raises(verify['Inconclusive'], match='device'):
+            verify['records'](rows)

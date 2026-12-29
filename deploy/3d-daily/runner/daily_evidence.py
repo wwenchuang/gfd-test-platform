@@ -16,6 +16,10 @@ class Inconclusive(ValueError):
 def records(rows):
     headers = [r['text'].strip().rstrip('~～∨⌄、 ').strip() for r in rows
                if .11 < r['y'] < .18 and '-' in r['text']]
+    # Only the full label may have a joined lower-case disclosure glyph.
+    if headers == [DEVICE + 'v'] and any(
+            .11 < r['y'] < .18 and r['x'] < .65 and r['text'].strip() == DEVICE + 'v' for r in rows):
+        headers = [DEVICE]
     if headers != [DEVICE]:
         raise Inconclusive('device')
     times = sorted((r['y'], r['text'].strip()) for r in rows

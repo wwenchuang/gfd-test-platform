@@ -160,3 +160,35 @@ test('D62 compares the first recommendation with the main title, not a plate fil
   assert.equal(dailyPrompt('D13',detail),detail);
   assert.equal(dailyPrompt('D62',detail+'另测'),detail+'另测');
 });
+test('D07 distinguishes the editable conversation from the IME suggestion strip',()=>{
+  const prompt='当前为可编辑的空白创作会话，输入区域没有预填文字、用户消息或已生成模型，未提示付费或余额不足';
+  const rewritten=dailyPrompt('D07',prompt);
+  assert.match(rewritten,/输入法.*剪贴板/);
+  assert.match(rewritten,/预填文字、用户消息或已生成模型，未提示付费或余额不足/);
+  assert.equal(dailyPrompt('D07',prompt+'?'),prompt+'?');
+  assert.equal(dailyPrompt('D08',prompt),prompt);
+});
+test('D07 rechecks a malformed answer once, never resends or repeats a business failure',async()=>{
+  const reply='本次硬币助手回复显示主体、细节、用途三个标签，正下方有一个可继续生成的长按钮。出现购买、额度不足或扣费提示时停止';
+  const malformed='XML parse error: Missing required field: data-json';
+  for (const [key,op,text,message,n] of [
+    ['D07','aiWaitFor',reply,malformed,2],['D07','aiTap',reply,malformed,1],
+    ['D07','aiWaitFor',reply,'余额不足',1],['D07','aiWaitFor',reply+'!',malformed,1],
+    ['D16','aiWaitFor',reply,malformed,1]]){
+    let calls=0;
+    const a=attach(key,async()=>{calls++;throw Error(message);});
+    await assert.rejects(a[op](text,{timeoutMs:240000}),e=>e.message===message);
+    assert.equal(calls,n);
+  }
+});
+test('D44 accepts a joined disclosure arrow only on the exact selected label',()=>{
+  const {historySample}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+  const state=(text,y=.15)=>historySample([{text,x:.3,y},{text:'打印记录',x:.47,y:.075},
+    {text:'筛选',x:.8,y:.15},{text:'2026-12-27 13:30:59',x:.2,y:.3},
+    {text:'打印编号：1584507286230827008',x:.4,y:.465},{text:'其他用户',x:.2,y:.36}],'本人');
+  const id='EP3-9888E0094F2A';
+  assert.equal(state(id+'v'),'ready');
+  for(const label of [id+'V',id+'vv',id+'9',id.slice(0,-1)+'v','其他名称-9888E0094F2Av'])
+    assert.equal(state(label),'unreadable');
+  assert.equal(state(id+'v',.29),'unreadable');
+});

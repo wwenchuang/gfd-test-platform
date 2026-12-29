@@ -116,7 +116,10 @@ function historyControl(rows,menu){
   const header=only(/^打印记录$/).filter(r=>r.y<.14);
   // Vision sometimes joins the funnel glyph to the label as 子 or 了. Never tap it.
   const hasFilter=only(/^[子了]?筛选$/).filter(r=>r.x>.72&&r.y<.22);
-  const devices=rows.filter(r=>/^E(?:plus|P[0-9]+|Pone(?:Pro)?)-[0-9A-Z]{12}[~～∨⌄、]?$/i.test(clean(String(r.text).replace(/\s+[vV]$/,''))));
+  // Vision can join the disclosure glyph to this exact history header.
+  // Keep the menu choices, device identity and all other labels unchanged.
+  const devices=rows.filter(r=>(!menu && r.y>.115 && r.y<.21 && r.x<.65 &&
+    String(r.text).trim()===target+'v') || /^E(?:plus|P[0-9]+|Pone(?:Pro)?)-[0-9A-Z]{12}[~～∨⌄、]?$/i.test(clean(String(r.text).replace(/\s+[vV]$/,''))));
   if(menu){
     // A device can have a custom display name. Row geometry is sufficient for
     // scrolling; tapping still requires the exact unaliased EP3 label twice.
@@ -313,6 +316,47 @@ async function verifySearchClear(read,signal,sleep=wait){
   signal?.throwIfAborted();
   return searchRestored(rows);
 }
+// Keep the comparison within this single execution. Never put OCR text into model prompts.
+const searchStages=new Map([
+  ['创作记录页面，搜索框为空，列表有「UI自动化硬币」记录','start'],
+  ['搜索框仅有单字「版」，结果至少一条「Q版硬币」，所有可见结果标题都含「版」，不含「UI自动化硬币」','filtered'],
+  ['仍在创作记录，搜索框显示「搜索创作标题」占位文字，没有已输入的「版」字，恢复显示「UI自动化硬币」记录','clear'],
+  ['仍在创作记录，搜索框已恢复「搜索创作标题」占位文案，列表恢复显示不含「版」字的「UI自动化硬币」记录，未找到相关创作记录提示已消失','restore'],
+  ['创作记录页顶部搜索框为空，显示「搜索创作标题」，下方按月份或今天分组展示创作记录，包含「UI自动化硬币」','return'],
+  ['搜索框已清空，灰色占位文字以「搜索创作标题」开头，末尾可有波浪号，列表恢复显示UI自动化硬币','clear'],
+  ['仍在创作记录，键盘已收起，搜索框已清空，灰色占位文字以「搜索创作标题」开头，末尾可有波浪号，列表恢复显示不含「版」字的「UI自动化硬币」记录，未找到相关创作记录提示已消失','restore'],
+  ['重新进入创作记录，搜索框已清空，灰色占位文字以「搜索创作标题」开头，末尾可有波浪号，按今天或月份分组显示UI自动化硬币','return'],
+]);
+function searchPrompt(stage,prompt){
+  const scope='。只核对应用顶部搜索框和记录列表，忽略输入法候选、剪贴板建议和键盘字符。网络错误或内容不可辨认均不通过。';
+  if(stage==='start')return '创作记录页面，搜索框显示搜索创作标题占位文字，列表同时有含「版」和不含「版」的记录'+scope;
+  if(stage==='filtered')return '搜索框仅有单字「版」，结果至少一条，所有可见结果标题都含「版」，无不含「版」的记录'+scope;
+  return prompt.replace(/(?:不含「版」字的)?「?UI自动化硬币」?(?:记录)?/, '不含「版」的原列表对照记录')+scope;
+}
+function searchComparison(){
+  let negative,positive;
+  return (stage,rows)=>{
+    const hit=stage==='filtered';
+    if(!hit && !clearedSearch(rows))throw Error('ZXB_SEARCH not_clear');
+    if(hit && (pageState(rows)!=='content' || rows.some(r=>/未找到相关创作记录/.test(r.text))))
+      throw Error('ZXB_SEARCH no_results');
+    const cutoff=keyboard(rows) ? .64 : .995;
+    const labels=rows.filter(r=>r.y>.2 && r.y<cutoff && r.x<.55 && clean(r.text)==='自由创作');
+    const titles=labels.map(label=>{
+      const names=rows.filter(r=>r.x<.61 && r.x>.06 && label.y-r.y>.017 && label.y-r.y<.048);
+      return names.length===1?String(names[0].text).trim():'';
+    });
+    const readable=t=>t && !/…|\.\.\.|[\r\n]|^(?:今天|自由创作|管理|\d+年\d+月)$/.test(t);
+    if(stage==='start'){
+      negative=titles.find(t=>readable(t)&&!t.includes('版'));
+      positive=titles.find(t=>readable(t)&&t.includes('版'));
+      if(!negative || !positive)throw Error('ZXB_SEARCH sample');
+    }else if(!negative || !positive)throw Error('ZXB_SEARCH order');
+    else if(hit){
+      if(!titles.includes(positive)||!titles.every(t=>t.includes('版')))throw Error('ZXB_SEARCH mismatch');
+    }else if(!titles.includes(negative))throw Error('ZXB_SEARCH lost_sample');
+  };
+}
 function scopeSearchWait(prompt,platform,key){
   if(platform==='android' && key==='D42' &&
      prompt==='仍在创作记录，搜索框显示「搜索创作标题」占位文字，没有已输入的「版」字，恢复显示「UI自动化硬币」记录'){
@@ -338,6 +382,8 @@ const recentBack='当前设备卡片显示绿色「在线」和「空闲」，�
 const records='打印记录页当前设备完整显示 EP3-9888E0094F2A，至少一张记录含任务状态、时间和打印编号，无错误提示';
 const firstRecord=records+'，列表首条名称与最近打印的「文字建模」一致';
 const recentContent='最近打印区域第一张卡片下方有完整可读的模型名，右侧有「查看全部」';
+const coinReply='本次硬币助手回复显示主体、细节、用途三个标签，正下方有一个可继续生成的长按钮。出现购买、额度不足或扣费提示时停止';
+const emptyConversation='当前为可编辑的空白创作会话，输入区域没有预填文字、用户消息或已生成模型，未提示付费或余额不足';
 const scanReturn='已返回「上传照片」，空框内仍有「点击上传照片」，下方是「选图建议」，未生成照片';
 const lessonEnd='系统播放器中的智小白片尾，左下角已播 0:14，右下角剩余 -0:00 或 0:00，左上角圆形关闭叉号可见';
 const replayEnd='本节取放打印平台教学视频自然播放结束，出现圆形重播标记和重播文字';
@@ -372,6 +418,8 @@ function dailyPrompt(key,prompt,version){
   }
   if(key==='D62' && prompt==='已返回当前设备，显示在线、空闲、耗材颜色、更多设置和最近打印，今天想打印点什么区域的第一张卡片有模型名与封面')
     return prompt.replace('显示在线、空闲','设备名下显示绿色在线状态点及空闲');
+  if(key==='D07' && prompt===emptyConversation)
+    return prompt+'。只读取应用内描述输入框及对话区，灰色占位提示不算输入。排除系统输入法候选栏与剪贴板。输入框被遮挡、已有实际内容或无法辨认时不能通过。';
   if(journeyChecks[key]?.has(prompt))return journeyChecks[key].get(prompt);
   if(independent.has(key) && prompt==='首页设备栏完整显示 EP3-9888E0094F2A、顶部放大镜及扫一扫图标，「发现新模型」与「立即查看」提示已收起')
     return '已进入智小白3D首页，没有登录或注册提示，顶部放大镜及扫一扫图标可见，「发现新模型」与「立即查看」提示已收起';
@@ -409,6 +457,7 @@ function versionRow(rows){
 function bindDaily(agent,key,guard,read,env){
   let first=true, leftEntry=false, recentName, compared=false;
   let recommended;
+  const checkSearch=key==='D42' ? searchComparison() : null;
   async function checkRecommendation(prompt,signal){
     const detail=prompt===recommendationDetail;
     if(detail && !recommended)throw Error('ZXB_RECOMMEND order');
@@ -456,7 +505,8 @@ function bindDaily(agent,key,guard,read,env){
             !labels.some(t=>['打印记录','我的设备','服务中心','我的成长','耗材商城'].includes(t)))
           throw Error('ZXB_INVITE unavailable');
       }
-      const next=dailyPrompt(key,prompt,env.ZXB_INSTALLED_VERSION);
+      const stage=checkSearch && method!=='aiTap' && searchStages.get(prompt);
+      const next=stage ? searchPrompt(stage,prompt) : dailyPrompt(key,prompt,env.ZXB_INSTALLED_VERSION);
       if(next!==prompt)process.stdout.write('ZXB_DAILY_CHECK '+key+' '+method+' '+next+'\n');
       const detail=method==='aiWaitFor' && typeof next==='string' &&
         ((key==='D06' && next.includes('迷你保龄球套装')) ||
@@ -471,12 +521,19 @@ function bindDaily(agent,key,guard,read,env){
         try{
           result=await original(next,...args);
         }catch(e){
-          // Only re-read the empty upload panel, never repeat an interaction.
-          if(key!=='D16'||method!=='aiWaitFor'||prompt!==scanReturn||
+          // Re-read only these two views. The preceding send is never replayed.
+          const readable=(key==='D16' && prompt===scanReturn) || (key==='D07' && prompt===coinReply);
+          if(!readable || method!=='aiWaitFor' ||
              !/^(?:XML parse error: )?Missing (?:required field: )?data-json$/i.test(e.message))throw e;
           signal?.throwIfAborted();
-          process.stdout.write('ZXB_READ_RETRY D16 response_format\n');
+          process.stdout.write('ZXB_READ_RETRY '+key+' response_format\n');
           result=await original(next,...args);
+        }
+        if(stage){
+          signal?.throwIfAborted();
+          checkSearch(stage,await read(signal));
+          signal?.throwIfAborted();
+          process.stdout.write('ZXB_SEARCH_CHECK '+stage+'\n');
         }
         if(key==='D62' && method==='aiAssert' && [recommendation,recommendationDetail].includes(prompt)){
           await checkRecommendation(prompt,signal);

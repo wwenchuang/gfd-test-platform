@@ -104,3 +104,9 @@ iPhone 13 设置用例的新候选依赖该机已有的 `ios_notification.cjs` �
 仅在空闲窗口备份并同时更新执行器目录的 `entry_guard.cjs` 和 `lesson_motion.cjs`，沿用 `release_runtime.py` 和本机审核清单。新任务按进程加载，无需重启常驻服务。恢复时先等当前任务结束，再还原对应备份并核对摘要。
 
 D62 只对已核准的设备推荐首张场景适配。先核对指定设备和空闲状态，比较推荐首张标题与进入详情后的主模型标题，分盘或文件区域须有已加载的缩略图和名称，返回后再核对设备及推荐区域。此场景不检查扩展名、耗材字段或被截断的尺寸。名称不可读或不一致时保留失败。工作台随同发布 ui_business_outcome.py 和 ui_report_presentation.py，只有对应运行回执才应用新预期。
+
+### 双端回归证据核对
+
+待两端空闲后，先备份执行器的 zxb_daily_1216 目录内的 entry_policy.json、现用适配脚本和下述三个核验文件。将 entry_guard.cjs 按文件 SHA256 以 entry_guard_<摘要>.cjs 存放。仅将已核对用例的 verified_guards 指向对应文件，保留 D41 原适配和 approved.json。同步 daily_evidence.py、device_recommendation.py 和 recommendation.py，先通过 release_runtime.configure 验证批准任务能匹配、变更任务不匹配，再原子切换配置。常驻执行器按任务重新加载，保持服务运行。异常时等本批结束，恢复脚本与配置备份，再做相同验证。
+
+D42 先在当前列表选取命中和未命中的记录，核对过滤、零结果、清空和重进。缺对照数据时保留未验证状态。D07 和 D09 只对读取失败重试一次，不重复提交。D44 只允许指定设备在历史页标题带有相连的下拉标志。D62 的原生设备核对需有选中行和返回详情的不同截图，其他业务断言仍需全部成立。
