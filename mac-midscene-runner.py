@@ -1567,6 +1567,66 @@ def upload_snapshot_requests(response, devices):
         http_json("POST", "/api/runner/device-snapshot", payload, timeout=15)
 
 
+_IOS_LINK_STATE = {}
+
+
+def ios_usb_session(device_id):
+    """A re-enumerated phone keeps its UDID but receives a new USB session."""
+    try:
+        raw = subprocess.check_output(['/usr/sbin/ioreg', '-p', 'IOUSB', '-r', '-n', 'iPhone', '-l', '-a'],
+                                      timeout=2, stderr=subprocess.DEVNULL)
+        serial = device_id.replace('-', '').upper()
+        matches = [item.get('sessionID') for item in plistlib.loads(raw)
+                   if isinstance(item, dict) and serial and
+                   str(item.get('kUSBSerialNumberString') or item.get('USB Serial Number') or '')
+                   .replace('-', '').upper() == serial]
+        if len(matches) == 1 and type(matches[0]) is int and matches[0] > 0:
+            return matches[0]
+    except (OSError, subprocess.SubprocessError, ValueError, TypeError, plistlib.InvalidFileException):
+        pass
+    return None
+
+
+def ios_link_check(device_id, session, probe, now):
+    """The old WDA can briefly return ready after a physical reconnect."""
+    import sys
+    previous, since = _IOS_LINK_STATE.get(device_id, (None, None))
+    if previous is None and session is None:
+        return probe(device_id)
+    if previous is not None and session != previous:
+        _IOS_READINESS_CACHE.pop(device_id, None)
+        _IOS_METADATA_CACHE.pop(device_id, None)
+        scopes = getattr(sys.modules.get('mobile_app_environment'), '_verified_scopes', {})
+        for key in list(scopes):
+            if key[:2] == ('ios', device_id):
+                scopes.pop(key, None)
+        since = -1
+    waiting = {'ready': False, 'code': 'wda_rechecking',
+               'reason': 'iPhone 数据连接发生变化，等待原机与自动化服务持续就绪 30 秒'}
+    if session is None:
+        _IOS_LINK_STATE[device_id] = (previous, -1)
+        return waiting
+    state = probe(device_id, force=True) if since is not None else probe(device_id)
+    if not state.get('ready'):
+        # Preserve the original reason, including codes handled by idle recovery.
+        _IOS_LINK_STATE[device_id] = (session, -1)
+        return state
+    if since is not None:
+        if since < 0:
+            since = now
+        if now - since < 30:
+            _IOS_LINK_STATE[device_id] = (session, since)
+            return waiting
+    _IOS_LINK_STATE[device_id] = (session, None)
+    return state
+
+
+def ios_checked_link(device_id, probe):
+    if not IOS_WDA_AUTORECOVER or device_id not in IOS_WDA_DEVICE_IDS:
+        return probe(device_id)
+    return ios_link_check(device_id, ios_usb_session(device_id), probe, time.monotonic())
+
+
 def detect_devices():
     global _LAST_NO_DEVICE_LOG_AT
     if RUNNER_PLATFORM == "ios":
@@ -1578,7 +1638,7 @@ def detect_devices():
             rows = [ios_device_metadata(device_id) for device_id in connected]
             if IOS_EXECUTION_ENABLED:
                 for row in rows:
-                    state = ios_execution_readiness(row["device_id"])
+                    state = ios_checked_link(row["device_id"], ios_execution_readiness)
                     state = _IOS_WDA_RECOVERY.tick(row["device_id"], state)
                     row.update(preflight_status="ready" if state["ready"] else "blocked", preflight=state)
             return rows
@@ -3465,7 +3525,7 @@ def _run_job(job):
                     raise RuntimeError("执行进程停止尚未确认，暂不关闭应用")
                 reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=bundle_id)
             def execute_case():
-                result = run_standard_job({**job, "yaml_content": compiled})
+                result = run_standard_job({**job, "yaml_content": compiled, "_ios_wda_port": port})
                 if not job.get('h5_retest') or result['status']!='passed':
                     return result
                 from mobile_app_environment import IOS
@@ -3480,6 +3540,36 @@ def _run_job(job):
     except Exception as exc:
         return {"status": "failed", "device_id": device_id, "duration": 0, "stdout": "",
                 "stderr": f"iOS 执行前检查失败：{exc}", "attempts": []}
+
+
+def ios_wda_setup_evidence(directory, port):
+    import runpy
+    root = Path(__file__).resolve().parent
+    module = root / 'zxb_daily_1216' / 'wda_receipt.py'
+    if not module.is_file():
+        module = root / 'deploy' / '3d-daily' / 'runner' / 'wda_receipt.py'
+    if not module.is_file() or module.is_symlink():
+        return False
+    return runpy.run_path(str(module))['startup_blocked'](directory, port)
+
+
+def ios_setup_receipt(job, result, directory):
+    """Keep the raw failure. Only a corroborated empty setup is a preflight block."""
+    if (RUNNER_PLATFORM != 'ios' or job.get('ui_execution_contract') != 'ui-v1'
+            or not job.get('ui_batch_id') or job.get('target_package') != 'com.kfb.3d'
+            or result.get('status') != 'failed' or result.get('returncode') != 1
+            or not execution_stop_confirmed(job['job_id'])):
+        return False
+    try:
+        if not ios_wda_setup_evidence(directory, job.get('_ios_wda_port')):
+            return False
+    except Exception as exc:
+        print('iOS setup evidence unavailable:', type(exc).__name__)
+        return False
+    if result.get('stderr'):
+        result['stdout'] = result.get('stdout', '') + '\n' + result['stderr']
+    result.update(business_executed=False, stderr='环境预检阻塞：iPhone 自动化服务未建立连接，业务用例未执行。')
+    return True
 
 
 def run_standard_job(job):
@@ -3559,6 +3649,7 @@ def run_standard_job(job):
         if attempt_summary:
             write_text(attempt_dir / "summary_path.txt", str(attempt_summary))
 
+        ios_setup_receipt(job, result, attempt_dir)
         attempts.append({
             "device_id": device_id,
             "status": result["status"],
@@ -3632,11 +3723,14 @@ def run_standard_job(job):
         "_pending_report_path": str(report_path) if report_path else "",
         "_pending_report_name": report_name,
     }
+    if final.get('business_executed') is False:
+        payload['business_executed'] = False
     write_text(job_dir / "attempts.json", json.dumps(attempts, ensure_ascii=False, indent=2))
     write_text(job_dir / "final_result.json", json.dumps({
         "job_id": job_id,
         "status": payload["status"],
         "device_id": payload.get("device_id", ""),
+        **({'business_executed': False} if payload.get('business_executed') is False else {}),
         "duration": payload.get("duration", 0),
         "attempts": attempts,
         "report_path": str(report_path) if report_path else "",
@@ -3758,6 +3852,11 @@ def _run_main():
             if _tracking_thread and _tracking_thread.is_alive():
                 _tracking_thread.join(timeout=0.25)
                 if _tracking_thread.is_alive():
+                    time.sleep(POLL_INTERVAL)
+                    continue
+            if RUNNER_PLATFORM == "ios":
+                devices = [dev for dev in devices if dev.get("preflight_status") == "ready"]
+                if not devices:
                     time.sleep(POLL_INTERVAL)
                     continue
             qs = urllib.parse.urlencode({
