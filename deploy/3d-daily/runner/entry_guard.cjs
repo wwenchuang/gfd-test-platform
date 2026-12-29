@@ -244,7 +244,12 @@ function clearedSearch(rows){
   const has=(re,check)=>rows.some(r=>re.test(clean(r.text)) && check(r));
   if(!has(/^[<＜〈‹]?创作记录$/,r=>r.y<.115 && r.x<.65))return false;
   const fields=rows.filter(r=>r.y>=.115 && r.y<.17 && r.x>.08 && r.x<.92);
-  if(fields.length!==1 || !/^[QO〇]?搜索创作标题[~～]?$/.test(clean(fields[0].text)))return false;
+  // iOS OCR may return the magnifier as a separate box to the left of the placeholder.
+  if(fields.length===2){
+    const [icon,label]=fields.sort((a,b)=>a.x-b.x);
+    if(icon.x>=.14 || label.x<=.18 || Math.abs(icon.y-label.y)>.01 ||
+       !/^[QO〇]$/.test(clean(icon.text)) || !/^搜索创作标题[~～]?$/.test(clean(label.text)))return false;
+  }else if(fields.length!==1 || !/^[QO〇]?搜索创作标题[~～]?$/.test(clean(fields[0].text)))return false;
   if(rows.some(r=>/未找到相关创作记录|网络异常|加载失败|加载中/.test(clean(r.text))))return false;
   return true;
 }
@@ -416,8 +421,10 @@ function dailyPrompt(key,prompt,version){
     const adjusted=journeyChecks[key]?.get(prompt)??prompt;
     return adjusted.replace('显示绿色「在线」和「空闲」','设备名下有表示在线的绿色状态点及「空闲」，没有离线或工作中标志');
   }
-  if(key==='D62' && prompt==='已返回当前设备，显示在线、空闲、耗材颜色、更多设置和最近打印，今天想打印点什么区域的第一张卡片有模型名与封面')
-    return prompt.replace('显示在线、空闲','设备名下显示绿色在线状态点及空闲');
+  if(key==='D62' && (
+      prompt==='已返回当前设备，显示在线、空闲、耗材颜色、更多设置和最近打印，今天想打印点什么区域的第一张卡片有模型名与封面' ||
+      prompt==='已返回当前设备，显示设备名下有表示在线的绿色状态点及「空闲」，没有离线或工作中标志、耗材颜色、更多设置和最近打印，今天想打印点什么区域的第一张卡片有模型名与封面'))
+    return '已返回当前设备，设备名称下方有绿色在线状态点，状态文字为空闲。页面同时可见「耗材颜色」「更多设置」和「最近打印」。「今天想打印点什么」下方第一张卡片显示模型名与封面。离线、工作中或状态无法辨认均不通过。';
   if(key==='D07' && prompt===emptyConversation)
     return prompt+'。只读取应用内描述输入框及对话区，灰色占位提示不算输入。排除系统输入法候选栏与剪贴板。输入框被遮挡、已有实际内容或无法辨认时不能通过。';
   if(journeyChecks[key]?.has(prompt))return journeyChecks[key].get(prompt);
@@ -667,6 +674,49 @@ async function confirmImportError({read,active,tap,signal,sleep=wait,clock=Date.
   return await active()==='com.tencent.xin' && empty(after) && !after.some(r=>/退出|提示|确定/.test(r.text))
     ?'acknowledged':'blocked';
 }
+// Before file selection only. Never reopen a picker, resend a file or handle system permissions.
+async function waitForImport({active,check,read,launch,tap,record,signal,sleep=wait,clock=Date.now}){
+  const app='com.kfb.3d', springboard='com.apple.springboard';
+  const blocked=rows=>rows.some(r=>/授权|允许|取消|打开|确定|选择文件|文件传输助手|确认导入|删除|发送|支付|通知|密码|解锁/.test(clean(r.text)));
+  function desktop(rows){
+    return !blocked(rows) && rows.some(r=>/^[QO〇]?搜索$/.test(clean(r.text)) && r.y>.8 && r.y<.87 && Math.abs(r.x-.5)<.04)
+      && new Set(rows.filter(r=>r.y>.26 && r.y<.32).map(r=>Math.floor(r.x*4))).size===4;
+  }
+  function entry(rows){
+    const lines=t=>rows.filter(r=>clean(r.text)===t);
+    const wx=lines('微信导入'), local=lines('本地导入');
+    if(blocked(rows) || wx.length!==1 || local.length!==1 ||
+       !lines('模型导入').some(r=>r.y<.45 && Math.abs(r.x-.5)<.06))return;
+    if(wx[0].x>.15 && wx[0].x<.5 && local[0].x>.55 &&
+       wx[0].y>.5 && wx[0].y<.8 && Math.abs(wx[0].y-local[0].y)<.02)return wx[0];
+  }
+  signal?.throwIfAborted();
+  // A failed foreground probe must not prevent a normal first attempt.
+  const from=await active().catch(()=>null);
+  signal?.throwIfAborted();
+  try{return await check();}
+  catch(err){
+    signal?.throwIfAborted();
+    if(from!=='com.tencent.xin' || !/^waitFor timeout:/.test(err.message))throw err;
+    if(await active()!==springboard || !desktop(await read()))throw err;
+    await sleep(450,undefined,{signal});
+    if(!desktop(await read()) || await active()!==springboard)throw err;
+    signal?.throwIfAborted();
+    await launch(app);
+    await sleep(850,undefined,{signal});
+    if(await active()!==app)throw err;
+    const first=entry(await read());
+    if(!first)throw err;
+    await sleep(250,undefined,{signal});
+    const start=clock(), second=entry(await read());
+    if(!second || Math.hypot(first.x-second.x,first.y-second.y)>.008)throw err;
+    if(await active()!==app || clock()-start>3000)throw err;
+    signal?.throwIfAborted();
+    await tap(second);
+    await record();
+    return check();
+  }
+}
 function install(agent,sharp,platform){
   require(process.env.ZXB_ENTRY_BASE).install(agent,sharp,platform);
   const phone=platform==='ios'?(agent.interface??agent.page):agent.page;
@@ -682,9 +732,20 @@ function install(agent,sharp,platform){
       return assertion(prompt,...args);
     };
   }
-  let checked=daily, historyChecked=false, importChecked=false;
+  let checked=daily, historyChecked=false, importChecked=false, handoffChecked=false;
   const originalWait=agent.aiWaitFor.bind(agent);
   agent.aiWaitFor=async function(prompt,...args){
+    if(daily && !handoffChecked && !importChecked && platform==='ios' && process.env.ZXB_ENTRY_CASE==='D14' &&
+       prompt==='已进入智小白微信小程序导入页，或出现打开微信的 iOS 授权框'){
+      handoffChecked=true;
+      const signal=args[0]?.abortSignal??args[0]?.signal;
+      let size;
+      return waitForImport({signal,active:()=>activeIosBundle(phone),check:()=>originalWait(prompt,...args),
+        read:async()=>{size??=await phone.size();return readText(await phone.screenshotBase64(),4200);},
+        launch:id=>phone.launch(id),
+        record:()=>agent.recordToReport('微信启动后回到桌面',{content:'尚未选择文件。已重新核对智小白导入面板，最多重试一次微信入口。'}),
+        tap:point=>phone.tap(Math.round(point.x*size.width),Math.round(point.y*size.height))});
+    }
     if(daily && !importChecked && platform==='ios' && process.env.ZXB_ENTRY_CASE==='D14' &&
        prompt==='微信小程序的导入页底部可见「选择文件」，页面不含智小白 App 的「本地导入」选项或系统确认弹窗'){
       importChecked=true;
@@ -700,7 +761,7 @@ function install(agent,sharp,platform){
           screenshots:frames.map(base64=>({base64,description:'文件选择前的核对'}))});
         process.stdout.write('ZXB_WECHAT_ALERT '+state+'\n');
         if(state==='blocked')throw Error('ZXB_WECHAT_ALERT blocked');
-        prompt+='。选择文件按钮可用，不能是灰色禁用状态，页面无错误。';
+        prompt+='。弹窗已经消失，页面无错误。后续须进入文件选择列表才能确认按钮可用。';
       }
     }
     if(!historyChecked && process.env.ZXB_ENTRY_HISTORY==='1' && typeof prompt==='string' &&
@@ -799,4 +860,4 @@ function install(agent,sharp,platform){
   }
   if(daily)protectDaily(agent,phone,platform,readText,sharp);
 }
-module.exports={confirmImportError,hiddenByIme,selectedPrinter,verifiedCard,guardSettingsTap,searchRestored,verifySearchClear,entryRead,bindDaily,dailyPrompt,pageState,versionRow,historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};
+module.exports={waitForImport,confirmImportError,hiddenByIme,selectedPrinter,verifiedCard,guardSettingsTap,searchRestored,verifySearchClear,entryRead,bindDaily,dailyPrompt,pageState,versionRow,historyReader,freshRead,historySample,install,detect,recover,selectHistory,stableWorks,scopeSearchWait};

@@ -119,3 +119,16 @@ def test_android_d62_requires_two_native_frames_before_all_four_assertions(tmp_p
     tasks[2]['param']['dataDemand'] = '历史用例仍须核实文件后缀和克重'
     with pytest.raises(ValueError):
         run(native, assertions)
+
+
+def test_recommendation_rejects_a_changed_machine_state_on_return():
+    home = [row('今天想打印点什么', .46), row('花盆', .67), row('最近打印', .73)]
+    detail = [row('花盆', .467), row('打印分盘', .556), row('花盆', .619)]
+    idle = home + [row('• 空闲', .178)]
+    assert device['compare_cards'](idle, detail, idle)['passed']
+    for state in ('• 离线', '工作中', '打印中'):
+        away = home + [row(state, .178)]
+        observed = device['compare_cards'](idle, detail, away)
+        assert not observed['passed']
+        assert observed['reason'] == 'device_state'
+    assert device['compare_cards'](idle, detail, idle + [row('离线', .93)])['passed']

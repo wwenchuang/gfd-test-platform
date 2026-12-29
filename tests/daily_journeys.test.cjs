@@ -192,3 +192,59 @@ test('D44 accepts a joined disclosure arrow only on the exact selected label',()
     assert.equal(state(label),'unreadable');
   assert.equal(state(id+'v',.29),'unreadable');
 });
+
+test('D62 requires online idle and the visible sections on return without a negative list',async()=>{
+  const ios='已返回当前设备，显示设备名下有表示在线的绿色状态点及「空闲」，没有离线或工作中标志、耗材颜色、更多设置和最近打印，今天想打印点什么区域的第一张卡片有模型名与封面';
+  const android='已返回当前设备，显示在线、空闲、耗材颜色、更多设置和最近打印，今天想打印点什么区域的第一张卡片有模型名与封面';
+  for(const prompt of [ios,android]){
+    const calls=[],agent=attach('D62',async p=>calls.push(p));
+    await agent.aiWaitFor(prompt);await agent.aiAssert(prompt);
+    assert.match(calls[0],/^已返回当前设备.*绿色.*空闲。.*可见.*耗材颜色.*更多设置.*最近打印.*第一张卡片.*模型名.*封面/);
+    assert.match(calls[0],/离线.*工作中.*不通过/);
+    assert.equal(calls[1],calls[0]);
+    assert.equal(dailyPrompt('D62',prompt+'其他'),prompt+'其他');
+    assert.equal(dailyPrompt('D47',prompt),prompt);
+  }
+});
+
+test('iOS D14 only retries a confirmed WeChat exit before selection, once, from the original sheet',async()=>{
+  const {waitForImport}=require('../deploy/3d-daily/runner/entry_guard.cjs');
+  const wx='com.tencent.xin', home='com.apple.springboard',app='com.kfb.3d';
+  const r=(text,x,y)=>({text,x,y});
+  const desktop=[r('Q搜索',.5,.83),...[.15,.38,.61,.84].map(x=>r('图标',x,.29))];
+  const sheet=[r('模型导入',.5,.32),r('微信导入',.38,.65),r('本地导入',.76,.65)];
+  const timeout='waitFor timeout: 未进入小程序';
+  async function trace({apps=[wx,home,home,app,app],frames=[desktop,desktop,sheet,sheet],
+                        errors=[timeout],abort=false,clock=()=>0}={}){
+    const actions=[],control=new AbortController();
+    const result=await waitForImport({active:async()=>apps.shift(),read:async()=>frames.shift(),
+      launch:async id=>actions.push(id),tap:async p=>actions.push(p.text),signal:control.signal,clock,
+      sleep:async()=>{},record:async()=>actions.push('record'),check:async()=>{
+        actions.push('check');
+        if(abort)control.abort();
+        if(errors.length)throw Error(errors.shift());
+        return true;
+      }}).catch(e=>e.message);
+    return [result,actions];
+  }
+  const retry=['check','com.kfb.3d','微信导入','record','check'];
+  assert.deepEqual(await trace(),[true,retry]);
+  assert.deepEqual(await trace({errors:[timeout,timeout]}),[timeout,retry]);
+  assert.deepEqual(await trace({errors:[]}),[true,['check']]);
+  assert.deepEqual(await trace({errors:['network timeout']}),['network timeout',['check']]);
+  for(const apps of [[app,home,home],[wx,app],[wx,home,wx]]){
+    assert.deepEqual(await trace({apps}),[timeout,['check']]);
+  }
+  for(const label of ['打开','取消','允许','系统授权','确定','文件传输助手']){
+    assert.deepEqual(await trace({frames:[desktop,[...desktop,r(label,.5,.56)]]}),[timeout,['check']]);
+  }
+  const noTap=['check',app];
+  let time=0;
+  assert.deepEqual((await trace({clock:()=>time+=3100}))[1],noTap);
+  for(const bad of [[],[...sheet,r('确认导入',.5,.73)],[...sheet,sheet[1]],
+                    [sheet[0],sheet[2],r('微信导入',.23,.65)]]){
+    assert.deepEqual((await trace({frames:[desktop,desktop,sheet,bad]}))[1],noTap);
+  }
+  assert.deepEqual((await trace({apps:[wx,home,home,app,wx]}))[1],noTap);
+  assert.deepEqual((await trace({abort:true}))[1],['check']);
+});

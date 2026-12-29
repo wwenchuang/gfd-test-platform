@@ -75,6 +75,13 @@ CARD_ASSERT = ('主模型大图和标题清晰，打印分盘或模型文件区�
 def compare_cards(before, detail, after):
     """The successful visual assertion checks the thumbnail. Verify independent text evidence."""
     try:
+        # A title match cannot override a visibly offline or busy printer.
+        # Only inspect the device status row, never a recommendation title.
+        for screen in (before, after):
+            if any(.15 < r['y'] < .21 and r['x'] < .55
+                   and re.fullmatch(r'[•·●]?((?:已)?离线|工作中|打印中)', clean(r['text']))
+                   for r in screen):
+                return dict(readable=True, passed=False, reason='device_state')
         if any(re.search('加载失败|网络错误|加载中|暂无数据|请重试', clean(r['text']))
                for screen in (before, detail, after) for r in screen):
             raise ValueError('incomplete view')

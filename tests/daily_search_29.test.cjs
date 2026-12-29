@@ -41,3 +41,21 @@ test('D42 rejects weak samples, changed results and suggestions outside the appl
     await assert.rejects(agent.aiAssert(prompt),/ZXB_SEARCH/);
   }
 });
+test('D42 accepts a magnifier split from the exact placeholder, never extra search text',async()=>{
+  // The same empty field is one OCR box in JPEG and two boxes in iPhone PNG.
+  const icon={x:.1038,y:.1388,text:'Q'},placeholder={x:.2956,y:.1367,text:'搜索创作标题～'};
+  const split=[base[0],placeholder,icon,...base.slice(2)];
+  const iosClear='搜索框已清空，灰色占位文字以「搜索创作标题」开头，末尾可有波浪号，列表恢复显示UI自动化硬币';
+  const {agent}=bind(split,hits,split,split,split);
+  await agent.aiWaitFor(start);
+  await agent.aiAssert(hit);
+  await agent.aiWaitFor(iosClear);
+  await agent.aiAssert(after);
+  await agent.aiAssert(back);
+  for(const pair of [[{...icon,text:'版'},placeholder],[{...icon,x:.51},placeholder],
+    [{...icon,y:.16},placeholder],[icon,{...placeholder,text:'搜索创作标题～9'}],
+    [icon,{...placeholder,text:'版'}],[icon,placeholder,row('9',.136)]]){
+    const altered=[base[0],...pair,...base.slice(2)];
+    await assert.rejects(bind(altered).agent.aiWaitFor(start),/not_clear/);
+  }
+});
