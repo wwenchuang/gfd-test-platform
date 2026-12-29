@@ -113,19 +113,73 @@ function attach(agent,sharp,platform){
     await agent.recordToReport('单次唤出教程进度条',{screenshots:[{base64:b.shot,description:'实拍区域中心触摸前'}]});
   };
 }
+// D29 can spend all four reads locating a fresh, hidden player. A reveal
+// consumes its own tap, not the opportunity to inspect the revealed controls.
+async function tapLessonControl({capture,foreground,tap,onResult,signal,clock=Date.now,settle=sleep}){
+  const timings=[];
+  let revealed=null,readsLeft=4;
+  while(readsLeft>0){
+    readsLeft--;
+    signal?.throwIfAborted();
+    const start=clock();
+    const {control,video,shot}=await capture();
+    signal?.throwIfAborted();
+    const target=control||(!revealed&&timings.length>0&&video);
+    if(target&&clock()-start<=1850){
+      if(!await foreground())throw Error('播放器已离开前台');
+    }
+    const age=clock()-start;
+    timings.push(age+'ms/'+(control?'找到控件':video?'视频':'未匹配'));
+    if(!target||age>1850)continue;
+    signal?.throwIfAborted();
+    await tap(target);
+    if(control){
+      await onResult(shot,revealed,timings);
+      return;
+    }
+    revealed=shot;
+    // At most two fresh captures after reveal. No second reveal or tap retry.
+    readsLeft=2;
+    await settle(190,undefined,{signal});
+  }
+  throw Error('未点击目标播放器控件，'+timings.join('，')+(revealed?'，已唤出一次':'，未触摸'));
+}
+function bindControls(agent,sharp,player){
+  const original=agent.aiTap.bind(agent),phone=agent.page;
+  agent.aiTap=async function(prompt,...args){
+    const op=prompt==='掐丝珐琅教程视频播放进度条右下方的「倍速」椭圆按钮'?'speed':
+      prompt==='教程视频页面左上角返回箭头'?'title':null;
+    if(!op)return original(prompt,...args);
+    const size=await phone.size(),scale=await phone.getAdjustScale();
+    if(Math.round(size.width/scale.x)!==1200||Math.round(size.height/scale.y)!==2640)
+      throw Error('教程需要 P40 竖屏');
+    const adb=await phone.getAdb();
+    return tapLessonControl({
+      signal:args[0]?.abortSignal??args[0]?.signal,
+      foreground:async()=>/mCurrentFocus=.*? u0 com[.]kfb[.]model\//.test(await adb.shell('dumpsys window')),
+      capture:async()=>{
+        const shot=await lessonCapture(sharp,()=>phone.screenshotBase64());
+        const match=/^data:image\/(?:png|jpe?g);base64,(.+)$/.exec(shot);
+        if(!match)throw Error('没有当前播放器画面');
+        const data=await sharp(Buffer.from(match[1],'base64')).removeAlpha().resize(W,H,{fit:'fill'}).greyscale().raw().toBuffer();
+        const control=player.locate(data,H,op);
+        return {shot,control,video:control?null:active(data)};
+      },
+      tap:p=>phone.tapPoint({x:Math.round(p.x*size.width/W),y:Math.round(p.y*size.height/H)}),
+      onResult:(shot,revealed,timings)=>{
+        const screenshots=[{base64:shot,description:'播放器控件及标题'}];
+        if(revealed)screenshots.unshift({base64:revealed,description:'自动隐藏后的视频区域'});
+        return agent.recordToReport('实测播放器控件 · '+prompt,{content:timings.join('，'),screenshots});
+      }
+    });
+  };
+}
 function install(agent,sharp,platform) {
-  if(platform==='android' && process.env.ZXB_ENTRY_CASE==='D29' && process.env.ZXB_DAILY_GUARD==='1'){
-    // Restrict faster capture to the existing transient player control adapter.
-    // Do not replace the SDK's screenshot method, locator or touch deadlines.
+  if(platform==='android' && process.env.ZXB_ENTRY_CASE==='D29' && process.env.ZXB_DAILY_GUARD==='1'
+      && process.env.ANDROID_SERIAL==='UQG0220513008845'){
     require(process.env.QA_LOCAL_BASE_NAV).install(agent,sharp,platform);
-    const phone=agent.page;
-    const controls={aiTap:agent.aiTap.bind(agent),recordToReport:agent.recordToReport.bind(agent),
-      page:{size:()=>phone.size(),getAdjustScale:()=>phone.getAdjustScale(),
-        tapPoint:p=>phone.tapPoint(p),
-        screenshotBase64:()=>lessonCapture(sharp,()=>phone.screenshotBase64())}};
-    require(process.env.QA_LOCAL_PLAYER).install(controls,sharp,platform);
-    agent.aiTap=controls.aiTap.bind(controls);
+    bindControls(agent,sharp,require(process.env.QA_LOCAL_PLAYER));
   }else require('./nav.cjs').install(agent,sharp,platform);
   attach(agent,sharp,platform);
 }
-module.exports={screenPixels,lessonCapture,freshMovieFrame,moving,active,waitPrompt,attach,install};
+module.exports={screenPixels,lessonCapture,freshMovieFrame,moving,active,waitPrompt,attach,tapLessonControl,install};
