@@ -116,3 +116,38 @@ def test_usb_wait_cannot_claim_until_force_probe_passes(device, monkeypatch):
     assert r.detect_devices()[0]['preflight_status']=='blocked'
     assert r.detect_devices()[0]['preflight_status']=='ready'
     assert r.ios_execution_readiness.call_args.kwargs == {'force': True}
+
+
+@pytest.mark.parametrize('wrapped', [False, True])
+def test_private_report_write_timeout_falls_back_to_authenticated_chunks(tmp_path, monkeypatch, wrapped):
+    path = tmp_path / 'report.html'
+    path.write_bytes(b'case')
+    job_id = 'uib_test_2_1'
+    monkeypatch.setattr(r, '_UI_DELIVERIES', {job_id: dict(runner_id='runner',device_id=PHONE,ui_claim_token='test')})
+    monkeypatch.setattr(r, 'SERVER', 'https://test.invalid')
+    error = TimeoutError('The write operation timed out')
+    monkeypatch.setattr(r.urllib.request,'urlopen',Mock(side_effect=r.urllib.error.URLError(error) if wrapped else error))
+    http = Mock(side_effect=[{'ok':True},{'ok':True, 'url':'artifact'}])
+    monkeypatch.setattr(r,'http_json',http)
+    assert r.http_upload_report(path,path.name,job_id)=='artifact'
+    assert [call.args[1] for call in http.call_args_list]==['/api/report/chunk','/api/report/chunk-finish']
+    for call in http.call_args_list:
+        assert call.args[2]['job_id']==job_id and call.args[2]['ui_claim_token']=='test'
+    with pytest.raises((TimeoutError, r.urllib.error.URLError)):
+        r.http_upload_report(path,path.name)
+    assert http.call_count==2
+
+
+def test_private_report_never_falls_back_after_auth_failure_or_uncertain_read(tmp_path, monkeypatch):
+    path = tmp_path / 'report.html'
+    path.write_bytes(b'case')
+    job_id = 'uib_test_2_1'
+    monkeypatch.setattr(r, '_UI_DELIVERIES', {job_id: dict(runner_id='runner',device_id=PHONE,ui_claim_token='test')})
+    monkeypatch.setattr(r, 'SERVER', 'https://test.invalid')
+    http = Mock()
+    monkeypatch.setattr(r,'http_json',http)
+    for error in [TimeoutError('The read operation timed out'),r.urllib.error.HTTPError('url',403,'Forbidden',{},None)]:
+        monkeypatch.setattr(r.urllib.request,'urlopen',Mock(side_effect=error))
+        with pytest.raises(type(error)):
+            r.http_upload_report(path,path.name,job_id)
+    http.assert_not_called()

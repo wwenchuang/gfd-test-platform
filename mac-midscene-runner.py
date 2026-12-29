@@ -424,6 +424,15 @@ def http_upload_report(path, filename, job_id=""):
             raise
         print(f"Report direct upload HTTP {e.code}, switching to chunk upload")
         return http_upload_report_chunked(path, filename, job_id=job_id)
+    except (TimeoutError, urllib.error.URLError) as exc:
+        # A write timeout interrupted the body. A read timeout could instead
+        # mean the server already persisted the report. Never retry that here.
+        cause = getattr(exc, "reason", exc)
+        if not (context and isinstance(cause, TimeoutError)
+                and str(cause).lower() == "the write operation timed out"):
+            raise
+        print("Private UI report write timeout, switching to job-bound chunks")
+        return http_upload_report_chunked(path, filename, job_id=job_id)
 
 
 def http_upload_report_chunked(path, filename, chunk_size=256 * 1024, job_id=""):
