@@ -131,3 +131,43 @@ def test_scoped_daily_advice_preserves_failure(platform, case, step, error, hint
     a['platform'] = platform
     a['result']['stdout'] = a['result']['stdout'].replace(case, 'D01')
     assert not daily_diagnosis(a)
+
+
+def d42_failure(platform, step, reason):
+    total = 23 if platform == 'ios' else 24
+    return dict(platform=platform, status='failed', result={'stdout': (
+        '✘ 模型生成记录.yaml \n'
+        f'  ✘ D42 创作记录搜索命中、无结果、清空与重新进入 (task {step}/{total})\n'
+        f'  error:\n    ZXB_SEARCH {reason}\n')})
+
+
+@pytest.mark.parametrize('platform,step', [('ios', 5), ('android', 6)])
+def test_search_samples_block_only_before_search(platform, step):
+    a = d42_failure(platform, step, 'sample')
+    assert '对照' in entry_blocker(a) and is_preflight_blocked(a)
+    assert a['status'] == 'failed' and not daily_diagnosis(a)
+    original = a['result']['stdout']
+    for log in (original.replace('D42', 'D41'), original.replace('创作记录搜索', '别的搜索'),
+                original.replace('sample', 'sample other'), original + '✘ D07 other (task 5/12)\n',
+                'ZXB_SEARCH_CHECK start\n' + original):
+        a['result']['stdout'] = log
+        assert not is_preflight_blocked(a)
+    a['result']['stdout'] = original
+    a['result']['business_executed'] = True
+    assert not is_preflight_blocked(a)
+    assert not is_preflight_blocked(d42_failure(platform, step + 1, 'sample'))
+
+
+@pytest.mark.parametrize('platform,step,reason,hint', [
+    ('android', 8, 'mismatch', '过滤'), ('ios', 8, 'no_results', '命中'),
+    ('ios', 10, 'not_clear', '清空'), ('android', 12, 'lost_sample', '对照'),
+    ('android', 18, 'lost_sample', '对照'), ('ios', 23, 'lost_sample', '对照'),
+    ('ios', 7, 'order', '执行器')])
+def test_search_assertions_stay_failed(platform, step, reason, hint):
+    a = d42_failure(platform, step, reason)
+    assert hint in daily_diagnosis(a)
+    assert not is_preflight_blocked(a) and a['status'] == 'failed'
+    assert not daily_diagnosis(d42_failure(platform, 3, reason))
+    assert not daily_diagnosis(d42_failure(platform, step, reason + ' other'))
+    a['result']['stdout'] = a['result']['stdout'].replace('D42', 'D41')
+    assert not daily_diagnosis(a)

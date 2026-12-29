@@ -2,7 +2,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 
-from .ui_business_outcome import daily_diagnosis, entry_blocker, is_preflight_blocked
+from .ui_business_outcome import SEARCH_SAMPLE_HINT, SEARCH_TASK, daily_diagnosis, entry_blocker, is_preflight_blocked
 
 ZONE = timezone(timedelta(hours=8))
 RESULTS = {'passed': '通过', 'success': '通过', 'failed': '未通过', 'timeout': '超时',
@@ -45,6 +45,13 @@ _DAILY_EXPECTATIONS = {
 }
 
 
+_SEARCH_RECEIPTS = {
+    'ZXB_DAILY_CHECK D42 aiWaitFor 创作记录页面，搜索框显示搜索创作标题占位文字，列表同时有含「版」和不含「版」的记录'
+    '。只核对应用顶部搜索框和记录列表，忽略输入法候选、剪贴板建议和键盘字符。网络错误或内容不可辨认均不通过。',
+    'ZXB_SEARCH_CHECK start',
+}
+
+
 def _daily_expectation(name, attempt, fallback):
     rule = _DAILY_EXPECTATIONS.get(name.split()[0])
     if rule and rule[0] in name:
@@ -76,7 +83,11 @@ def build_presentation(snapshot):
         verdict = {'passed': '通过', 'failed': '未通过', 'incomplete': '未完成'}[outcome]
         conclusion = f'{scope}{verdict}。本报告仅记录{scope}结果，不能作为整版发布结论。'
     if blocked:
-        label = '启动受阻' if sum(bool(entry_blocker(a)) for a in attempts)==blocked else '预检受阻'
+        hints = [hint for a in attempts if (hint := entry_blocker(a))]
+        if SEARCH_SAMPLE_HINT in hints:
+            label = '数据受阻' if hints.count(SEARCH_SAMPLE_HINT) == blocked else '预检受阻'
+        else:
+            label = '启动受阻' if len(hints) == blocked else '预检受阻'
         conclusion = f'{label} {blocked} 次，业务执行 {len(executed)} 条。' + conclusion
     owner = str(snapshot.get('owner_display_name') or '未记录')
     coverage, environments, concerns, test_versions = [], [], [], []
@@ -92,11 +103,18 @@ def build_presentation(snapshot):
         scenario = str(meta.get('goal') or name + '（未填写独立场景说明）')
         expected = str(meta.get('expected') or '；'.join(attempt.get('expectations') or []) or '未填写')
         if snapshot.get('app_id') == 'com.kfb.model':
-            expected = _daily_expectation(name, attempt, expected)
+            if (name == SEARCH_TASK and attempt.get('platform') in ('ios', 'android')
+                    and _SEARCH_RECEIPTS.intersection(str((attempt.get('result') or {}).get('stdout') or '').splitlines())):
+                scenario = '以创作列表中含「版」和不含「版」的实际标题为对照，核对搜索、清空与重新进入。'
+                expected = ('搜索「版」命中原记录且可见结果标题均含「版」，搜索「9」显示无结果。'
+                            '两次清空和重新进入后搜索框均为空，原不含「版」的对照记录恢复显示。')
+            else:
+                expected = _daily_expectation(name, attempt, expected)
         result = RESULTS.get(attempt.get('status'), '状态待确认') if attempt.get('started_ns') else '未执行'
         if is_preflight_blocked(attempt):
             hint = entry_blocker(attempt)
-            result = ('启动受阻，' + hint) if hint else '预检阻塞，业务未执行'
+            label = '数据受阻' if hint == SEARCH_SAMPLE_HINT else '启动受阻'
+            result = (label + '，' + hint) if hint else '预检阻塞，业务未执行'
         attempt_no = int(attempt.get('attempt_no') or 1)
         platform = {'ios': '苹果系统', 'android': '安卓系统'}.get(attempt.get('platform'), '系统未记录')
         phone = str(device.get('label') or device.get('model') or '测试手机')

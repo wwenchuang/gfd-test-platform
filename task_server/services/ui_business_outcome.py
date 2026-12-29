@@ -33,6 +33,41 @@ _ENTRY_HINTS = {
 }
 
 
+SEARCH_TASK = 'D42 创作记录搜索命中、无结果、清空与重新进入'
+SEARCH_SAMPLE_HINT = '创作记录首屏未取得含「版」和不含「版」的两类对照记录，请核对测试数据和截图。'
+# These positions belong to the pinned Android and iOS flows only.
+_SEARCH_STEPS = {
+    'android': (24, 6, (8, 9), (12, 18, 19, 23, 24)),
+    'ios': (23, 5, (7, 8), (10, 17, 18, 22, 23)),
+}
+
+
+def _search_hint(attempt, text, step, error):
+    steps = _SEARCH_STEPS.get(attempt.get('platform'))
+    if not steps or len(step) > 2 or (attempt.get('metadata') or {}).get('task_name', SEARCH_TASK) != SEARCH_TASK:
+        return ''
+    total, start, filtered, restored = steps
+    header = re.escape(f'✘ {SEARCH_TASK} (task {step}/{total})')
+    if not re.search(rf'(?m)^[ \t]*{header}\s+error:\s*{re.escape(error)}[ \t]*\r?$', text):
+        return ''
+    step = int(step)
+    if step == start and error == 'ZXB_SEARCH sample':
+        if len(re.findall(r'(?m)^\s*✘ ', text)) == 1 and not re.search(r'(?m)^ZXB_SEARCH_CHECK ', text):
+            return SEARCH_SAMPLE_HINT
+    if step in filtered:
+        if error == 'ZXB_SEARCH mismatch':
+            return '搜索过滤结果与原列表不符，请核对原命中记录及所有可见标题是否含「版」。'
+        if error == 'ZXB_SEARCH no_results':
+            return '搜索「版」未取得有效命中，请核对列表加载状态和空结果提示。'
+    if step in restored and error == 'ZXB_SEARCH lost_sample':
+        return '清空搜索或重新进入后未找到原对照记录，请核对列表是否恢复。'
+    if step in (start, *restored) and error == 'ZXB_SEARCH not_clear':
+        return '未确认搜索框已清空且列表加载正常，请核对占位文字与页面状态。'
+    if step in (*filtered, *restored) and error == 'ZXB_SEARCH order':
+        return '执行器缺少搜索前的对照记录，无法比较本次结果。'
+    return ''
+
+
 def entry_blocker(attempt):
     """Classify only failed entry steps. Retain raw results and all assertion failures."""
     result = attempt.get('result')
@@ -63,6 +98,8 @@ def entry_blocker(attempt):
     if any(isinstance(s,dict) and s.get('status')=='passed'
            for s in (attempt.get('steps') or [])[int(step)-1:]):
         return ''
+    if case == 'D42' and message.splitlines()[0].strip() == 'ZXB_SEARCH sample':
+        return _search_hint(attempt, text, step, 'ZXB_SEARCH sample')
     if (case, step) == ('D44', '6'):
         first = message.splitlines()[0].strip()
         if first == 'ZXB_DATA_SAMPLE D44':
@@ -119,6 +156,8 @@ def daily_diagnosis(attempt):
         return ''
     case, step, error = failed[0].groups()
     platform = attempt.get('platform')
+    if case == 'D42' and error.startswith('ZXB_SEARCH ') and error.strip() != 'ZXB_SEARCH sample':
+        return _search_hint(attempt, log, step, error.strip())
     if (platform, case, step, error) == ('ios', 'D14', '8', 'ZXB_WECHAT_ALERT blocked'):
         return '微信小程序异常退出提示未能安全处理，文件选择和模型导入尚未验证。'
     if platform == 'android' and case in ('D46', 'D47', 'D58', 'D62') and error.startswith('ZXB_UNCONFIRMED '):

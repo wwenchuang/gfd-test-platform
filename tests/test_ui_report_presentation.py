@@ -231,3 +231,33 @@ def test_effective_expectations_match_case_app_and_exact_runner_receipt():
         data['app_id'] = 'com.kfb.model'
         item['metadata']['task_name'] = 'D41 收藏'
         assert '旧样本' in render()
+
+
+def test_search_comparison_receipt_replaces_only_current_search_context():
+    name = 'D42 创作记录搜索命中、无结果、清空与重新进入'
+    start = ('ZXB_DAILY_CHECK D42 aiWaitFor 创作记录页面，搜索框显示搜索创作标题占位文字，列表同时有含「版」和不含「版」的记录'
+             '。只核对应用顶部搜索框和记录列表，忽略输入法候选、剪贴板建议和键盘字符。网络错误或内容不可辨认均不通过。')
+    data = snapshot('failed')
+    item = data['attempts'][0]
+    item['metadata'].update(task_name=name, expected='UI自动化硬币', goal='搜索 UI自动化硬币')
+    for log in ('', 'prefix ' + start, start + ' suffix', 'ZXB_SEARCH_CHECK started'):
+        item['result']['stdout'] = log
+        assert 'UI自动化硬币' in presentation.render_markdown(presentation.build_presentation(data))
+    item['result']['stdout'] = start + f'\n  ✘ {name} (task 5/23)\n  error:\n    ZXB_SEARCH sample\n'
+    before = deepcopy(data)
+    view = presentation.build_presentation(data)
+    text = presentation.render_markdown(view)
+    assert view['blocked_count'] == 1 and view['failed_count'] == view['executed_cases'] == 0
+    assert view['conclusion_status'] == 'incomplete' and '数据受阻' in text
+    assert 'UI自动化硬币' not in text and 'ZXB_' not in text and '对照' in text
+    assert data == before
+    item['result']['stdout'] = f'ZXB_SEARCH_CHECK start\n  ✘ {name} (task 7/23)\n  error:\n    ZXB_SEARCH mismatch\n'
+    view = presentation.build_presentation(data)
+    text = presentation.render_markdown(view)
+    assert view['failed_count'] == 1 and view['conclusion_status'] == 'failed'
+    assert '过滤' in text and 'UI自动化硬币' not in text and '9' in view['coverage'][0]['expected']
+    data['app_id'] = 'other'
+    assert 'UI自动化硬币' in presentation.render_markdown(presentation.build_presentation(data))
+    data['app_id'] = 'com.kfb.model'
+    item['metadata']['task_name'] = name + ' 其他场景'
+    assert 'UI自动化硬币' in presentation.render_markdown(presentation.build_presentation(data))
