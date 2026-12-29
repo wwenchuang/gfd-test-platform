@@ -336,7 +336,10 @@ function searchPrompt(stage,prompt){
   const scope='。只核对应用顶部搜索框和记录列表，忽略输入法候选、剪贴板建议和键盘字符。网络错误或内容不可辨认均不通过。';
   if(stage==='start')return '创作记录页面，搜索框显示搜索创作标题占位文字，列表同时有含「版」和不含「版」的记录'+scope;
   if(stage==='filtered')return '搜索框仅有单字「版」，结果至少一条，所有可见结果标题都含「版」，无不含「版」的记录'+scope;
-  return prompt.replace(/(?:不含「版」字的)?「?UI自动化硬币」?(?:记录)?/, '不含「版」的原列表对照记录')+scope;
+  // Clearing removes the filter. A mixed list is expected. searchComparison
+  // independently checks the exact control sampled before the search.
+  const visible=prompt.replace(/(?:不含「版」字的)?「?UI自动化硬币」?(?:记录)?/, '创作记录');
+  return visible+'。列表中至少一条记录的标题不含「版」，其他标题可以含「版」。'+scope.slice(1);
 }
 function searchComparison(){
   let negative,positive;

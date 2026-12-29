@@ -59,3 +59,18 @@ test('D42 accepts a magnifier split from the exact placeholder, never extra sear
     await assert.rejects(bind(altered).agent.aiWaitFor(start),/not_clear/);
   }
 });
+
+test('D42 unfiltered views accept mixed names while OCR still proves the original negative returned',async()=>{
+  const androidBack='创作记录页顶部搜索框为空，显示「搜索创作标题」，下方按月份或今天分组展示创作记录，包含「UI自动化硬币」';
+  for(const prompt of [clear,after,back,androidBack]){
+    const {agent,seen}=bind(base,hits,base,list('别的记录','Q版小猫'));
+    await agent.aiWaitFor(start);
+    await agent.aiAssert(hit);
+    await agent.aiAssert(prompt);
+    assert.match(seen[2],/至少一条.*标题.*不含「版」/);
+    assert.match(seen[2],/其他标题可以含「版」/);
+    assert.doesNotMatch(seen[2],/硬币|小猫/);
+    if([back,androidBack].includes(prompt))assert.match(seen[2],/分组/);
+    await assert.rejects(agent.aiAssert(prompt),/lost_sample/);
+  }
+});
