@@ -200,32 +200,43 @@ def stage_complete(group, attempts, smoke=False):
     return not smoke or 2 * sum(a['status'] == 'passed' for a in attempts) >= len(group)
 
 
-def settled_nonprinting_stage(group, attempts, smoke=False):
-    """Allow isolated non-print runs to advance after a confirmed late stop.
-
-    Retain interrupted in results. Never relax smoke, case identity, submission
-    count, or the stop and lease checks for an unacknowledged action.
-    """
+def _same_nonprinting_group(group, attempts):
     if not group or any(not row.get('filename') or
                         Path(row['filename']).name.removeprefix('iOS-') == DRAGON for row in group):
         return False
-    if smoke:
-        return stage_complete(group, attempts, smoke=True)
     expected = {(row['case_id'], row['sha256']) for row in group}
     actual = {(a['case_id'], a['case_revision']) for a in attempts}
-    if expected != actual or len(expected) != len(group) or len(attempts) != len(group):
+    return (expected == actual and len(expected) == len(group) == len(attempts)
+            and len({r['case_id'] for r in group}) == len(group)
+            and all(a.get('attempt_no') == 1 for a in attempts))
+
+
+def _confirmed_late_stop(a):
+    return (a['status'] == 'interrupted' and a.get('block_code') == 'execution_ack_lost'
+            and a.get('stop_confirmed') == 1 and a.get('execution_settled') is True
+            and a.get('stop_pending') is False and a.get('job_sync_pending') == 0
+            and bool(a.get('job_id')) and 0 < (a.get('started_ns') or 0) < (a.get('finished_ns') or 0))
+
+
+def settled_nonprinting_stage(group, attempts, smoke=False):
+    """Keep the interruption visible. Only a confirmed late stop can advance."""
+    if not _same_nonprinting_group(group, attempts):
         return False
-    for a in attempts:
-        if a.get('attempt_no') != 1:
-            return False
-        if a['status'] in ('passed', 'failed'):
-            continue
-        if not (a['status'] == 'interrupted' and a.get('block_code') == 'execution_ack_lost'
-                and a.get('stop_confirmed') == 1 and a.get('execution_settled') is True
-                and a.get('stop_pending') is False and a.get('job_sync_pending') == 0
-                and a.get('job_id') and 0 < (a.get('started_ns') or 0) < (a.get('finished_ns') or 0)):
-            return False
-    return True
+    if smoke:
+        return stage_complete(group, attempts, smoke=True)
+    return all(a['status'] in ('passed', 'failed') or _confirmed_late_stop(a) for a in attempts)
+
+
+def has_interruptions(record):
+    return any('interrupted' in group.values() for group in record.get('outcomes', {}).values())
+
+
+def scheduled_group(record, group, stage):
+    # Manual runs, smoke and physical printing retain the original stop policy.
+    if (record.get('schedule_digest') and not record.get('manual_run_id') and
+            (stage in ('previews', '功能回归') or re.fullmatch(r'remaining(?:_[0-9]+)?', stage))):
+        return group
+    return None
 
 
 def trusted_actor():
@@ -299,16 +310,32 @@ def discard_unclaimed(batch_id):
         store._rollup(db, batch_id)
 
 
-def watch(batch_id, deadline, dragon=False):
+def watch(batch_id, deadline, dragon=False, resume_group=None):
     from task_server.services.ui_execution_service import get_ui_batch
+    waiting_since = None
     while True:
         batch = get_ui_batch(None, batch_id)
         if not batch:
             raise PermissionError('batch_unavailable')
         attempts = batch['case_attempts']
+        stops = [a for a in attempts if a['status'] in {'cancelled', 'interrupted', 'cancelling'}]
+        stopped = bool(stops)
+        if (stopped and resume_group and not dragon and _same_nonprinting_group(resume_group, attempts)
+                and all(a['status'] == 'interrupted' and a.get('block_code') == 'execution_ack_lost'
+                        and a.get('job_id') and a.get('started_ns') for a in stops)):
+            # The platform owns the queue and device lease. Never force release,
+            # synthesize a stop receipt or submit a replacement batch.
+            if all(_confirmed_late_stop(a) for a in stops):
+                stopped = False
+                waiting_since = None
+            else:
+                if waiting_since is None:
+                    waiting_since = time.monotonic()
+                if now() < deadline and time.monotonic() - waiting_since < 120:
+                    time.sleep(5)
+                    continue
         if batch['execution_settled']:
             return attempts
-        stopped = any(a['status'] in {'cancelled', 'interrupted', 'cancelling'} for a in attempts)
         # An unclaimed print must not sit in the ordinary queue with obsolete
         # preflight evidence. The YAML also checks the printer before the tap.
         stale_print = dragon and attempts[0]['status'] in {'queued', 'blocked'} and (
@@ -360,6 +387,8 @@ def run_stages(record, path, phases, deadline):
     for name, group in phases:
         key = 'daily-3d-' + record.get('manual_run_id', record['date']) + '-' + name
         previous = UiExecutionStore().find_idempotent(record['owner_id'], key)
+        if name == 'dragon' and has_interruptions(record) and not previous:
+            return 'skipped_print_after_interrupt'
         if previous:
             batch_id = resume_batch(previous, record, group)
         else:
@@ -404,9 +433,12 @@ def run_stages(record, path, phases, deadline):
         record['batches'][name] = batch_id
         record['status'] = 'monitoring_' + name
         write_record(path, record)
-        attempts = watch(batch_id, deadline, dragon=name == 'dragon')
+        resume = scheduled_group(record, group, name)
+        attempts = (watch(batch_id, deadline, resume_group=resume) if resume
+                    else watch(batch_id, deadline, dragon=name == 'dragon'))
         record.setdefault('outcomes', {})[name] = {a['case_id']:a['status'] for a in attempts}
-        if not stage_complete(group, attempts, smoke=name == 'smoke'):
+        completed = settled_nonprinting_stage if resume else stage_complete
+        if not completed(group, attempts, smoke=name == 'smoke'):
             return 'stopped_' + name
         if name == 'dragon' and attempts[0]['status'] == 'passed':
             try:
@@ -416,6 +448,8 @@ def run_stages(record, path, phases, deadline):
             if not receipt:
                 return 'dragon_receipt_unconfirmed'
             record['dragon_receipt'] = receipt
+    if has_interruptions(record):
+        return 'finished_with_interruptions'
     failed = any('failed' in outcomes.values() for outcomes in record['outcomes'].values())
     return 'finished_with_failures' if failed else 'passed'
 
@@ -424,6 +458,8 @@ def daily_card(record, rows, base):
     from task_server.services.ui_regression_card import regression_card
     status = record['status']
     reasons = {
+        'finished_with_interruptions': '非打印阶段已结束，中断用例未重跑',
+        'skipped_print_after_interrupt': '存在中断用例，已跳过实打',
         'passed': '全部通过', 'finished_with_failures': '存在失败用例',
         'skipped_printer_busy_or_unknown': '打印机忙或状态未确认，已跳过实打',
         'skipped_printer_status_unavailable': '打印机遥测不可用，已跳过实打',

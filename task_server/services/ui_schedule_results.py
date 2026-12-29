@@ -74,6 +74,10 @@ def _state(record):
         return 'error', '调度异常'
     if not record.get('final'):
         return 'running', '调度已开始，结果仍在更新'
+    if status == 'skipped_print_after_interrupt':
+        return 'stopped', '存在中断用例，已跳过实打'
+    if status in {'finished_with_interruptions', '存在中断用例，其他用例已执行'}:
+        return 'stopped', '存在中断用例，其他用例已执行'
     if status in {'passed', '已执行用例全部通过'}:
         return 'passed', ''
     if status in {'finished_with_failures', '存在失败用例'}:

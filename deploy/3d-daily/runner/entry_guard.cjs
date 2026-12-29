@@ -144,14 +144,20 @@ function historyControl(rows,menu){
 function recordCapture(event){
   process.stdout.write('ZXB_READ_RETRY '+JSON.stringify(event)+'\n');
 }
-function historyReader(capture,recognize,signal,clock=Date.now,diagnose=recordCapture){
+function historyReader(capture,recognize,signal,clock=Date.now,diagnose=recordCapture,recoverSlow=false){
   let sampledAt;
   const read=async()=>{
-    for(let i=0;i<2;i++){
+    let limit=2;
+    for(let i=0;i<limit;i++){
       signal?.throwIfAborted();
       const start=clock();
       let at=start, reason='capture';
-      const missed=kind=>diagnose({attempt:i+1,reason:kind,ms:clock()-start});
+      const missed=kind=>{
+        // A cold recognizer may finish after the screen changed. Discard
+        // its rows and take one last fresh sample, never a second action.
+        if(recoverSlow && i===1 && ['ocr_terminated','changed','slow'].includes(kind))limit=3;
+        diagnose({attempt:i+1,reason:kind,ms:clock()-start});
+      };
       try{
         const image=await capture();
         signal?.throwIfAborted();
@@ -170,7 +176,10 @@ function historyReader(capture,recognize,signal,clock=Date.now,diagnose=recordCa
         }
         sampledAt=at;
         return rows;
-      }catch(e){signal?.throwIfAborted();missed(reason);}
+      }catch(e){
+        signal?.throwIfAborted();
+        missed(reason==='ocr' && e?.killed && e.signal==='SIGTERM'?'ocr_terminated':reason);
+      }
     }
     throw Error('ZXB_ENTRY_BLOCKED capture');
   };
@@ -405,7 +414,7 @@ const journeyChecks={
   ]),
   D06:new Map([
     ['「模型文件」列表中只有一行完整文件名为「保龄球套装2.stl」或「保龄球套装2」，缩略图为单个带指孔的球，同一行完整显示 X、Y、Z 三轴尺寸各为 22 mm',
-     '「模型文件」列表中只有一行主名为「保龄球套装2」，缩略图为单个带指孔的球，三轴尺寸均为正数'],
+     '「模型文件」列表允许同时显示其他文件。主名完整等于「保龄球套装2」（可带 .stl）的匹配行必须唯一，该行缩略图为单个带指孔的球，同一行 X、Y、Z 三轴尺寸清晰且均为正数'],
     ['模型文件中刚核对的单球文件行，主名保龄球套装2，三轴各22mm且缩略图只有单个带指孔的球',
      '模型文件中唯一主名为保龄球套装2、缩略图只有单个带指孔的球的文件行，不能选择球瓶或整套'],
     ...['构建板只显示一个保龄球球体，没有球瓶。底部缩放为 100%，模型尺寸 X、Y、Z 各为22mm，三项必须清晰可读。',
@@ -464,6 +473,7 @@ function versionRow(rows){
   return values.length===1?values[0]:null;
 }
 // Wrap the existing navigation and per-case adapters, keeping every business step.
+const squareDetail='已进入单个广场作品详情，在主作品图或视频旁可见互动数据及可识别的作品说明或关联模型信息';
 function bindDaily(agent,key,guard,read,env){
   let first=true, leftEntry=false, recentName, compared=false;
   let recommended;
@@ -518,8 +528,9 @@ function bindDaily(agent,key,guard,read,env){
       const stage=checkSearch && method!=='aiTap' && searchStages.get(prompt);
       const next=stage ? searchPrompt(stage,prompt) : dailyPrompt(key,prompt,env.ZXB_INSTALLED_VERSION);
       if(next!==prompt)process.stdout.write('ZXB_DAILY_CHECK '+key+' '+method+' '+next+'\n');
+      const square=key==='D33' && method==='aiWaitFor' && next===squareDetail;
       const detail=method==='aiWaitFor' && typeof next==='string' &&
-        ((key==='D06' && next.includes('迷你保龄球套装')) ||
+        (square || (key==='D06' && next.includes('迷你保龄球套装')) ||
          (key==='D30' && next.startsWith('掐丝珐琅专区中')) ||
          (key==='D41' && next.startsWith('可爱套娃详情的打印分盘')));
       signal?.throwIfAborted();
@@ -561,6 +572,19 @@ function bindDaily(agent,key,guard,read,env){
         if(detail && /waitFor timeout/.test(error.message)){
           let state='unknown';
           try{state=pageState(await read(signal));}catch{signal?.throwIfAborted();}
+          // Only recheck a still-loading media view. Never reopen the card.
+          if(square && state==='loading'){
+            signal?.throwIfAborted();
+            process.stdout.write('ZXB_READ_RETRY D33 loading\n');
+            try{return await original(next,{...args[0],timeoutMs:8000},...args.slice(1));}
+            catch(retryError){
+              signal?.throwIfAborted();
+              if(!/waitFor timeout/.test(retryError.message))throw retryError;
+              error=retryError;
+              state=pageState(await read(signal));
+              signal?.throwIfAborted();
+            }
+          }
           if(state==='loading'||state==='error')throw Error('ZXB_PAGE_'+state.toUpperCase()+' '+key+' '+error.message);
         }
         throw error;
@@ -577,13 +601,13 @@ function bindDaily(agent,key,guard,read,env){
 }
 
 // Keep raw captures for freshness comparison and reports. Only resize the
-// second recognition input. Full-frame aspect ratio preserves normalized points.
-function entryRead(capture,recognize,signal,resize){
+// retried recognition inputs. Full-frame aspect ratio preserves normalized points.
+function entryRead(capture,recognize,signal,resize,recoverSlow=false){
   return historyReader(capture,async (image,retry)=>{
     const input=retry?await resize(image):image;
     signal?.throwIfAborted();
-    return recognize(input);
-  },signal);
+    return recognize(input,recoverSlow?[6500,11000,4200][retry]:6500);
+  },signal,Date.now,recordCapture,recoverSlow);
 }
 function protectDaily(agent,phone,platform,readText,sharp){
   const seen=new Set();
@@ -596,9 +620,10 @@ function protectDaily(agent,phone,platform,readText,sharp){
       .resize({width:750,withoutEnlargement:true}).png().toBuffer();
     return 'data:image/png;base64,'+smaller.toString('base64');
   };
-  const reader=signal=>entryRead(capture,image=>readText(image,6500),signal,resize);
+  const slowEntry=platform==='android' && ['D60','D62'].includes(process.env.ZXB_ENTRY_CASE);
+  const reader=(signal,startup=false)=>entryRead(capture,readText,signal,resize,slowEntry && startup);
   const guard=async(signal,first)=>{
-    const read=reader(signal);
+    const read=reader(signal,true);
     // The splash screen is not interactive. Never tap through it.
     let rows;
     for(let i=0;i<4;i++){

@@ -173,3 +173,124 @@ def test_bounded_preflight_refresh(daily, monkeypatch):
     assert not daily.refresh_preflight(lambda: unavailable, clock + daily.timedelta(seconds=42))['ready']
     assert sum(waits) <= 42
     assert daily.refresh_preflight(lambda: pytest.fail('outside window'), clock) is None
+
+
+def _late(row, **changes):
+    return dict(dict(case_id=row['case_id'], case_revision=row['sha256'], attempt_no=1,
+                     status='interrupted', block_code='execution_ack_lost',
+                     stop_confirmed=1, stop_pending=False, job_sync_pending=0, execution_settled=True,
+                     job_id='uib_original_1_1', started_ns=1, finished_ns=2), **changes)
+
+
+@pytest.mark.parametrize('pending', [True, False])
+def test_daily_keeps_unclaimed_in_original_batch_until_ack_settles(daily, monkeypatch, pending):
+    from task_server.services import ui_execution_service as svc
+    rows = [dict(case_id=str(n), sha256='a'*64, filename=f'{n}.yaml') for n in (1, 2)]
+    stopped = _late(rows[0])
+    waiting = _late(rows[0], stop_confirmed=0, execution_settled=False, stop_pending=True, finished_ns=0)
+    queued = dict(case_id='2', case_revision='a'*64, attempt_no=1, status='queued')
+    batches = [dict(execution_settled=False, case_attempts=[waiting if pending else stopped, queued]),
+               dict(execution_settled=True, case_attempts=[dict(stopped,job_sync_pending=1),dict(queued,status='passed')]),
+               dict(execution_settled=True, case_attempts=[stopped,dict(queued,status='passed')])]
+    def read(actor, bid):
+        assert bid == 'original'
+        return batches.pop(0)
+    monkeypatch.setattr(svc,'get_ui_batch',read)
+    monkeypatch.setattr(daily.time,'sleep',lambda _: None)
+    monkeypatch.setattr(daily,'discard_unclaimed',lambda *_: pytest.fail('lost the queue'))
+    result = daily.watch('original',daily.now()+daily.timedelta(minutes=5),resume_group=rows)
+    assert not batches and daily.settled_nonprinting_stage(rows,result)
+
+
+@pytest.mark.parametrize('bad', [dict(block_code='execution_connection_lost'),dict(status='cancelled'),
+                                 dict(case_revision='wrong'),dict(attempt_no=2)])
+def test_daily_rejects_other_stop_causes(daily,monkeypatch,bad):
+    from task_server.services import ui_execution_service as svc
+    row = dict(case_id='1',sha256='b'*64,filename='a.yaml')
+    attempt = _late(row,**bad)
+    discarded = []
+    monkeypatch.setattr(svc,'get_ui_batch',lambda *_: dict(execution_settled=False,case_attempts=[attempt]))
+    monkeypatch.setattr(daily,'discard_unclaimed',discarded.append)
+    monkeypatch.setattr(daily.time,'sleep',lambda _:pytest.fail('unexpected wait'))
+    daily.watch('original',daily.now()+daily.timedelta(minutes=5),resume_group=[row])
+    assert discarded == ['original']
+
+
+def test_daily_continues_previews_without_replaying_or_printing(daily,tmp_path,monkeypatch):
+    from task_server.services import ui_execution_store, ui_execution_service as svc,ui_schedule_results as results
+    target = dict(platform='android',runner_id='runner',device_id='phone')
+    phases = [(key,[dict(case_id=key,sha256='a'*64,filename=filename)]) for key,filename in
+              [('smoke',daily.SMOKE[0]),('remaining','a.yaml'),('previews',daily.MODEL_FUNCTIONS[0]),('dragon',daily.DRAGON)]]
+    record = dict(date='2026-12-29',schedule_digest='pinned',owner_id='owner',target=target,batches={})
+    seen = []
+    monkeypatch.setattr(ui_execution_store.UiExecutionStore,'__init__',lambda *_:None)
+    monkeypatch.setattr(ui_execution_store.UiExecutionStore,'find_idempotent',lambda self,owner,key:
+                        {'ui_batch_id':key.split('-')[-1]} if not key.endswith('dragon') else None)
+    monkeypatch.setattr(daily,'resume_batch',lambda prev,*_:prev['ui_batch_id'])
+    monkeypatch.setattr(svc,'create_ui_batch',lambda *_:pytest.fail('duplicate or physical print'))
+    def watch(bid,deadline,**kw):
+        seen.append(bid)
+        row = dict(phases)[bid][0]
+        if bid == 'remaining':
+            assert kw['resume_group']==[row]
+            return [_late(row)]
+        assert bid != 'smoke' or not kw.get('resume_group')
+        return [_late(row,status='passed')]
+    monkeypatch.setattr(daily,'watch',watch)
+    for _ in range(2):
+        status = daily.run_stages(record,tmp_path/'r.json',phases,daily.now()+daily.timedelta(hours=1))
+        assert status=='skipped_print_after_interrupt'
+    assert seen==['smoke','remaining','previews']*2
+    assert record['outcomes']['remaining']=={'remaining':'interrupted'}
+    assert results._state(dict(record,status=status,final=True))[0]=='stopped'
+    assert '中断' in results._state(dict(record,status=status,final=True))[1]
+
+
+def test_ios_confirmed_interruption_remains_visible(monkeypatch,tmp_path):
+    worker=load('nightly_ack',IOS)
+    row = dict(case_id='1',sha256='a'*64,filename='iOS-日常-D60.yaml')
+    record = dict(date='2026-12-29',owner_id='owner',schedule_digest='digest',batches={},outcomes={})
+    monkeypatch.setattr(worker,'UiExecutionStore',lambda: type('Store',(),{'find_idempotent':lambda *_: {'ui_batch_id':'old'}})())
+    monkeypatch.setattr(worker.daily,'resume_batch',lambda *_:'old')
+    def watch(bid,deadline,**kw):
+        assert kw['resume_group']==[row]
+        return [_late(row)]
+    monkeypatch.setattr(worker.daily,'watch',watch)
+    assert worker.dispatch(record,tmp_path/'r.json','功能回归',[row],worker.daily.now()) is None
+    assert worker.daily.has_interruptions(record)
+
+
+def test_late_stop_wait_has_deadline_and_does_not_confirm(daily,monkeypatch):
+    from task_server.services import ui_execution_service as svc
+    row = dict(case_id='1',sha256='a'*64,filename='a.yaml')
+    waiting = _late(row,stop_confirmed=0,execution_settled=False,stop_pending=True)
+    discarded = []
+    times = iter([0,1,121])
+    monkeypatch.setattr(svc,'get_ui_batch',lambda *_:dict(execution_settled=False,case_attempts=[waiting]))
+    monkeypatch.setattr(daily,'discard_unclaimed',discarded.append)
+    monkeypatch.setattr(daily.time,'sleep',lambda _:None)
+    monkeypatch.setattr(daily.time,'monotonic',lambda:next(times))
+    assert daily.watch('old',daily.now()+daily.timedelta(hours=1),resume_group=[row])==[waiting]
+    assert discarded==['old'] and not daily.settled_nonprinting_stage([row],[waiting])
+
+
+def test_ack_recovery_excludes_smoke_manual_and_print(daily):
+    r = dict(schedule_digest='v')
+    for label in ['dragon','smoke','冒烟','unknown']:
+        assert not daily.scheduled_group(r,['item'],label)
+    for label in ['remaining','remaining_2','previews','功能回归']:
+        assert not daily.scheduled_group(dict(r,manual_run_id='manual'),['item'],label)
+        assert daily.scheduled_group(r,['item'],label)==['item']
+
+
+def test_interruption_card_does_not_hide_failures_or_mark_missing_as_interrupted():
+    from task_server.services.ui_regression_card import regression_card
+    from task_server.services.ui_schedule_results import _state
+    record=dict(final=True,status='finished_with_interruptions',
+                outcomes={'remaining':{'a':'failed','b':'interrupted','c':'passed'}})
+    rows=[dict(case_id=k,filename=k+'.yaml') for k in 'abcd']
+    body=json.dumps(regression_card(record,rows,'android','存在中断',''),ensure_ascii=False)
+    for phrase in ['失败 1','中断 1','中断用例　b','未完成 1','通过 1']:
+        assert phrase in body
+    assert '全部通过' not in body
+    assert _state(record)[0]=='stopped'

@@ -72,10 +72,12 @@ def dispatch(record, path, label, group, deadline):
         bid = create_ui_batch(None, request, key)['ui_batch_id']
     record['batches'][label] = bid
     daily.write_record(path, record)
-    attempts = daily.watch(bid, deadline)
+    resume = daily.scheduled_group(record, group, label)
+    attempts = daily.watch(bid, deadline, resume_group=resume)
     record['outcomes'][label] = {a['case_id']: a['status'] for a in attempts}
     daily.write_record(path, record)
-    if not daily.stage_complete(group, attempts, smoke=label == '冒烟'):
+    completed = daily.settled_nonprinting_stage if resume else daily.stage_complete
+    if not completed(group, attempts, smoke=label == '冒烟'):
         return '冒烟未达继续条件' if label == '冒烟' else '部分用例未完成'
     return None
 
@@ -163,6 +165,8 @@ def main():
                     else:
                         failures = any('failed' in outcomes.values() for outcomes in record['outcomes'].values())
                         result = '存在失败用例' if failures else '已执行用例全部通过'
+                        if daily.has_interruptions(record):
+                            result = '存在中断用例，其他用例已执行'
                 except Exception as error:
                     result = record.get('selection_error') or '调度异常'
                     record['error'] = type(error).__name__ + ': ' + str(getattr(error, 'code', ''))

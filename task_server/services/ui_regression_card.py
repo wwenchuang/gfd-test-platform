@@ -42,7 +42,8 @@ def regression_card(record, rows, platform, reason, base):
     failed = [label(r) for r in active if outcomes.get(r['case_id']) == 'failed']
     deferred = [label(r) for r in rows if r.get('deferred')]
     passed = sum(outcomes.get(r['case_id']) == 'passed' for r in active)
-    missing = len(active) - passed - len(failed)
+    interrupted = [label(r) for r in active if outcomes.get(r['case_id']) == 'interrupted']
+    missing = len(active) - passed - len(failed) - len(interrupted)
     success = record.get('status') in ('passed', '已执行用例全部通过')
     if failed:
         verdict, color = f'{len(failed)} 条失败', 'red'
@@ -62,10 +63,13 @@ def regression_card(record, rows, platform, reason, base):
     kind = '手动回归' if record.get('manual_run_id') else '定时回归'
     elements = [_line(f'{device}  ｜  {kind}\n{stamp} 北京时间'),
                 {'tag':'hr'}, _line(f'计划 {len(rows)} 条　通过 {passed}　失败 {len(failed)}'
+                                   + (f'　中断 {len(interrupted)}' if interrupted else '')
                                    + (f'　暂缓 {len(deferred)}' if deferred else '')
                                    + (f'　未完成 {missing}' if missing else ''))]
     if failed:
         elements.append(_line('失败用例　' + '、'.join(failed)))
+    if interrupted:
+        elements.append(_line('中断用例　' + '、'.join(interrupted)))
     if not success and reason not in ('存在失败用例', 'finished_with_failures'):
         elements.append(_line(reason))
     if record.get('blockers'):
