@@ -151,3 +151,34 @@ def test_private_report_never_falls_back_after_auth_failure_or_uncertain_read(tm
         with pytest.raises(type(error)):
             r.http_upload_report(path,path.name,job_id)
     http.assert_not_called()
+
+
+@pytest.mark.parametrize('failure', [False,True])
+def test_private_upload_progress_stops_before_report_callback(monkeypatch, tmp_path, failure):
+    from test_ui_runner_events import job
+    runner = r
+    monkeypatch.setattr(runner, "_UI_DELIVERIES", {})
+    import threading
+    runner.initialize_ui_delivery(job(runner))
+    path = tmp_path/'slow.html'
+    path.write_text('report')
+    seen = threading.Event()
+    events = []
+    def send(method, url, body, **options):
+        assert body['ui_claim_token'] == 'secret'
+        events.append((url.split('/')[-1],body['ui_event_sequence']))
+        seen.set()
+        return {'ok':True}
+    def upload(*args, **kwargs):
+        assert seen.wait(1)
+        if failure:
+            raise TimeoutError('timeout')
+        return 'url'
+    monkeypatch.setattr(runner,'http_json_retry',send)
+    monkeypatch.setattr(runner,'http_upload_report',upload)
+    monkeypatch.setattr(runner,'UPLOAD_PROGRESS_INTERVAL',0.01)
+    result = runner.upload_report_before_result('uib_test_1_1',path,'slow.html')
+    assert result == (('','timeout') if failure else ('url',''))
+    assert events[0] == ('progress',1)
+    assert events[-1][0] == ('progress' if failure else 'report-ready')
+    assert not any(t.name=='upload-progress-uib_test_1_1' for t in threading.enumerate())

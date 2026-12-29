@@ -298,3 +298,22 @@ def test_daily_notice_one_attempt(daily, tmp_path, reply, expected):
     daily.deliver_daily(json.loads(path.read_text()), path, cases(daily), send)
     assert len(calls) == 1
     assert json.loads(path.read_text())['feishu']['status'] == expected
+
+
+def test_ack_lost_requires_settled_nonprinting_run(daily):
+    group = cases(daily,1)[1:2]
+    item = dict(case_id=group[0]['case_id'],case_revision=group[0]['sha256'],attempt_no=1,
+                status='interrupted',block_code='execution_ack_lost',stop_confirmed=1,
+                stop_pending=False,execution_settled=True,job_sync_pending=0,
+                started_ns=1,finished_ns=2,job_id='uib_test_1_1')
+    check = daily.settled_nonprinting_stage
+    assert check(group,[item])
+    assert not daily.stage_complete(group,[item])
+    assert not check(group,[item],smoke=True)
+    assert not check([dict(group[0],filename=daily.DRAGON)],[item])
+    for k,v in [('stop_confirmed',0),('execution_settled',False),('stop_pending',True),
+                ('block_code','execution_connection_lost'),('job_sync_pending',1),
+                ('attempt_no',2),('case_revision','old'),('finished_ns',0),('job_id','')]:
+        assert not check(group,[dict(item,**{k:v})])
+    assert not check(group,[item,item])
+    assert not check(group,[])

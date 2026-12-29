@@ -200,6 +200,34 @@ def stage_complete(group, attempts, smoke=False):
     return not smoke or 2 * sum(a['status'] == 'passed' for a in attempts) >= len(group)
 
 
+def settled_nonprinting_stage(group, attempts, smoke=False):
+    """Allow isolated non-print runs to advance after a confirmed late stop.
+
+    Retain interrupted in results. Never relax smoke, case identity, submission
+    count, or the stop and lease checks for an unacknowledged action.
+    """
+    if not group or any(not row.get('filename') or
+                        Path(row['filename']).name.removeprefix('iOS-') == DRAGON for row in group):
+        return False
+    if smoke:
+        return stage_complete(group, attempts, smoke=True)
+    expected = {(row['case_id'], row['sha256']) for row in group}
+    actual = {(a['case_id'], a['case_revision']) for a in attempts}
+    if expected != actual or len(expected) != len(group) or len(attempts) != len(group):
+        return False
+    for a in attempts:
+        if a.get('attempt_no') != 1:
+            return False
+        if a['status'] in ('passed', 'failed'):
+            continue
+        if not (a['status'] == 'interrupted' and a.get('block_code') == 'execution_ack_lost'
+                and a.get('stop_confirmed') == 1 and a.get('execution_settled') is True
+                and a.get('stop_pending') is False and a.get('job_sync_pending') == 0
+                and a.get('job_id') and 0 < (a.get('started_ns') or 0) < (a.get('finished_ns') or 0)):
+            return False
+    return True
+
+
 def trusted_actor():
     from task_server.services.operation_attribution import actor_from_trusted_username
     actor = actor_from_trusted_username(os.getenv('MIDSCENE_3D_DAILY_USERNAME'))

@@ -550,11 +550,41 @@ def post_job_report_ready(job_id, report_url="", local_report_path="", report_up
     }), timeout=60, attempts=3, label="报告回传")
 
 
+UPLOAD_PROGRESS_INTERVAL = 15
+
+
+def upload_with_ui_progress(job_id, report_path, report_name):
+    """Keep an active claim visible during a slow upload, never during outbox replay."""
+    def upload():
+        return http_upload_report(Path(report_path), report_name, job_id=job_id)
+
+    if not _UI_DELIVERIES.get(job_id, {}).get("ui_claim_token"):
+        return upload()
+    done = threading.Event()
+
+    def progress():
+        # A wedged transfer must still reach the server's normal lost-ACK protection.
+        deadline = time.monotonic() + 600
+        while not done.wait(UPLOAD_PROGRESS_INTERVAL) and time.monotonic() < deadline:
+            ack = post_job_progress(job_id, {"message": "正在回传测试报告", "progress": 96})
+            if ack and ack.get("ignored") == "terminal_job":
+                return
+
+    worker = threading.Thread(target=progress, name="upload-progress-" + job_id, daemon=True)
+    worker.start()
+    try:
+        return upload()
+    finally:
+        done.set()
+        # Do not race the report-ready and terminal events for the next sequence.
+        worker.join()
+
+
 def upload_report_before_result(job_id, report_path, report_name):
     if not report_path or not report_name:
         return "", ""
     try:
-        report_url = http_upload_report(Path(report_path), report_name, job_id=job_id)
+        report_url = upload_with_ui_progress(job_id, report_path, report_name)
         print(f"Uploaded report before result callback: {report_url}")
         try:
             post_job_report_ready(job_id, report_url, str(report_path), "")

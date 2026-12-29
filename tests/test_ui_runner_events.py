@@ -37,6 +37,7 @@ def test_cancel_ack_prevents_starting_cli(runner, monkeypatch, tmp_path):
     monkeypatch.setattr(runner,'post_job_progress',lambda *a:{'ignored':'terminal_job'})
     monkeypatch.setattr(runner,'resolve_command',lambda *a:'midscene')
     monkeypatch.setattr(runner.subprocess,'Popen',lambda *a,**kw:pytest.fail('CLI started after cancel'))
+    (tmp_path/'test.yaml').write_text('tasks: []')
     result = runner.execute_midscene('uib_test_1_1',tmp_path,tmp_path/'test.yaml',['task'],'selected')
     assert result['status'] == 'cancelled'
 
@@ -98,10 +99,14 @@ def test_running_cli_is_actually_stopped_after_cancel(runner,monkeypatch,tmp_pat
     monkeypatch.setattr(runner.subprocess,'Popen',popen)
     monkeypatch.setattr(runner,'resolve_command',lambda *a:sys.executable)
     monkeypatch.setattr(runner,'post_job_progress',progress)
+    cli_input = script
     if hasattr(runner,'execution_command'):
         monkeypatch.setattr(runner,'execution_command',lambda *a:[sys.executable,str(script)])
-    result = runner.execute_midscene('uib_test_1_1',tmp_path,script,['task'],'selected')
-    assert result['status'] == 'cancelled'
+        # The production CLI validates its YAML separately from the executable.
+        cli_input = tmp_path/'test.yaml'
+        cli_input.write_text('tasks: []')
+    result = runner.execute_midscene('uib_test_1_1',tmp_path,cli_input,['task'],'selected')
+    assert result['status'] == 'cancelled',result.get('stderr')
     assert processes[0].poll() is not None
     assert runner._UI_DELIVERIES['uib_test_1_1']['stopped'] is True
 
