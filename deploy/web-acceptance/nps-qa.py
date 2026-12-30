@@ -125,10 +125,16 @@ def main():
         print('Receipt already exists. Refusing to repeat the run.', file=sys.stderr)
         return 2
     phone = getpass.getpass('QA test account: ')
+    mask = os.environ.get('MIDSCENE_NPS_EXPECTED_MASK', '')
+    if mask and (not re.fullmatch(r'1[3-9][0-9]{9}', phone)
+                 or phone[:3] + '****' + phone[-4:] != mask):
+        p.error('QA account does not match the test plan')
+    label = os.environ.get('MIDSCENE_NPS_RUN_LABEL', 'QA-NPS-'+uuid.uuid4().hex[:8])
+    if not re.fullmatch(r'QA-NPS-[a-f0-9]{8}', label):
+        p.error('invalid QA sample batch')
     code = getpass.getpass('QA verification code: ')
     if not re.fullmatch(r'1\d{10}', phone) or not re.fullmatch(r'\d{4,8}', code):
         p.error('invalid input')
-    label='QA-NPS-'+uuid.uuid4().hex[:8]
     sessions={k:uuid.uuid4().hex for k in ('phone','tablet')}
     seen=set()
     smoke=[]

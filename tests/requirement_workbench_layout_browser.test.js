@@ -2986,3 +2986,155 @@ test('先查找再选择同名需求时，说明只发给选定的版本', async
   assert.deepEqual(bodies,[{command:'配送',lookup_design:true},
     {command:'https://project.feishu.cn/test/story/detail/456',version_case_design:'51',test_note:'测试账号 138****1234,本轮免运费'}]);
 });
+
+function npsTask(flow) {
+  const phone = 'uib_' + '3'.repeat(32), tablet = 'uib_' + '4'.repeat(32);
+  return {id:'c'.repeat(64),title:'NPS+问卷调研（APP、Pad）',status:'auto_smoke_submitted',
+    intent:'run_tests',auto_targets:[{label:'iPhone',batches:[phone]}, {label:'Android 平板',batches:[tablet]}],
+    smoke_results:{[phone]:'passed',[tablet]:'preflight_blocked'},nps_flow:flow};
+}
+
+test('NPS flow on a narrow workbench separates device, API and PC evidence and resumes only PC', async t => {
+  const job = npsTask({revision:0,api:'not_started',pc:'pending',can_edit:true,can_import:false});
+  const {page} = await open(t,{width:375, pendingDesign:job,search:'?workbench_view=home&requirement_command='+job.id});
+  const card = page.getByRole('region',{name:'NPS 联测'});
+  const button = name => card.getByRole('button',{name,exact:true});
+  const sent = [];
+  await page.evaluate(() => Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>window.copied=value}}));
+  await page.route('**/api/platform/requirement-design/command/nps-flow',async route=>{
+    sent.push(route.request().postDataJSON());
+    Object.assign(job.nps_flow, [
+      {revision:1,api:'queued',pc:'pending'},
+      {revision:5,pc:'deferred'},
+      {revision:6,pc:'queued'}
+    ][sent.length-1]);
+    await route.fulfill({json:{ok:true,nps_flow:job.nps_flow}});
+  });
+  await card.waitFor();
+  assert.match(await card.innerText(),/iPhone.*通过/);
+  assert.match(await card.innerText(),/Android 平板.*预检受阻/);
+  assert.match(await card.innerText(),/22 笔/);
+  assert.equal(sent.length,0);
+  await button('预约接口与后台').click();
+  await button('复制本机命令').click();
+  const command = 'node deploy/web-acceptance/nps-workbench.cjs ' + job.id;
+  assert.equal(await page.evaluate(()=>window.copied), command);
+  assert.equal(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+  Object.assign(job.nps_flow,{revision:4,api:'recorded',pc:'login_required',
+    api_result:{batch:'QA-NPS-1234abcd',count:22,phone:8,tablet:14,questions:11}});
+  await button('刷新联测').click();
+  await card.getByText('待登录',{exact:true}).waitFor();
+  assert.match(await card.innerText(),/手机 8.*平板 14/);
+  await button('暂缓后台核对').click();
+  await card.getByText('已暂缓',{exact:true}).waitFor();
+  await button('仅补测后台').click();
+  await button('复制本机命令').click();
+  assert.equal(await page.evaluate(()=>window.copied),command+' --pc-only');
+  assert.deepEqual(sent,[{id:job.id,action:'queue',revision:0},
+    {id:job.id,action:'defer',revision:4},{id:job.id,action:'resume',revision:5}]);
+  Object.assign(job.nps_flow,{revision:8,pc:'passed',pc_result:{status:'passed',passed:87,failed:0,blocked:0,matched:22}});
+  await button('刷新联测').click();
+  await card.getByText(/通过 87/).waitFor();
+  assert.match(await card.innerText(),/预检受阻/);
+  assert.equal(await button('预约接口与后台').count(),0);
+  assert.equal(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+});
+
+test('NPS flow ignores a stale response, hides commands without permission and never infers eligibility from title', async t => {
+  const job = npsTask({revision:1,api:'not_started',pc:'pending',can_edit:false,can_import:false});
+  const {page} = await open(t,{pendingDesign:job,search:'?workbench_view=home&requirement_command='+job.id});
+  const card = page.getByRole('region',{name:'NPS 联测'});
+  await card.waitFor();
+  assert.deepEqual(await card.getByRole('button').allTextContents(),['刷新联测']);
+  Object.assign(job.nps_flow,{can_edit:true,can_import:true});
+  await card.getByRole('button',{name:'刷新联测'}).click();
+  await card.getByText(/--import/).waitFor({state:'attached'});
+  assert.equal(await card.getByRole('button',{name:'预约接口与后台'}).count(),0);
+  Object.assign(job.nps_flow,{can_import:false});
+  await card.getByRole('button',{name:'刷新联测'}).click();
+  const path = '**/api/platform/requirement-design/command/nps-flow';
+  await page.route('**/api/platform/requirement-design/command',route=>route.fulfill({
+    json:{ok:true,status:'smoke_already_completed',title:'线盒'}
+  }));
+  let answer;
+  const hold = new Promise(resolve=>answer=resolve);
+  await page.route(path,async route=>{
+    await hold;
+    await route.fulfill({json:{ok:true,nps_flow:{...job.nps_flow,api:'queued',revision:2}}});
+  });
+  await Promise.all([page.waitForRequest(path),card.getByRole('button',{name:'预约接口与后台'}).click()]);
+  await page.getByRole('textbox',{name:'输入需求测试指令'}).fill('帮我测一下多色线盒');
+  answer();
+  await page.getByRole('button',{name:'提交指令'}).click();
+  await page.getByText(/飞书冒烟节点已结束/).waitFor();
+  assert.equal(await card.count(),0);
+  delete job.nps_flow;
+  await page.goto(origin+'/task-manager.html?workbench_view=home&requirement_command='+job.id);
+  await page.getByRole('link',{name:/查看本次冒烟批次/}).first().waitFor();
+  assert.equal(await card.count(),0);
+});
+
+test('NPS flow never repeats an unconfirmed write and recovers via read-only refresh', async t => {
+  const job = npsTask({revision:2,api:'not_started',pc:'pending',can_edit:true,can_import:false});
+  const {page} = await open(t,{pendingDesign:job,search:'?workbench_view=home&requirement_command='+job.id});
+  const card = page.getByRole('region',{name:'NPS 联测'});
+  const sent = [];
+  await page.route('**/api/platform/requirement-design/command/nps-flow',async route=>{
+    sent.push(route.request().postDataJSON());
+    Object.assign(job.nps_flow,{revision:4,api:'running',pc:'pending'});
+    await route.fulfill({status:409,json:{ok:false}});
+  });
+  const queue = card.getByRole('button',{name:'预约接口与后台'});
+  await queue.click();
+  await card.getByText(/操作未确认/).waitFor();
+  assert.ok(await queue.isDisabled());
+  await card.getByRole('button',{name:'刷新联测'}).click();
+  await card.getByText('执行中',{exact:true}).waitFor();
+  assert.equal(await queue.count(),0);
+  assert.equal(await card.getByText(/命令/).count(),0);
+  Object.assign(job.nps_flow,{revision:5,api:'attention'});
+  await card.getByRole('button',{name:'刷新联测'}).click();
+  await card.getByText(/恢复已有完整回执/).waitFor();
+  await page.evaluate(()=>Object.defineProperty(navigator,'clipboard',{value:undefined}));
+  await card.getByRole('button',{name:'复制本机命令'}).click();
+  await card.getByText(/手动复制/).waitFor();
+  assert.equal(await card.locator('details[open] code').innerText(),'node deploy/web-acceptance/nps-workbench.cjs '+job.id);
+  assert.equal(await queue.count(),0);
+  assert.deepEqual(sent,[{id:job.id,action:'queue',revision:2}]);
+});
+
+test('NPS flow separates assisted history from smoke, describes stale totals and splits samples by client', async t => {
+  const job = npsTask({revision:11,api:'recorded',pc:'passed',can_edit:false,can_import:false,
+    api_result:{batch:'QA-NPS-1234abcd',count:22,phone:8,tablet:14,questions:11},
+    pc_result:{status:'passed',passed:87,failed:0,blocked:0,matched:22},
+    history:{at:'2026-12-30',pc_runs:2,pc_passed:87,refresh:{before:58,after:59},export_matched:22,drilldowns:5,
+      checks:[1,2].map(i=>({finished:1798619601906+i,result:{passed:87},
+        details:[{key:'api_sample_matches',actual:[22],expected:[22],status:'passed'}]})),
+      mobile:['华为 P40 Pro','iPhone 13','荣耀平板','iPad A16'].map((device,i)=>({
+        device,edition:i<2?'手机':'平板',score:i?i+6:null,action:i?'submit':'close',at:'2026-12-30 16:30:59'
+      }))},
+    samples:Array.from({length:22},(_,i)=>({sample:'QA-NPS-1234abcd-'+String(i+1).padStart(2,'0'),
+      client:i<8?'phone':'tablet',scene:i<8?'stamp_home':'graffiti_edit',score:8,
+      feature:i<8?'stamp':'graffiti',tag:'测试标签',version:'2.1.0'}))});
+  const {page} = await open(t,{width:375,pendingDesign:job,search:'?workbench_view=home&requirement_command='+job.id});
+  const card = page.getByRole('region',{name:'NPS 联测'});
+  await card.waitFor();
+  assert.equal(await card.locator('details[open]').count(),0);
+  await card.locator('summary').filter({hasText:'协助核验'}).click();
+  const text = await card.innerText();
+  assert.match(text,/3 次提交.*1 次关闭/);
+  assert.match(text,/华为 P40 Pro.*关闭/);
+  assert.match(text,/iPad A16.*提交.*9 分/);
+  assert.match(text,/2 次.*通过 87 项/);
+  assert.match(text,/58.*刷新.*59/);
+  assert.match(text,/导出.*22.*下钻.*5/);
+  await card.locator('summary').filter({hasText:'第 2 次后台核验'}).click();
+  assert.match(await card.innerText(),/实际 22.*预期 22/);
+  assert.match(text,/Android 平板.*预检受阻/);
+  await card.locator('summary').filter({hasText:'接口明细'}).click();
+  await card.getByText(/QA-NPS-1234abcd-22/).waitFor();
+  const rows = await card.innerText();
+  assert.match(rows,/手机.*印章主页.*8 分/);
+  assert.match(rows,/平板.*涂鸦编辑页.*8 分/);
+  assert.equal(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+});

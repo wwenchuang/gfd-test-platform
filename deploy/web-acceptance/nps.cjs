@@ -107,10 +107,28 @@ async function ready(page) {
     return summary.shown>0 && summary.valid>0;
   } catch {return false}
 }
+// The workbench stores a read-only projection of a validated QA batch. Never
+// synthesize authentication events or save these rows as an original receipt.
+function checkedSamples(rows,batch) {
+  const field = name=>/^[a-z_]{1,32}$/.test(name) && typeof name==='string';
+  if (!/^QA-NPS-[a-f0-9]{8}$/.test(batch) || !Array.isArray(rows) || rows.length!==22 ||
+      rows.some((s,i)=>!s || Object.keys(s).sort().join(' ')!=='action client feature sample scene score tag version' ||
+        s.sample!==batch+'-'+String(i+1).padStart(2,'0') || !['phone','tablet'].includes(s.client) ||
+        !field(s.scene) || !field(s.feature) || s.action!=='submit' ||
+        !Number.isInteger(s.score) || s.score<1 || s.score>10 ||
+        typeof s.version!=='string' || !/^\d{1,8}$/.test(s.version) ||
+        typeof s.tag!=='string' || !s.tag.trim() || s.tag.length>40 || /\d{7}|[\r\n@]|https?:|Bearer /i.test(s.tag)) ||
+      new Set(rows.map(s=>s.client+'/'+s.scene)).size!==21 || new Set(rows.map(s=>s.feature)).size!==11 ||
+      rows.filter(s=>s.client==='phone').length!==8 ||
+      rows.filter(s=>s.client==='phone' && s.scene==='stamp_home').length!==2)
+    throw Error('invalid_sample_projection');
+  return rows;
+}
 const sockets=new WeakMap();
-async function run(page,{keyword='',userId='',sampleReceipt=''}={}) {
+async function run(page,{keyword='',userId='',sampleReceipt='',samples}={}) {
   const at=Date.now();
-  const watch=monitor(samplesFromFile(sampleReceipt));
+  if (samples!==undefined && sampleReceipt) throw Error('ambiguous_receipt');
+  const watch=monitor(samples===undefined ? samplesFromFile(sampleReceipt) : checkedSamples(samples,keyword));
   let denied=0,active=true,routeInstalled=false;
   const pending=new Set();
   let series={};
@@ -178,7 +196,7 @@ async function run(page,{keyword='',userId='',sampleReceipt=''}={}) {
   }
   return {version:1,requirement_id:'7227905793',at,finished:Date.now(),...watch.report(result,denied)};
 }
-module.exports={run,classify,monitor};
+module.exports={run,classify,monitor,checkedSamples};
 
 async function main() {
   const {chromium}=require('playwright');

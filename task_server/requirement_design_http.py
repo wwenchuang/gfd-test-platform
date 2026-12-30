@@ -302,9 +302,30 @@ def register_routes(route_get,route_post):
             receipt = command_view(owner, username, qs['id'])
             if receipt.get('status') == 'auto_smoke_submitted':
                 from task_server.services.requirement_auto_smoke import current_results
-                return current_results(current_actor(), receipt)
+                from task_server.services import nps_flow
+                return nps_flow.decorate(owner, username, current_results(current_actor(), receipt))
             return receipt
         _serve(handler, status)
+
+    @route_get(BASE + '/command/nps-flow')
+    def nps_progress(handler, qs):
+        def read(owner, username):
+            from task_server.services import nps_flow
+            _params(qs, ('id',))
+            return dict(nps_flow=nps_flow.access(owner, username, qs['id']))
+        _serve(handler, read)
+
+    @route_post(BASE + '/command/nps-flow')
+    def nps_record(handler, qs):
+        def record(owner, username):
+            from task_server.services import nps_flow
+            _params(qs, ())
+            if int(getattr(handler, 'headers', {}).get('Content-Length', 0)) > 65536:
+                raise ValueError('回执超过大小限制')
+            body = handler._body()
+            _params(body, ('id', 'revision', 'action'), ('claim','evidence'))
+            return dict(nps_flow=nps_flow.access(owner, username, body['id'], body))
+        _serve(handler, record)
 
     @route_get(BASE + '/command/waiting')
     def waiting_commands(handler, qs):

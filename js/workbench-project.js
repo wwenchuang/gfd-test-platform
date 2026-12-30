@@ -1762,6 +1762,9 @@ window.WorkbenchProject = (() => {
       page.scrollTop = 0;
       if (!open) page.dispatchEvent(new Event('workbench:overview'));
     };
+    const smokeLabels = {queued:'排队中',running:'执行中',blocked:'等待执行条件',preflight_blocked:'预检受阻 · 业务未执行',settling:'正在核对执行结果',
+      cancelling:'正在停止',passed:'通过',failed:'未通过',cancelled:'已取消',interrupted:'已中断',
+      timeout:'超时',skipped:'未执行',unknown:'结果暂时无法核对'};
     const coverageKey = result => {
       if (result.status === 'prd_design_coverage_pending') return JSON.stringify([result.id,
         result.pause_control?.action, result.design?.design_id, result.design_experience, result.design_gap_revision, result.can_check_saved_gaps, result.coverage_review_findings, result.review_gaps, result.coverage_review, result.design_sync_coverage]);
@@ -2574,6 +2577,17 @@ window.WorkbenchProject = (() => {
         };
       }
       if (result.status === 'command_paused') return;
+      if (!restricted && canApi && !result.preview && result.nps_flow) {
+        const ticket = generation;
+        window.NpsFlow?.attach(links, result, {
+          smokeLabels, request:apiRequest, current:() => current() && generation === ticket,
+          refresh:flow => {
+            // Invalidate an older GET still in flight when a local queue action returns.
+            coverageRenderKey = undefined;
+            return poll(result.id, ++generation, flow && {...result, nps_flow:flow});
+          },
+        });
+      }
       if (!restricted && !notice && (result.auto_targets || result.smoke_history)) {
         const box = line(links, '', 'section');
         box.style.cssText = 'grid-column:1/-1;display:grid;gap:10px;padding:16px;background:#f6fafa;border:1px solid #d5e4e3;border-radius:12px;overflow-wrap:anywhere';
@@ -2652,10 +2666,7 @@ window.WorkbenchProject = (() => {
             if (!/^uib_[a-f0-9]{32}$/.test(id)) continue;
             history.delete(id);
             const status = result.smoke_results?.[id];
-            const labels = {queued:'排队中',running:'执行中',blocked:'等待执行条件',preflight_blocked:'预检受阻 · 业务未执行',settling:'正在核对执行结果',
-              cancelling:'正在停止',passed:'通过',failed:'未通过',cancelled:'已取消',interrupted:'已中断',
-              timeout:'超时',skipped:'未执行',unknown:'结果暂时无法核对'};
-            line(item, labels[status] || '已下发，等待结果', 'strong');
+            line(item, smokeLabels[status] || '已下发，等待结果', 'strong');
             if (result.smoke_notes?.[id]) line(item, result.smoke_notes[id], 'span');
             line(item, '查看本次冒烟批次 ' + id.slice(-8), 'a').href = '?ui_batch=' + id;
           }
