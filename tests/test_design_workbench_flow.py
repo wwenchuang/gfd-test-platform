@@ -630,3 +630,112 @@ def test_title_fallback_never_replaces_protected_document_or_other_story(monkeyp
     monkeypatch.setattr(materials.feishu_wiki_acceptance,'read_wiki_material',denied)
     with pytest.raises(ValueError, match='prd_document_blocked'):
         materials.document_material(cfg,item)
+
+
+@pytest.fixture
+def waiting_assigned_prd(tmp_path, monkeypatch):
+    docs = materials.feishu_wiki_acceptance
+    monkeypatch.setattr(designs, '_root', lambda: tmp_path)
+    monkeypatch.setenv('MIDSCENE_FEISHU_DOCS_HOST', 'team.feishu.cn')
+    monkeypatch.setenv('MIDSCENE_FEISHU_DOCS_IDENTITY', 'user')
+    monkeypatch.setenv('MIDSCENE_FEISHU_DOCS_USER_DOCUMENTS', '')
+    item = story()
+    item['fields'].pop()
+    item['fields'][1]['field_value'] = 'https://team.feishu.cn/docx/TaskPrd'
+    monkeypatch.setattr(flow.project, 'project_headers', lambda: {'X-USER-KEY': 'me'})
+    monkeypatch.setattr(jobs, '_story', lambda *args: item)
+    monkeypatch.setattr(materials, 'discover_figma', lambda *a, **kw: materials.FigmaDesign([]))
+    policy = dict(case_link_fields=['all_cases'], planning_version_id='52',
+                  agiletc=dict(create_for_version='52', product_line_id=1,
+                               biz_id='home', username='qa', version_label='V2.0.8'))
+    receipt = flow.start('user', [CFG], LINK, '52')
+    receipt.update(status='awaiting_materials', manual_design_approval=True,
+                   materials=[dict(source='prd', status='blocked', reason='prd_document_out_of_scope')])
+    calls = []
+    def read(link, **kw):
+        docs.wiki_reference(link)
+        calls.append('read')
+        return docs.DocumentMaterial(['不区分颜色时不生成擦料塔。'])
+    def generate(cfg, event, links):
+        assert event['acceptance_criteria'] == ['不区分颜色时不生成擦料塔。']
+        calls.append('generate')
+        return dict(status='design_completed', source_id='source', design_id='run')
+    monkeypatch.setattr(docs, 'read_wiki_material', read)
+    monkeypatch.setattr(flow.generation, 'create_design', generate)
+    monkeypatch.setattr(designs, 'completed_design', lambda *args: (dict(figma_refs=[], prototypes=[]),
+        dict(result=sample(20,20))))
+    def advance(data):
+        return flow.advance(dict(id=receipt['id'], owner='user', story='123', result=json.dumps(data)), CFG, policy)
+    return item, receipt, advance, calls
+
+
+def test_manual_waiting_prd_recovers_on_original_command_and_requires_both_confirmations(waiting_assigned_prd):
+    item, receipt, advance, calls = waiting_assigned_prd
+    held = advance(receipt)
+    assert held['status'] == 'awaiting_design_confirmation' and calls == ['read']
+    assert held['materials'][0] == dict(source='prd', status='verified')
+    assert 'TaskPrd' not in json.dumps(held)
+    with pytest.raises(ValueError, match='out_of_scope'):
+        materials.feishu_wiki_acceptance.wiki_reference(item['fields'][1]['field_value'])
+    with designs._db() as db:
+        db.execute('UPDATE requirement_commands SET due=?,result=? WHERE id=?',
+                   (jobs.TERMINAL_DUE, json.dumps({**receipt, **held}), receipt['id']))
+    accepted = jobs.confirm_prd_only('user', receipt['id'], held['confirmation_revision'])
+    draft = advance(accepted)
+    assert draft['status'] == 'prd_only_design_ready' and calls.count('generate') == 1
+    assert draft['prd_sync_confirmation_revision'] != held['confirmation_revision']
+    assert not draft.get('agiletc_url')
+
+
+@pytest.mark.parametrize('change', ['owner', 'inactive', 'tenant', 'duplicate', 'version', 'field', 'node', 'title'])
+def test_manual_waiting_prd_does_not_follow_scope_changes(waiting_assigned_prd, change):
+    item, receipt, advance, calls = waiting_assigned_prd
+    held = advance(receipt)
+    assert held['status'] == 'awaiting_design_confirmation'
+    calls.clear()
+    if change == 'owner':
+        item['current_nodes'][0]['owners'] = ['someone']
+    elif change == 'inactive':
+        item['current_nodes'] = []
+    elif change == 'tenant':
+        item['fields'][1]['field_value'] = 'https://foreign.feishu.cn/docx/TaskPrd'
+    elif change == 'duplicate':
+        item['fields'].append(deepcopy(item['fields'][1]))
+    elif change == 'version':
+        item['fields'][0]['field_value'] = [53]
+    elif change == 'field':
+        item['fields'][1]['field_value'] = 'https://team.feishu.cn/docx/Other'
+    elif change == 'node':
+        item['current_nodes'][0]['id'] = 'other'
+    else:
+        item['name'] = 'other title'
+    result = advance(dict(receipt, **held, prd_only_revision=held['confirmation_revision']))
+    assert result['status'] in {'design_inputs_changed', 'version_design_scope_changed'}
+    assert not calls
+
+
+def test_manual_prd_with_verified_design_still_waits_on_recovery(waiting_assigned_prd, monkeypatch):
+    item, receipt, advance, calls = waiting_assigned_prd
+    monkeypatch.setattr(materials, 'discover_figma', lambda *a, **kw: materials.FigmaDesign(['frame']))
+    held = advance(receipt)
+    assert held['status'] == 'awaiting_design_confirmation'
+    assert [r['status'] for r in held['materials']] == ['verified', 'verified']
+    assert calls == ['read']
+    assert advance(dict(receipt, **held))['status'] == held['status']
+    assert calls == ['read', 'read']
+
+
+def test_manual_prd_revision_and_scope_reset_on_failure(waiting_assigned_prd, monkeypatch):
+    item, receipt, advance, calls = waiting_assigned_prd
+    docs = materials.feishu_wiki_acceptance
+    held = advance(receipt)
+    approved = dict(receipt, **held, prd_only_revision=held['confirmation_revision'])
+    monkeypatch.setattr(docs, 'read_wiki_material', lambda *a, **kw: docs.DocumentMaterial(['修改后']))
+    assert advance(approved)['status'] == 'design_inputs_changed'
+    def unavailable(*a, **kw):
+        raise ValueError('prd_document_unavailable')
+    monkeypatch.setattr(docs, 'read_wiki_material', unavailable)
+    assert advance(approved)['status'] == 'awaiting_materials'
+    with pytest.raises(ValueError, match='out_of_scope'):
+        docs.wiki_reference(item['fields'][1]['field_value'])
+    assert calls == ['read']

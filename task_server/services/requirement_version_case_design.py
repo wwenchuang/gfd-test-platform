@@ -1,5 +1,6 @@
 """Prepare design from a version card and advance just its owned design node."""
 
+from contextlib import ExitStack
 from datetime import datetime
 import hashlib
 import json
@@ -910,18 +911,51 @@ def _manual_audit_summary(draft, *, complete=False):
                 disputed=len(audit.get('unsupported_cases') or {}))
 
 
+def _manual_document_scope(row, cfg, policy, item, node, active, prior):
+    """Only the assigned design node's official PRD, never free text or extra links."""
+    from . import feishu_wiki_acceptance as docs
+
+    saved = prior.get('manual_prd_scope')
+    if (not active and not (saved and node.get('actual_finish_time') and
+                            (prior.get('delivery_checkpoint') or prior.get('agiletc_url')))):
+        return None
+    if (cfg.get('mode') != 'development_design' or cfg.get('work_item_type_key') != 'story'
+            or cfg.get('user_id') != row['owner'] or item.get('project_key') != cfg.get('project_key')
+            or str(item.get('id')) != row['story'] or not _same_design_title(item, prior)
+            or prior['selection'].get('version_case_design') is not True
+            or prior.get('full_lifecycle') or policy.get('additional_prd_links')
+            or (not saved and (node.get('actual_finish_time') or prior.get('design') or prior.get('delivery_checkpoint')))):
+        return None
+    field = materials.document_field(cfg, policy)
+    if sum(f.get('field_key') == field for f in item['fields']) != 1:
+        return None
+    try:
+        link = materials._document_link(cfg, item, policy)
+        docs.wiki_reference(link)
+    except ValueError as exc:
+        if str(exc) != 'prd_document_out_of_scope':
+            return None
+    else:
+        if not saved:  # A registered document needs no task-specific access.
+            return None
+    return dict(node=str(node['id']), digest=docs.document_digest(link))
+
+
 def advance(row, cfg, policy, *, design_pin=None):
     prior = json.loads(row['result'])
     manual = _manual_approval(policy, prior)
     from .feishu_wiki_acceptance import assigned_document
-    with assigned_document(prior.get('daily_prd') if prior.get('daily_design_node') else None):
-        result = _advance(row, cfg, policy, prior, manual, design_pin)
+    with ExitStack() as access:
+        access.enter_context(assigned_document(prior.get('daily_prd') if prior.get('daily_design_node') else None))
+        result = _advance(row, cfg, policy, prior, manual, design_pin, access)
+    if prior.get('manual_prd_scope'):
+        result['manual_prd_scope'] = prior['manual_prd_scope']
     if manual:
         result['manual_design_approval'] = True
     return result
 
 
-def _advance(row, cfg, policy, prior, manual, design_pin):
+def _advance(row, cfg, policy, prior, manual, design_pin, access):
     from .requirement_command_jobs import _finish_node, _linked, _review_node, _story, _sync_and_writeback
     from .requirement_design_progress import note
 
@@ -1000,6 +1034,14 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
             return dict(status='case_sync_target_missing', reason='business_scope_unverified')
 
     daily = prior.get('daily_design_node')
+    if manual and not daily and design_pin is None:
+        from .feishu_wiki_acceptance import assigned_document
+        scope = _manual_document_scope(row, cfg, policy, item, node, active, prior)
+        if prior.get('manual_prd_scope') and scope != prior['manual_prd_scope']:
+            return dict(status='design_inputs_changed')
+        if scope:
+            prior['manual_prd_scope'] = scope
+            access.enter_context(assigned_document(scope['digest']))
     if daily and prior.get('daily_prd'):
         from .feishu_wiki_acceptance import document_digest
         try:
@@ -1107,6 +1149,16 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     if (pending or prior.get('design_gap_check') or prior.get('design_gap_approval')) and (
             prior.get('prd_review_revision') != revision or prior.get('design_fields_revision') != field_revision):
         return dict(status='design_inputs_changed')
+    if prior.get('manual_prd_scope'):
+        if prior.get('prd_only_revision') and prior['prd_only_revision'] != revision:
+            return dict(status='design_inputs_changed')
+        # An old blocked task may be polled unattended. Restoring access is not
+        # consent to start a paid run, even if a matching design now exists.
+        if selected.links and not prior.get('prd_only_revision'):
+            return dict(status='awaiting_design_confirmation', confirmation_revision=revision,
+                        materials=[dict(source='prd', status='verified'),
+                                   dict(source='figma', status='verified', origin=selected.origin)],
+                        planning_version_ids=[version])
     if title_only and prior.get('prd_only_revision') != revision:
         if pending or prior.get('design_gap_approval') or prior.get('prd_sync_approved_revision'):
             return dict(status='design_inputs_changed')
