@@ -6,7 +6,7 @@ const {chromium} = require('playwright');
 const origin = 'http://127.0.0.1';
 const root = path.resolve(__dirname, '..');
 
-async function open(t, {width = 1280, search = '', configure = true, waiting = false, versionResponses, versionReport, qaReport, qaDetails, progressResult, pendingDesign, coverageReview, materialRefresh, prdSync, finishReview = false, buildWorkflow, homeTests, schedules = [], scheduleCalls, scheduledReport, access, initialWorkflow = 'ai_practice'} = {}) {
+async function open(t, {width = 1280, search = '', configure = true, waiting = false, versionResponses, dailyChecks, versionReport, qaReport, qaDetails, progressResult, pendingDesign, coverageReview, materialRefresh, prdSync, finishReview = false, buildWorkflow, homeTests, schedules = [], scheduleCalls, scheduledReport, access, initialWorkflow = 'ai_practice'} = {}) {
   const job = {id: 'd'.repeat(64), status: 'awaiting_materials', updated_at: 1796191200,
     title: '线盒色号筛选', materials: [{source: 'prd', status: 'blocked', reason: 'prd_document_out_of_scope'}]};
   let versionReads = 0, prdSyncConfirmed = false, refreshQueued = false;
@@ -45,7 +45,7 @@ async function open(t, {width = 1280, search = '', configure = true, waiting = f
     if (url.pathname === '/api/platform/requirement-design/my-versions') {
       if (versionResponses) {
         const versions = versionResponses[Math.min(versionReads++, versionResponses.length - 1)];
-        return route.fulfill({json: {ok: true, status: 'ready', checked_at:1797225720000, versions}});
+        return route.fulfill({json: {ok: true, status: 'ready', checked_at:1797225720000, daily_design:dailyChecks, versions}});
       }
       const requirement = {
         id: '101', title: '线盒色号筛选', status: 'todo', current_nodes: ['测试冒烟'], command_configured: true,
@@ -2814,4 +2814,67 @@ test('completed Feishu smoke needs a separate explicit click only without platfo
   await page.getByRole('link',{name:'查看冒烟批次 44444444'}).waitFor();
   assert.equal(await confirm.count(),0);
   assert.deepEqual(sent,[{command},{command,confirm_smoke:'ticket'}]);
+});
+
+test('noon scan distinguishes queued drafts and missing materials without starting work', async t => {
+  const dailyChecks = [{checked:1797225720,incomplete:true,items:[
+    {title:'已准备',story:'42',reason:'queued'}, {title:'未匹配',story:'43',reason:'figma'},
+    {title:'<img src=x>',story:'44',reason:'prd_access'}, {title:'原记录',story:'45',reason:'existing'}]}];
+  const {page} = await open(t,{search:'?workbench_view=requirements',versionResponses:[[]],dailyChecks});
+  const card = page.locator('details').filter({hasText:'每日用例检查'});
+  await card.waitFor();
+  assert.match(await card.innerText(), /新排队 1 · 已有记录 1 · 待处理 2/);
+  assert.match(await card.innerText(), /飞书读取不完整/);
+  assert.match(await card.innerText(), /未匹配到可用的 UI/);
+  assert.equal(await card.locator('img').count(),0);
+});
+
+test('latest smoke result replaces primary links and keeps the previous report in history', async t => {
+  const {page} = await open(t);
+  const old = 'uib_' + '1a'.repeat(16), latest = 'uib_' + '2b'.repeat(16);
+  const title = 'NPS+问卷调研（APP、Pad）';
+  await page.route('**/api/platform/requirement-design/command', async route => {
+    const confirmed = route.request().postDataJSON().confirm_smoke === 'next';
+    await route.fulfill({json:{ok:true,title,replay_after:'v',smoke_history:[old],
+      status:confirmed ? 'auto_smoke_submitted' : 'confirm_smoke_replay',
+      smoke_confirmation:'next', auto_targets:[{label:'iOS',state:'QA',batches:confirmed ? [latest] : []}]}});
+  });
+  await page.getByRole('textbox',{name:'输入需求测试指令'}).fill('帮我测一下 ' + title);
+  await page.getByRole('button',{name:'提交指令'}).click();
+  await page.getByRole('button',{name:'确认补跑冒烟'}).click();
+  await page.locator('a[href="?ui_batch=' + latest + '"]').waitFor();
+  const prior = page.locator('a[href="?ui_batch=' + old + '"]');
+  assert.equal(await prior.isVisible(), false);
+  await page.getByText(/历史冒烟批次/).click();
+  assert.equal(await prior.isVisible(), true);
+});
+
+test('pause and resume update only the selected command and stop polling while paused', async t => {
+  const {page} = await open(t);
+  const id = 'f'.repeat(64), sent = [];
+  const reply = paused => ({ok:true,id,title:'NPS',status:paused ? 'command_paused' : 'queued',
+    pause_control:{action:paused ? 'resume' : 'pause',revision:paused ? 'paused' : 'start'}});
+  await page.route('**/api/platform/requirement-design/command', route => route.fulfill({json:reply(false)}));
+  await page.route('**/api/platform/requirement-design/command/pause', async route => {
+    const body = route.request().postDataJSON();
+    sent.push(body);
+    await route.fulfill({json:reply(body.pause)});
+  });
+  await page.getByRole('textbox',{name:'输入需求测试指令'}).fill('帮我测一下 NPS');
+  await page.getByRole('button',{name:'提交指令'}).click();
+  await page.getByRole('button',{name:'暂停任务',exact:true}).click();
+  await page.getByText(/已暂停 · 保留原任务和进度/).waitFor();
+  await page.getByRole('button',{name:'继续任务',exact:true}).click();
+  await page.getByRole('button',{name:'暂停任务',exact:true}).waitFor();
+  assert.deepEqual(sent,[{id,pause:true,revision:'start'},{id,pause:false,revision:'paused'}]);
+});
+
+test('local waiting list opens a paused task even when version search has no result', async t => {
+  const {page} = await open(t,{versionResponses:[[]]});
+  const id = '23'.repeat(32);
+  await page.route('**/api/platform/requirement-design/command/waiting', route =>
+    route.fulfill({json:{ok:true,tasks:[{title:'已暂停的需求',id,story:'789',status:'command_paused',intent:'design_cases'}]}}));
+  await page.getByRole('button',{name:'等待和暂停任务'}).click();
+  const task = page.getByRole('link',{name:/已暂停的需求 #789/});
+  assert.equal(await task.getAttribute('href'),'?workbench_view=home&requirement_command='+id);
 });

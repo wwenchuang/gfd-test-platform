@@ -34,6 +34,8 @@ window.WorkbenchVersions = (() => {
     design_running: '正在生成用例', design_busy: '等待生成资源', design_failed: '生成遇到错误，待重试',
     regression_unverified: '需核对独立的回归批次',
     completed: '已完成', version_design_already_completed: '飞书用例设计节点已完成',
+    command_paused: '已暂停，可从原任务继续', auto_smoke_submitted:'冒烟已下发，请查看本次批次',
+    auto_smoke_blocked:'冒烟预检受阻，未执行', auto_smoke_unverified:'冒烟执行记录待核对',
     awaiting_qa_build: '等待可测试的安装包', command_blocked: '任务受阻',
     awaiting_smoke_node: '等待飞书测试冒烟节点开启', case_review_node_unverified: '需求未配置独立评审节点',
     case_review_waiting: '等待评审节点开启', case_review_blocked: '等待用例审核',
@@ -424,6 +426,12 @@ window.WorkbenchVersions = (() => {
     add(next, 'h5', '下一步');
     const describe = text => add(next, 'p', text);
     const designJob = item.commands?.design_cases;
+    const paused = [designJob,item.commands?.run_tests].filter(task => task?.status === 'command_paused' && taskId.test(task.id));
+    for (const task of paused) {
+      link(next, task === designJob ? '用例设计已暂停 · 打开原任务' : '冒烟已暂停 · 打开原任务',
+        '?workbench_view=home&requirement_command=' + task.id);
+    }
+    if (paused.length && !assessment.active && !assessment.issue) return;
     const notice = helper.scopeNotice(designJob) || helper.deliveryNotice(designJob);
     if (notice && !assessment.issue) {
       describe(notice);
@@ -767,6 +775,35 @@ window.WorkbenchVersions = (() => {
     const refresh = button(header, '刷新版本', () => load());
     const notice = add(panel, 'p', '', 'workbench-version-notice');
     notice.setAttribute('role', 'status');
+    const daily = add(panel, 'div', '', 'workbench-version-notice');
+    daily.hidden = true;
+    function showDaily(checks) {
+      daily.replaceChildren();
+      daily.hidden = !checks?.length;
+      const reasons = {
+        version:'请确认唯一规划版本', scope:'请核对应用和用例目录', changed:'请核对节点及负责人',
+        prd:'缺少正式需求文档', prd_access:'需求文档或内嵌材料无法读取',
+        ambiguous:'需选择对应画板', figma:'未匹配到可用的 UI 设计稿', unavailable:'材料核对暂时失败',
+        prd_link:'请使用飞书 Wiki 或新版文档的正式链接', prd_type:'文档类型不支持，请核对正式 PRD',
+        prd_size:'文档或内嵌材料过大，请核对原文', prd_tenant:'文档不属于当前飞书企业',
+        figma_scope:'设计稿超出当前可读范围，请核对项目及文件', figma_access:'设计稿服务暂时不可用',
+        figma_version:'设计稿与规划版本不符', attention:'原设计任务待处理'
+      };
+      for (const check of checks || []) {
+        const when = new Date(check.checked*1000).toLocaleString('zh-CN', {timeZone:'Asia/Shanghai',hour12:false});
+        const todo = check.items.filter(item=>reasons[item.reason]);
+        const queued = check.items.filter(item=>item.reason==='queued').length;
+        const details = add(daily, 'details');
+        details.open = Boolean(todo.length || check.incomplete);
+        add(details, 'summary', '每日用例检查 · '+when+' · 新排队 '+queued+' · 已有记录 '+
+          (check.items.length-queued-todo.length)+' · 待处理 '+todo.length);
+        if (check.incomplete) add(details, 'p', '飞书读取不完整，部分需求尚未核对。');
+        for (const item of todo) add(details, 'p', item.title+'  #'+item.story+' · '+reasons[item.reason]);
+        for (const item of check.items.filter(item=>item.reason==='queued')) {
+          add(details, 'p', item.title+'  #'+item.story+' · 已加入设计队列，请在原任务查看最新进度');
+        }
+      }
+    }
     const content = add(panel, 'div');
     const formatKey = version => [version.project, version.id].join(':');
 
@@ -1199,6 +1236,7 @@ window.WorkbenchVersions = (() => {
         const readAt = checkedAt ? new Date(result.checked_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '';
         reviewReady = result.status === 'ready' && result.ok !== false && Number.isSafeInteger(result.checked_at)
           && result.checked_at > 0 && Boolean(readAt);
+        showDaily(result.daily_design);
         versions = (result.status === 'not_connected' ? [] : result.versions || []).map(v=>({...v,readAt})).sort(compareVersions);
         const initialEntry = !loaded && !deepLink && !selectedKey && !jumpToTodo ? currentEntry() : null;
         if (initialEntry) {

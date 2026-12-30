@@ -193,6 +193,8 @@ def register_routes(route_get,route_post):
                     if info['smoke_confirmation'] != confirmation:
                         return dict(status='stage_changed')
                     result['smoke_confirmation'] = confirmation
+                    if info.get('replay_after'):
+                        result['selection'] = dict(result['selection'], replay_after=info['replay_after'])
                 return enqueue(owner, dict(result,status='prepare_and_run'))
             if result['status'] == 'requirement_progress':
                 from task_server.services.requirement_progress import read
@@ -252,8 +254,32 @@ def register_routes(route_get,route_post):
             from task_server.services.requirement_api_workbench import command_view
 
             _params(qs, ('id',))
-            return command_view(owner, username, qs['id'])
+            receipt = command_view(owner, username, qs['id'])
+            if receipt.get('status') == 'auto_smoke_submitted':
+                from task_server.services.requirement_auto_smoke import current_results
+                return current_results(current_actor(), receipt)
+            return receipt
         _serve(handler, status)
+
+    @route_get(BASE + '/command/waiting')
+    def waiting_commands(handler, qs):
+        def waiting(owner, username):
+            from task_server.services import requirement_command_jobs as jobs
+            _params(qs, ())
+            return jobs.waiting_commands(owner)
+        _serve(handler, waiting)
+
+    @route_post(BASE + '/command/pause')
+    def pause_command(handler, qs):
+        def update(owner, username):
+            from task_server.services import requirement_command_jobs as jobs
+            from task_server.services.requirement_api_workbench import command_view
+            _params(qs, ())
+            body = handler._body()
+            _params(body, ('id', 'pause', 'revision'))
+            jobs.set_paused(owner, body['id'], body['pause'], body['revision'])
+            return command_view(owner, username, body['id'])
+        _serve(handler, update)
 
     @route_get(BASE + '/command/feishu-status')
     def feishu_status(handler, qs):

@@ -1486,6 +1486,41 @@ window.WorkbenchProject = (() => {
     output.setAttribute('role', 'status');
     output.className = 'workbench-command-status';
     form.append(examples);
+    const queueButton = line(examples, '等待和暂停任务', 'button');
+    queueButton.type = 'button';
+    queueButton.setAttribute('aria-expanded', 'false');
+    const waiting = line(form, '', 'section');
+    waiting.style.gridColumn = '1/-1';
+    waiting.setAttribute('aria-label', '等待和暂停任务');
+    waiting.hidden = true;
+    queueButton.onclick = async () => {
+      waiting.hidden = !waiting.hidden;
+      queueButton.setAttribute('aria-expanded', String(!waiting.hidden));
+      if (waiting.hidden) return;
+      queueButton.disabled = true;
+      waiting.textContent = '正在查看我的排队和等待任务…';
+      try {
+        const data = await apiRequest('/platform/requirement-design/command/waiting', {cache:'no-store',timeoutMs:12000});
+        if (!current()) return;
+        if (!Array.isArray(data.tasks)) throw new Error();
+        waiting.replaceChildren();
+        line(waiting, data.tasks.length ? '打开原任务可暂停或继续。真机已经接单时，请进入对应批次取消本次测试。' :
+          '暂无可暂停或继续的任务。', 'p');
+        for (const task of data.tasks) {
+          if (!/^[a-f0-9]{64}$/.test(task.id)) continue;
+          const row = line(waiting, '', 'div');
+          row.className = 'workbench-version-links';
+          const label = task.intent === 'run_tests' ? '冒烟' : '用例设计';
+          line(row, label + ' · ' + task.title + ' #' + task.story, 'a').href =
+            '?workbench_view=home&requirement_command=' + task.id;
+          line(row, messages[task.status] || '等待处理', 'span');
+        }
+      } catch {
+        waiting.textContent = '暂时无法读取队列，请重新打开。';
+      } finally {
+        queueButton.disabled = false;
+      }
+    };
     const messages = {
       not_handed_off: '开发未转测',
       prepare_and_run: '已到冒烟阶段',
@@ -1527,6 +1562,7 @@ window.WorkbenchProject = (() => {
       specified_build_missing: '暂未查到这条需求当前材料的指定 QA 构建',
       specified_build_ambiguous: '构建号匹配多个平台，请在指令中写明 Android 或 iOS',
       specified_build_download_unverified: '无法核对指定包的蒲公英通知与下载回执',
+      command_paused: '已暂停 · 保留原任务和进度',
       auto_smoke_preview: '已自动匹配冒烟范围 · 仅预览',
       confirm_smoke_replay: '飞书冒烟已完成 · 未查到对应的平台冒烟批次',
       auto_smoke_blocked: '冒烟预检受阻 · 未下发真机',
@@ -1637,11 +1673,11 @@ window.WorkbenchProject = (() => {
     };
     const coverageKey = result => {
       if (result.status === 'prd_design_coverage_pending') return JSON.stringify([result.id,
-        result.design?.design_id, result.design_experience, result.design_gap_revision, result.can_check_saved_gaps, result.coverage_review_findings, result.review_gaps, result.coverage_review, result.design_sync_coverage]);
+        result.pause_control?.action, result.design?.design_id, result.design_experience, result.design_gap_revision, result.can_check_saved_gaps, result.coverage_review_findings, result.review_gaps, result.coverage_review, result.design_sync_coverage]);
       // A worker heartbeat must not discard unsaved notes or frame selections.
       if (result.status === 'awaiting_materials' || result.status === 'awaiting_design_confirmation' || window.WorkbenchCompanion.designFailure(result)) {
-        const {updated_at, design_events, design_progress, ...snapshot} = result;
-        return JSON.stringify(snapshot);
+        const {updated_at, design_events, design_progress, pause_control, ...snapshot} = result;
+        return JSON.stringify([snapshot,pause_control?.action]);
       }
     };
     let coverageRenderKey, focusApiDesign = location.hash === '#api-design';
@@ -2351,6 +2387,8 @@ window.WorkbenchProject = (() => {
       const headline = [
         result.preview ? '预览' : '', result.title, ...(result.nodes || []),
         restricted ? '请核对原任务进度' : independent ? '独立接口执行，仅供参考，不计入需求联测。' :
+          (result.status === 'command_paused' ? messages.command_paused : '') ||
+          (result.status === 'confirm_smoke_replay' && result.replay_after ? '上轮冒烟已结束 · 可确认补跑' : '') ||
           draftState || notice || window.WorkbenchCompanion.designProgress(result) ||
           (window.WorkbenchCompanion.deliveryNotice(result) ? '上次同步暂停 · ' + window.WorkbenchCompanion.deliveryNotice(result) : '') ||
           (readbackPending ? 'AgileTC 导出内容与提交版本不一致，飞书回填待核对' : '') ||
@@ -2397,6 +2435,32 @@ window.WorkbenchProject = (() => {
       coverageRenderKey = coverageKey(result);
       const {notice, restricted, designError, sections, canApi, correction} = updateHeadline(result);
       links.replaceChildren();
+      if (!restricted && !notice && !result.preview && result.id && result.pause_control) {
+        const pause = result.pause_control.action === 'pause';
+        const action = line(links, pause ? '暂停任务' : '继续任务', 'button');
+        action.type = 'button';
+        action.dataset.pauseRevision = result.pause_control.revision;
+        const ticket = generation;
+        action.onclick = async () => {
+          if (!current() || ticket !== generation || !action.isConnected || action.disabled) return;
+          action.disabled = true;
+          waiting.hidden = true;
+          queueButton.setAttribute('aria-expanded','false');
+          const active = ++generation;
+          try {
+            const reply = await apiRequest('/platform/requirement-design/command/pause', {
+              method:'POST', timeoutMs:15000, body:{id:result.id, pause, revision:action.dataset.pauseRevision}
+            });
+            if (reply.id !== result.id || !reply.status) throw new Error();
+            await poll(result.id, active, reply);
+          } catch {
+            if (!current() || active !== generation) return;
+            await poll(result.id, active);
+            if (current() && active === generation) line(links, '操作未确认，请以重新读取的任务状态为准。');
+          }
+        };
+      }
+      if (result.status === 'command_paused') return;
       if (!restricted && !notice && (result.auto_targets || result.smoke_history)) {
         const box = line(links, '', 'section');
         box.style.cssText = 'grid-column:1/-1;display:grid;gap:10px;padding:16px;background:#f6fafa;border:1px solid #d5e4e3;border-radius:12px;overflow-wrap:anywhere';
@@ -2414,13 +2478,25 @@ window.WorkbenchProject = (() => {
           item.style.cssText = 'display:flex;align-items:baseline;gap:6px 16px;flex-wrap:wrap;border-top:1px solid #dde9e8;padding-top:8px';
           line(item, row.label, 'strong');
           line(item, [row.model,row.build].filter(Boolean).join(' · '), 'span');
-          line(item, row.state, 'span');
-          (row.batches || []).forEach(id => history.add(id));
+          if (!row.batches?.length) line(item, row.state, 'span');
+          for (const id of row.batches || []) {
+            if (!/^uib_[a-f0-9]{32}$/.test(id)) continue;
+            history.delete(id);
+            const status = result.smoke_results?.[id];
+            const labels = {queued:'排队中',running:'执行中',blocked:'等待执行条件',settling:'正在核对执行结果',
+              cancelling:'正在停止',passed:'通过',failed:'未通过',cancelled:'已取消',interrupted:'已中断',
+              timeout:'超时',skipped:'未执行',unknown:'结果暂时无法核对'};
+            line(item, labels[status] || '已下发，等待结果', 'strong');
+            line(item, '查看本次冒烟批次 ' + id.slice(-8), 'a').href = '?ui_batch=' + id;
+          }
         }
+        const older = history.size && result.replay_after ? line(box, '', 'details') : box;
+        if (older !== box) line(older, '历史冒烟批次（' + history.size + '）', 'summary');
         for (const id of history) {
-          if (/^uib_[a-f0-9]{32}$/.test(id)) line(box, '查看冒烟批次 ' + id.slice(-8), 'a').href = '?ui_batch=' + id;
+          if (/^uib_[a-f0-9]{32}$/.test(id)) line(older, '查看冒烟批次 ' + id.slice(-8), 'a').href = '?ui_batch=' + id;
         }
-        if (!result.preview && result.status === 'confirm_smoke_replay' && !history.size && result.smoke_confirmation) {
+        if (!result.preview && result.status === 'confirm_smoke_replay' && (!history.size || result.replay_after) && result.smoke_confirmation) {
+          if (history.size) line(box, '新批次将作为本次结果，原报告保留在历史记录中。');
           line(box, '只补跑当前需求的测试环境冒烟。执行前重新核对设备、构建与脚本，不重复完成飞书节点。');
           const action = line(box, '确认补跑冒烟', 'button');
           action.type = 'button';
@@ -2953,6 +3029,8 @@ window.WorkbenchProject = (() => {
         const key = coverageKey(result);
         if (!key || key !== coverageRenderKey) render(result);
         else {
+          const control = links.querySelector('[data-pause-revision]');
+          if (control && result.pause_control) control.dataset.pauseRevision = result.pause_control.revision;
           const {notice,restricted} = updateHeadline(result);
           if (!notice && !restricted && !result.preview) timeline(result);
         }
@@ -2967,7 +3045,14 @@ window.WorkbenchProject = (() => {
         if (result.design_gap_revision || (result.saved_gaps_checked && result.status === 'prd_design_coverage_pending') || (result.design_gap_approval &&
             ['design_inputs_changed','command_blocked','prd_design_coverage_pending'].includes(result.status))) return;
         if (result.status === 'draft_writeback_conflict' && result.material_refresh?.status !== 'queued') return;
-        if (/^auto_smoke_/.test(result.status)) return;
+        if (result.status === 'auto_smoke_submitted') {
+          if (Object.values(result.smoke_results || {}).some(state =>
+              ['queued','running','blocked','settling','cancelling'].includes(state))) {
+            window.setTimeout(() => poll(id, active), document.hidden ? 45000 : 12000);
+          }
+          return;
+        }
+        if (result.status === 'command_paused' || /^auto_smoke_/.test(result.status)) return;
         pending = result.material_refresh?.status === 'queued' ||
           (result.full_lifecycle && !['qa_completed', 'lifecycle_blocked'].includes(result.status)) ||
           !['completed', 'joint_api_failed', 'defect_closed', 'smoke_blocked', 'regression_failed', 'regression_unverified', 'stage_changed', 'lifecycle_blocked',
@@ -3163,7 +3248,9 @@ window.WorkbenchProject = (() => {
           }
         }
         render(result);
-        if (!previewOnly && !window.WorkbenchCompanion.scopeNotice(result) && /^[a-f0-9]{64}$/.test(result.id || '')) window.setTimeout(() => poll(result.id, active), 12000);
+        if (!previewOnly && !window.WorkbenchCompanion.scopeNotice(result) && /^[a-f0-9]{64}$/.test(result.id || '')) {
+          window.setTimeout(() => poll(result.id, active), result.status === 'queued' ? 900 : 12000);
+        }
       } catch (error) {
         if (!current() || active !== generation) return;
         const detail = new Map([

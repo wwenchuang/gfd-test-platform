@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily personal Feishu design review at 12:30 Beijing time
+
+[Timer]
+OnCalendar=*-*-* 12:30:00 Asia/Shanghai
+AccuracySec=1s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

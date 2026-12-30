@@ -207,3 +207,72 @@ def test_active_then_completed_cannot_run_without_new_confirmation(workflow):
     jobs._tick_claimed(row, 10, [CONFIG], {})
     assert jobs.read('u',job['id'])['status'] == 'stage_changed'
     assert request()['status'] == 'confirm_smoke_replay'
+
+
+def test_only_settled_owned_history_allows_new_confirmed_run(workflow, monkeypatch):
+    from task_server.services import ui_execution_service
+    _, request = workflow
+    ids = ['uib_' + '1'*32]
+    monkeypatch.setattr(smoke, 'previous_batches', lambda *a: ids)
+    batch = dict(owner_user_id='u', app_id=smoke.PHONE, execution_settled=False)
+    monkeypatch.setattr(ui_execution_service,'get_ui_batch',lambda *a: batch)
+    assert request()['status'] == 'auto_smoke_exists'
+    batch.update(execution_settled=True, stop_pending=True)
+    assert request()['status'] == 'auto_smoke_exists'
+    batch.update(stop_pending=False, owner_user_id='someone')
+    assert request()['status'] == 'auto_smoke_exists'
+    batch.update(owner_user_id='u')
+    preview = request()
+    assert preview['status'] == 'confirm_smoke_replay'
+    ticket = preview['smoke_confirmation']
+    job = request(confirm_smoke=ticket)
+    assert job['selection']['replay_after'] == preview['replay_after']
+    assert request(confirm_smoke=ticket)['id'] == job['id']
+    ids.append('uib_' + '2'*32)
+    assert request(confirm_smoke=ticket)['status'] == 'stage_changed'
+    assert request(confirm_smoke=request()['smoke_confirmation'])['id'] != job['id']
+
+
+def test_pause_is_owned_fenced_and_resumable(workflow):
+    _, request = workflow
+    ticket = request()['smoke_confirmation']
+    key = request(confirm_smoke=ticket)['id']
+    control = lambda: jobs.read('u', key, include_story=True).get('pause_control')
+    revision = control()['revision']
+    with pytest.raises(designs.Missing):
+        jobs.set_paused('other', key, True, revision)
+    jobs.set_paused('u', key, True, revision)
+    assert request(confirm_smoke=ticket)['status'] == 'command_paused'
+    with designs._db() as db:
+        assert db.execute('select due from requirement_commands').fetchone()[0] == jobs.TERMINAL_DUE
+    assert control()['action'] == 'resume'
+    jobs.set_paused('u', key, False, control()['revision'])
+    assert jobs.read('u', key)['status'] == 'queued'
+    with pytest.raises(ValueError):
+        jobs.set_paused('u', key, True, revision)
+    latest = control()['revision']
+    with designs._db() as db:
+        db.execute("update requirement_commands set due=json_extract(result,'$.updated_at')+600")
+    assert not control()
+    with pytest.raises(ValueError):
+        jobs.set_paused('u', key, True, latest)
+
+
+def test_waiting_review_can_be_paused_without_reopening_delivery():
+    value = dict(status='case_review_blocked', agiletc_url='saved', updated_at=1000)
+    row = dict(id='task', intent='design_cases', due=1300, result=json.dumps(value))
+    assert jobs._pause_control(row)['action'] == 'pause'
+    row['result'] = json.dumps(dict(value, delivery_checkpoint={'phase':'submitted'}))
+    assert not jobs._pause_control(row)
+
+
+def test_readback_shows_only_current_owned_settled_batches(monkeypatch):
+    from task_server.services import ui_execution_service
+    ids = ['uib_' + k*32 for k in 'abcd']
+    receipt = dict(auto_targets=[dict(batches=ids[:3])],smoke_history=[ids[3]])
+    data = dict(owner_user_id='u',app_id=smoke.PHONE,status='passed',execution_settled=True)
+    batches = {ids[0]:data,ids[1]:dict(data,execution_settled=False),ids[2]:dict(data,owner_user_id='other')}
+    monkeypatch.setattr(ui_execution_service,'get_ui_batch',lambda actor, key:batches[key])
+    assert smoke.current_results(ACTOR, receipt)['smoke_results'] == {
+        ids[0]:'passed',ids[1]:'settling',ids[2]:'unknown'}
+    assert 'smoke_results' not in receipt

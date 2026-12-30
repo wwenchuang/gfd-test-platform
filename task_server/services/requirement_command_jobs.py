@@ -41,7 +41,8 @@ def _receipt(row):
 
 
 def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_description=False,
-            resume_completed_design=False, full_lifecycle=False, design_pin=None):
+            resume_completed_design=False, full_lifecycle=False, design_pin=None, daily_node=None,
+            daily_review=None, daily_prd=None):
     if result["status"] not in COMMAND_ACTIONS:
         return result
     key = (owner, result["project"], result["app_id"], str(result["requirement_id"]), result["intent"])
@@ -68,6 +69,21 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
     with designs._db() as db:
         _schema(db)
         db.execute("BEGIN IMMEDIATE")
+        if daily_node is not None:
+            from .daily_case_design import previous
+            if (not daily_node or result["intent"] != "design_cases" or full_lifecycle or design_pin
+                    or not (selection or {}).get("version_case_design")):
+                raise ValueError("invalid_daily_design")
+            # Serialize the last check with manual requests, including differently keyed commands.
+            existing = previous(db, *key[:4])
+            if existing:
+                return {"status": existing}
+            initial.update(daily_design_node=daily_node, daily_audited_delivery=True,
+                           manual_design_approval=True, review_requested=bool(daily_review))
+            if daily_prd:
+                initial['daily_prd'] = daily_prd
+            if daily_review:
+                initial['review_node_id'] = daily_review
         if design_pin:
             siblings = db.execute("SELECT id,result FROM requirement_commands WHERE owner=? AND config_key=? AND story=? AND intent=?",
                                   (owner,json.dumps(key[1:3]),key[3],key[4]))
@@ -80,6 +96,8 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
         if inserted.rowcount and result["intent"] == "design_cases":
             progress.record(db, identifier, "queued", initial["updated_at"])
         row = db.execute("SELECT * FROM requirement_commands WHERE id=?", (identifier,)).fetchone()
+        if _receipt(row)['status'] == 'command_paused':
+            return dict(_receipt(row), pause_control=_pause_control(row))
         if result["intent"] == "design_cases" and any(json.loads(row["result"]).get(k) for k in (
                 "design_only_recovery", "design_gap_approval", "design_gap_revision")):
             if full_lifecycle or resume_completed_design:
@@ -339,6 +357,75 @@ def recent_design_tasks(owner):
         return items
 
 
+def _pause_control(row):
+    value = json.loads(row['result'])
+    status = value.get('status')
+    stage = value.get('paused_from') if status == 'command_paused' else status
+    # A settled design may be waiting for review. Never suspend a delivery in flight.
+    review_wait = stage in {'case_review_blocked', 'case_review_waiting', 'case_review_owner_unverified',
+                            'case_review_node_unverified'} and row['intent'] == 'design_cases'
+    if row['intent'] not in ('design_cases', 'run_tests') or value.get('delivery_checkpoint'):
+        return None
+    if not review_wait and any(value.get(key) for key in (
+            'design_node_requested', 'agiletc_url', 'design_gap_approval',
+            'prd_sync_approved_revision', 'full_lifecycle', 'joint_required', 'smoke', 'remaining',
+            'material_refresh', 'lifecycle_execution')):
+        return None
+    if row['intent'] == 'run_tests' and not (value.get('selection') or {}).get('auto_smoke_node'):
+        return None
+    if status == 'command_paused' and row['due'] == TERMINAL_DUE:
+        action = 'resume'
+    elif ((review_wait or status in {'queued','awaiting_materials','awaiting_figma','awaiting_design_confirmation',
+                     'design_waiting_node','command_blocked','design_failed','case_sync_target_missing',
+                     'prd_design_coverage_pending','prd_only_design_ready','design_busy'})
+          and row['due'] != TERMINAL_DUE
+          and (row['due'] == 0 or row['due'] <= value.get('updated_at', 0) + 300)):
+        action = 'pause'
+    else:
+        return None
+    revision = hashlib.sha256(json.dumps([row['id'],row['result'],row['due']]).encode()).hexdigest()
+    return dict(action=action, revision=revision)
+
+
+def waiting_commands(owner):
+    """Read the local queue even when the Feishu search service is unavailable."""
+    with designs._db() as db:
+        _schema(db)
+        tasks = []
+        for row in db.execute("""SELECT * FROM requirement_commands WHERE owner=?
+                AND intent IN ('design_cases','run_tests')
+                AND (due<>? OR json_extract(result,'$.status')='command_paused')
+                ORDER BY rowid DESC""", (owner, TERMINAL_DUE)):
+            control = _pause_control(row)
+            if control:
+                receipt = _receipt(row)
+                tasks.append(dict(id=row['id'], title=receipt.get('title', ''), story=row['story'],
+                                  intent=row['intent'], status=receipt['status']))
+        return dict(tasks=tasks)
+
+
+def set_paused(owner, identifier, pause, revision):
+    if type(pause) is not bool or not isinstance(identifier, str) or not isinstance(revision, str):
+        raise ValueError('任务参数有误')
+    with designs._db() as db:
+        _schema(db)
+        db.execute('BEGIN IMMEDIATE')
+        row = db.execute('SELECT * FROM requirement_commands WHERE id=? AND owner=?', (identifier,owner)).fetchone()
+        if not row:
+            raise designs.Missing()
+        if _pause_control(row) != dict(action='pause' if pause else 'resume', revision=revision):
+            raise ValueError('任务已更新或正在执行，请刷新后核对')
+        value = json.loads(row['result'])
+        if pause:
+            value.update(paused_from=value['status'], status='command_paused')
+        else:
+            value['status'] = value.pop('paused_from')
+        value['updated_at'] = int(time.time())
+        value['control_id'] = uuid4().hex
+        db.execute('UPDATE requirement_commands SET result=?,due=? WHERE id=? AND owner=?',
+                   (json.dumps(value,ensure_ascii=False), TERMINAL_DUE if pause else 0, identifier,owner))
+
+
 def read(owner, identifier, *, include_story=False):
     with designs._db() as db:
         _schema(db)
@@ -348,6 +435,8 @@ def read(owner, identifier, *, include_story=False):
             raise designs.Missing()
         result = design_delivery_view(display_design_retry(db, row, _receipt(row), {}))
         _historical_design_coverage(db, row, result)
+        if include_story and (control := _pause_control(row)):
+            result['pause_control'] = control
         result.pop("design_experience", None)
         if row['intent'] == 'design_cases' and (result.get('design') or {}).get('source_id'):
             from . import delivery_knowledge
@@ -359,6 +448,8 @@ def read(owner, identifier, *, include_story=False):
                 pass  # Advisory context must never hide the command receipt.
         if include_story and row['intent'] == 'design_cases':
             result['design_story_id'] = row['story']
+        if result.get('status') == 'command_paused':
+            return result
         progress.snapshot(db, row, result)
         resume = _submitted_design_retry(row, json.loads(row['result']))
         if resume:
@@ -1842,6 +1933,11 @@ def _tick_claimed(row, now, configs, policies):
             and selection.get("version_case_design") is True):
         completed.update({"prd_only_design_ready", "prd_design_coverage_pending", "design_failed",
                           "command_blocked", "design_inputs_changed"})
+    if (prior_receipt.get('daily_design_node') and not prior_receipt.get('delivery_checkpoint')
+            and not prior_receipt.get('prd_sync_approved_revision') and not prior_receipt.get('design_gap_approval')):
+        completed.update({'case_review_blocked', 'case_review_node_unverified', 'case_review_owner_unverified',
+                          'prd_only_design_ready', 'prd_design_coverage_pending', 'design_failed',
+                          'design_inputs_changed', 'command_blocked', 'case_sync_target_missing'})
     if prior_receipt.get('design_gap_check'):
         completed.add(result['status'])
     if result.get('design_gap_revision') or (prior_receipt.get('design_gap_approval') and

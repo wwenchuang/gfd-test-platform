@@ -832,6 +832,22 @@ def _can_retry_generation(prior, pin, revision):
                                                   'design_node_requested', 'prd_only_completed')))
 
 
+def _daily_delivery(prior, stats):
+    """Only a fresh timed command can publish without a manual decision."""
+    return (prior.get('daily_audited_delivery') is True and bool(prior.get('daily_design_node'))
+            and prior.get('design_sync_policy') == requirement_coverage.DESIGN_SYNC_POLICY
+            and prior.get('selection', {}).get('version_case_design') is True
+            and not any(prior.get(k) for k in ('design_gap_approval', 'design_only_recovery',
+                'prd_sync_approved_revision', 'prd_only_revision', 'full_lifecycle', 'joint_required'))
+            and stats.get('met') is True and stats.get('eligible') is True)
+
+
+def _delivery_revision(prior, receipt):
+    if _daily_delivery(prior, receipt.get('design_sync_coverage') or {}):
+        return receipt.get('daily_delivery_revision')
+    return prior.get('prd_sync_approved_revision')
+
+
 def _manual_approval(policy, prior):
     """An outstanding approval survives a worker restart or a missing configuration flag."""
     return (policy.get('manual_design_approval') is True or policy.get('design_target') == 'desktop_client'
@@ -897,7 +913,9 @@ def _manual_audit_summary(draft, *, complete=False):
 def advance(row, cfg, policy, *, design_pin=None):
     prior = json.loads(row['result'])
     manual = _manual_approval(policy, prior)
-    result = _advance(row, cfg, policy, prior, manual, design_pin)
+    from .feishu_wiki_acceptance import assigned_document
+    with assigned_document(prior.get('daily_prd') if prior.get('daily_design_node') else None):
+        result = _advance(row, cfg, policy, prior, manual, design_pin)
     if manual:
         result['manual_design_approval'] = True
     return result
@@ -981,6 +999,27 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
         else:
             return dict(status='case_sync_target_missing', reason='business_scope_unverified')
 
+    daily = prior.get('daily_design_node')
+    if daily and prior.get('daily_prd'):
+        from .feishu_wiki_acceptance import document_digest
+        try:
+            matches = (str(node['id']) == daily and cfg.get('user_id') == row['owner']
+                       and cfg.get('mode') == 'development_design'
+                       and sum(f.get('field_key') == prd_field for f in item['fields']) == 1
+                       and document_digest(materials._document_link(cfg, item, policy)) == prior['daily_prd'])
+        except ValueError:
+            matches = False
+        if not matches:
+            return dict(status='design_inputs_changed')
+    continuing_review = (node.get('actual_finish_time') and prior.get('design_node') == 'completed'
+                         and prior.get('agiletc_url') and _delivery_revision(prior, prior))
+    if daily and not pending and not continuing_review:
+        if (not active or node.get('actual_finish_time') or str(node['id']) != daily
+                or not manual or _existing_link(item, case_fields)):
+            return dict(status='version_design_scope_changed', reason='design_scope_unverified')
+        if not prior.get('prd_only_revision') and materials.description_source(cfg, item, policy):
+            return dict(status='awaiting_materials', materials=[
+                dict(source='prd', status='blocked', reason='prd_document_required')])
     if design_pin is not None and not node.get('actual_finish_time'):
         if not active:
             return dict(status='version_design_scope_changed', reason='design_node_inactive')
@@ -997,7 +1036,7 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
             return dict(status='design_inputs_changed')
         if not prior.get('review_requested') or not prior.get('design'):
             return dict(status='completed', design_node='completed')
-        if manual and not prior.get('prd_sync_approved_revision'):
+        if manual and not _delivery_revision(prior, prior):
             return dict(status='case_review_blocked', design_node='completed', reason='design_inputs_changed')
         # Recover the link if the worker stopped after Feishu completed the design node.
         url = prior.get('agiletc_url')
@@ -1242,7 +1281,13 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     if not waiver and (not selected.links or manual or description or title_only):
         confirmation = _sync_revision(cfg, policy, prior, evidence, item, node['id'],
                                       selected.links, frozen, cases, target)
-        if prior.get('prd_sync_approved_revision') != confirmation:
+        if (daily and not title_only and not description and selected.links and not selected.unavailable
+                and not partial and not reviewed.get('questions') and _daily_delivery(prior, stats)
+                and auto and not bound and not prior.get('manual_audit')):
+            if prior.get('daily_delivery_revision', confirmation) != confirmation:
+                return dict(evidence, status='design_inputs_changed')
+            evidence['daily_delivery_revision'] = confirmation
+        elif prior.get('prd_sync_approved_revision') != confirmation:
             from .requirement_command_jobs import CASE_REVIEW
             snapshot = _node_snapshot(item, CASE_REVIEW, headers.get('X-USER-KEY'), prior.get('review_node_id'))
             review_option = snapshot['status']
@@ -1314,7 +1359,7 @@ def _advance(row, cfg, policy, prior, manual, design_pin):
     try:
         if auto:
             current = verified_scope(finishing=finished)
-            if design_pin is not None and not pending and _existing_link(current, case_fields):
+            if (daily or design_pin is not None) and not pending and _existing_link(current, case_fields):
                 return dict(evidence, status='draft_writeback_conflict')
             linked_ids = field_case_ids(current)
             if len(linked_ids) > 1:
@@ -1415,7 +1460,7 @@ def _review_synced_design(row, cfg, policy, receipt, fetch, headers, *, approval
     manual = _manual_approval(policy, prior) or receipt.get('manual_design_approval') is True
     version = (prior.get('selection') or {}).get('planning_version_id')
     if manual and (not version or prior.get('review_requested') is not True
-                   or not prior.get('prd_sync_approved_revision')):
+                   or not _delivery_revision(prior, receipt)):
         return dict(receipt, status='case_review_blocked', reason='design_inputs_changed')
     try:
         _target_scope(cfg, policy, row['story'], version)
@@ -1449,6 +1494,11 @@ def _review_synced_design(row, cfg, policy, receipt, fetch, headers, *, approval
     design = requirement_design_review.apply_decisions(run['result'], saved['design_id'], prior or receipt)
     review_gaps = [gap for gap in requirement_coverage.review_gaps(design)
                    if gap['code'] in QUALITY_GAPS | {'expectations_unresolved'}]
+    if receipt.get('daily_delivery_revision'):
+        current_stats = requirement_coverage.design_sync_coverage(design, prior, requirement_coverage.review_gaps(design))
+        if (not _daily_delivery(prior, current_stats) or current_stats != receipt.get('design_sync_coverage')
+                or design.get('questions')):
+            return dict(receipt, status='case_review_blocked', reason='design_inputs_changed')
     if review_gaps:
         return dict(receipt, status='case_review_blocked', review_gaps=review_gaps)
 
@@ -1487,7 +1537,7 @@ def _review_synced_design(row, cfg, policy, receipt, fetch, headers, *, approval
             # An auto-created AgileTC id is learned after approval. Hash the original target.
             digest = _sync_revision(cfg, policy, prior, receipt, item, finished['id'], links,
                                     frozen, design['cases'], approval_target or target)
-            if prior['prd_sync_approved_revision'] != digest:
+            if _delivery_revision(prior, receipt) != digest:
                 raise ValueError('design_inputs_changed')
         return item
 

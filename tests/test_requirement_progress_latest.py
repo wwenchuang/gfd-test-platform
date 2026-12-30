@@ -32,6 +32,8 @@ def test_progress_and_cards_must_follow_current_full_run(monkeypatch, newest, tm
     monkeypatch.setattr(progress, 'require_ui_actor', lambda *_a, **_k: profile)
     monkeypatch.setattr(business_line_service, 'configured_test_application', lambda _: {})
     monkeypatch.setattr(requirement_intake, '_db', lambda: nullcontext(None))
+    from task_server.services import daily_case_design
+    monkeypatch.setattr(daily_case_design, 'notices', lambda *args: [])
     monkeypatch.setattr(versions, '_receipts', lambda *a, **kw: ({}, source))
     monkeypatch.setattr(versions, '_release_rows', lambda _: [])
     result = progress.read({}, item, [], dict(required_platforms=['android']), preview_materials=lambda *_: [])

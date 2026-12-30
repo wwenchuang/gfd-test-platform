@@ -1,4 +1,6 @@
 """Read current PRD text from the configured tenant's Feishu Wiki or Docs link."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
 from functools import partial
 import hashlib
@@ -72,7 +74,7 @@ MAX_ORIGINAL_PIXELS = 16_000_000
 MAX_ORIGINAL_EDGE = 16_384
 MAX_EMBEDDED = 12
 # Per-source storage is distinct from a single model call or a workbook count.
-MAX_PRD_IMAGES = 84
+MAX_PRD_IMAGES = 120
 MAX_PRD_IMAGE_BYTES = 48 * 1024 * 1024
 MAX_MATERIAL_CLAUSES = 100
 MAX_BLOCK_PAGES = 40
@@ -153,6 +155,23 @@ def _app_token():
     return token
 
 
+_assigned_prd = ContextVar('assigned_prd', default=None)
+
+
+def document_digest(link):
+    # Do not persist a document URL or share access between simultaneous workers.
+    return hashlib.sha256(link.strip().encode()).hexdigest()
+
+
+@contextmanager
+def assigned_document(digest):
+    token = _assigned_prd.set(digest)
+    try:
+        yield
+    finally:
+        _assigned_prd.reset(token)
+
+
 def wiki_reference(link):
     if isinstance(link, dict):
         link = link.get('link') or link.get('url')
@@ -175,7 +194,7 @@ def wiki_reference(link):
     identity = os.environ.get('MIDSCENE_FEISHU_DOCS_IDENTITY', 'app')
     if identity == 'user':
         approved = set(os.environ.get('MIDSCENE_FEISHU_DOCS_USER_DOCUMENTS', '').split())
-        if kind + '/' + document not in approved:
+        if kind + '/' + document not in approved and document_digest(link) != _assigned_prd.get():
             raise ValueError('prd_document_out_of_scope')
     elif identity != 'app':
         raise ValueError('prd_document_identity_invalid')

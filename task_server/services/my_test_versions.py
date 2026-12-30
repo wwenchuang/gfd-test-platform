@@ -659,10 +659,12 @@ def read(actor):
         groups.extend(result['versions'])
         incomplete |= result['incomplete']
     groups.sort(key=lambda version: version['updated_at'], reverse=True)
-    if not groups:
-        return dict(status='partial' if incomplete else 'ready', versions=[], checked_at=now_ms)
-
+    from .daily_case_design import notices
     with requirement_intake._db() as db:
+        daily = notices(db, owner, projects)
+        extra = {'daily_design': daily} if daily else {}
+        if not groups:
+            return dict(status='partial' if incomplete else 'ready', versions=[], checked_at=now_ms, **extra)
         stages, commands = _receipts(db, owner, projects, by_version=True, for_display=True)
     releases = _release_rows(owner)
     packages = {key: package_bindings(configs, key, apps) for key, apps in projects.items()}
@@ -693,4 +695,4 @@ def read(actor):
             item['workflow_status'] = item['status']
             item['status'] = personal_status(item['workflow_status'], item['runs'])
         version['requirements'].sort(key=lambda row: (ORDER[row['status']], row['title'], row['id']))
-    return dict(status='partial' if incomplete else 'ready', versions=groups, checked_at=now_ms)
+    return dict(status='partial' if incomplete else 'ready', versions=groups, checked_at=now_ms, **extra)

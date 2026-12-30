@@ -1,6 +1,7 @@
 """Plan a reviewed QA smoke batch from the build receipt bound to a transferred story."""
 import hashlib
 import json
+import re
 
 from . import feishu_development_design as development
 from . import requirement_scripts, requirement_design, requirement_intake as intake
@@ -232,7 +233,7 @@ def _smoke_gate(batch,request):
     return 'continue' if 2*sum(a['status']=='passed' for a in attempts)>=len(expected) else 'smoke_blocked'
 
 
-def submit_build(cfg, event, link, value, *, current_source=None, hold_remaining=False):
+def submit_build(cfg, event, link, value, *, current_source=None, hold_remaining=False, replay_after=None):
     if not value:
         return {'status':'awaiting_qa_build'}
     if isinstance(value,str) and len(value) < 4096:
@@ -258,10 +259,11 @@ def submit_build(cfg, event, link, value, *, current_source=None, hold_remaining
         design = development.last_design(db,cfg['user_id'],sid,allow_legacy=bool(frozen))
     if not design or design['status'] != 'completed' or not json.loads(design['result']).get('cases'):
         return {'status':'awaiting_design'}
-    return submit_design(cfg,event,sid,platform,value,json.loads(design['result']),origin='integration', hold_remaining=hold_remaining)
+    return submit_design(cfg,event,sid,platform,value,json.loads(design['result']),origin='integration', hold_remaining=hold_remaining,
+                         **({'replay_after': replay_after} if replay_after is not None else {}))
 
 
-def submit_design(cfg,event,sid,platform,value,design,*,origin,hold_remaining=False):
+def submit_design(cfg,event,sid,platform,value,design,*,origin,hold_remaining=False,replay_after=None):
     # Pin reviewed cases to this exact design, never to a broad scenario fallback.
     revision = hashlib.sha256(intake._json(value).encode()).hexdigest()
     build = {k:value[k] for k in ('package','version_name','version_code','environment','build_id')}
@@ -270,7 +272,13 @@ def submit_design(cfg,event,sid,platform,value,design,*,origin,hold_remaining=Fa
         return {**plan,'source_id':sid}
     request = {**plan['smoke'], 'expected_build':build}
     def submit_phase(phase,cases):
-        run_revision = hashlib.sha256(f'{revision}/{phase}'.encode()).hexdigest()
+        suffix = ''
+        if replay_after is not None:
+            if (not hold_remaining or phase != 'smoke' or origin != 'integration'
+                    or build['environment'] != 'qa' or not re.fullmatch('[0-9a-f]{64}', replay_after)):
+                raise ValueError('invalid_smoke_replay')
+            suffix = '/confirmed-replay/' + replay_after
+        run_revision = hashlib.sha256(f'{revision}/{phase}{suffix}'.encode()).hexdigest()
         context=dict(requirement_revision=event['revision'],source_id=sid,phase=phase,platform=platform,**build)
         if plan.get('assets'):
             context.update(script_origin='requirement',generated_count=len(plan['assets']),deferred=plan['deferred'])

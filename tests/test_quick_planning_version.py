@@ -428,3 +428,58 @@ def test_verified_business_cannot_overwrite_a_different_version(monkeypatch):
     monkeypatch.setattr(sync,'_case_detail',lambda *a,**kw:item)
     with pytest.raises(ValueError,match='agiletc_scope_mismatch'):
         sync._verified_bound_case(target,URL)
+
+
+def timed(monthly, monkeypatch, eligible=True, *, complete=True):
+    if complete:
+        material = flow.materials.document_material()
+        assert 'Unapproved' in material.clauses[-1]
+        material.clauses.pop()
+    monthly.prior.update(daily_design_node='design', daily_audited_delivery=True, review_requested=True,
+                         review_node_id='review', manual_design_approval=True,
+                         design_sync_policy=flow.requirement_coverage.DESIGN_SYNC_POLICY)
+    monkeypatch.setattr(flow.requirement_coverage, 'design_sync_coverage',
+                        lambda *a, **kw: dict(total=20,covered=20,met=True,eligible=eligible,missing=[]))
+
+
+def test_timed_review_rechecks_library_and_does_not_launch_smoke(monthly, monkeypatch):
+    timed(monthly, monkeypatch)
+    result = monthly.run()
+    assert result['status'] == 'completed', result
+    assert result['review_node'] == 'completed' and result['daily_delivery_revision']
+    assert monthly.writes == ['create','sync','design','review']
+    assert 'prd_sync_approved_revision' not in result
+
+
+def test_timed_design_holds_when_audit_missing_or_blocked(monthly, monkeypatch):
+    timed(monthly, monkeypatch, False)
+    assert monthly.run()['status'] == 'prd_only_design_ready'
+    assert not monthly.writes
+
+
+def test_timed_review_does_not_finish_for_different_owner(monthly, monkeypatch):
+    timed(monthly, monkeypatch)
+    monthly.item['workflow_infos']['workflow_nodes'][1]['owners'] = ['other']
+    assert monthly.run()['status'] == 'case_review_owner_unverified'
+    assert monthly.writes == ['create','sync','design']
+
+
+def test_timed_design_does_not_publish_partial_figma(monthly, monkeypatch):
+    timed(monthly, monkeypatch, complete=False)
+    assert monthly.run()['status'] == 'prd_only_design_ready'
+    assert not monthly.writes
+
+
+def test_timed_delayed_review_resumes_after_workflow_activation(monthly, monkeypatch):
+    from task_server.services import requirement_command_jobs as commands
+    timed(monthly, monkeypatch)
+    finish = commands._finish_review_node
+    monkeypatch.setattr(commands, '_finish_review_node', lambda *a, **kw: {
+        'status':'case_review_waiting','design_node':'completed'})
+    first = monthly.run()
+    assert first['status'] == 'case_review_waiting'
+    monthly.prior.update(first)
+    monkeypatch.setattr(commands, '_finish_review_node', finish)
+    review = monthly.run()
+    assert review.get('review_node') == 'completed', (review['status'], review.get('reason'))
+    assert monthly.writes == ['create', 'sync', 'design', 'review']

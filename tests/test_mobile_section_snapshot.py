@@ -14,7 +14,7 @@ def bound(tmp_path, frames=13, embedded=1):
     return src, images
 
 
-@pytest.mark.parametrize('frames,images', [(13, 0), (48, 0), (48, 84)])
+@pytest.mark.parametrize('frames,images', [(13, 0), (48, 0), (48, 84), (48, 120)])
 def test_store_and_reload_whole_section(monkeypatch, tmp_path, frames, images):
     monkeypatch.setattr(design, '_root', lambda: tmp_path)
     src, data = bound(tmp_path, frames, images)
@@ -36,7 +36,7 @@ def test_store_and_reload_whole_section(monkeypatch, tmp_path, frames, images):
 def test_reject_unbound_snapshot_before_storage_and_before_use(monkeypatch, tmp_path, issue):
     monkeypatch.setattr(design, '_root', lambda: tmp_path)
     frames = dict(too_few=12, too_many=49).get(issue, 13)
-    src, images = bound(tmp_path, frames, 85 if issue == 'too_many_images' else 1)
+    src, images = bound(tmp_path, frames, 121 if issue == 'too_many_images' else 1)
     section, refs = src['figma_section'], src['figma_refs']
     if issue == 'unverified':
         src.pop('figma_section')

@@ -152,7 +152,27 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
     except (sqlite3.Error, ValueError, TypeError, AttributeError):
         return dict(status='auto_smoke_unverified')
     if history:
-        return dict(status='auto_smoke_exists', smoke_history=history)
+        from .ui_execution_service import get_ui_batch
+        existing = dict(status='auto_smoke_exists', smoke_history=history)
+        if not done or not version:
+            return existing
+        for batch_id in history:
+            if not re.fullmatch(r'uib_[a-f0-9]{32}', batch_id):
+                return existing
+            batch = get_ui_batch(actor, batch_id)
+            if (not batch or batch.get('owner_user_id') != cfg['user_id']
+                    or batch.get('app_id') != cfg['app_id'] or not batch.get('execution_settled')
+                    or batch.get('stop_pending')):
+                return existing
+        # The same confirmation can create only one new generation of smoke batches.
+        # A changed or still running history invalidates stale presses from other tabs.
+        import hashlib
+        marker = hashlib.sha256(json.dumps(history).encode()).hexdigest()
+        if not preview and selection.get('replay_after') != marker:
+            return existing
+        prior = dict(prior, selection=dict(selection, replay_after=marker))
+    elif selection.get('replay_after'):
+        return dict(status='auto_smoke_unverified')
     confirmation = ticket(cfg,story,prior,item)
     if done and not preview and prior.get('smoke_confirmation') != confirmation:
         return dict(status='stage_changed')
@@ -162,6 +182,8 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
     if not targets:
         return dict(status='auto_smoke_blocked', reason='飞书平台字段缺失、冲突或包含未支持的端')
     result = dict(status='auto_smoke_blocked', auto_version=version, auto_targets=[])
+    if history:
+        result.update(smoke_history=history, replay_after=marker)
     try:
         result['auto_cases'] = case_set(item)
     except (ValueError, KeyError, RuntimeError, OSError, BadZipFile):
@@ -226,7 +248,8 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
         if not cases or not tc._matches_export({}, dict(case_id=int(result['auto_cases']['id'])), story, cases):
             entry['state'] = '当前脚本和评审用例未匹配，未执行'
             continue
-        run = builds.submit_build(local, event, None, matches[0], current_source=source_id, hold_remaining=True)
+        run = builds.submit_build(local, event, None, matches[0], current_source=source_id, hold_remaining=True,
+                                  **({'replay_after': marker} if history else {}))
         entry['state'] = run['status']
         entry['batches'] = [b['ui_batch_id'] for b in run.get('batches',[]) if b.get('ui_batch_id')]
         if entry['batches']:
@@ -236,6 +259,30 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
         if done:
             result.update(status='confirm_smoke_replay', smoke_confirmation=confirmation)
     return result
+
+
+def current_results(actor, receipt):
+    """Project live states for this submission only. Never fill missing results from history."""
+    from .ui_execution_service import get_ui_batch
+    from .ui_execution_contract import AccessDenied
+    states = {}
+    for entry in receipt.get('auto_targets') or []:
+        for key in entry.get('batches') or []:
+            if not isinstance(key, str) or not re.fullmatch(r'uib_[a-f0-9]{32}', key):
+                continue
+            try:
+                batch = get_ui_batch(actor, key)
+            except (OSError, sqlite3.Error, AccessDenied, ValueError):
+                batch = None
+            if not batch or batch.get('owner_user_id') != actor.get('user_id') or batch.get('app_id') != PHONE:
+                states[key] = 'unknown'
+            elif batch.get('stop_pending'):
+                states[key] = 'cancelling'
+            elif not batch.get('execution_settled'):
+                states[key] = batch['status'] if batch.get('status') in ('queued','running','cancelling','blocked') else 'settling'
+            else:
+                states[key] = batch['status'] if batch.get('status') in ('passed','failed','cancelled','interrupted','timeout','skipped') else 'unknown'
+    return dict(receipt, smoke_results=states)
 
 
 def previous_batches(db, owner, cfg, story, version, version_name=None):

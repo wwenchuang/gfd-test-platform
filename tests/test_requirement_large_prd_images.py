@@ -112,12 +112,15 @@ def test_sheet_limit_is_not_the_image_limit(monkeypatch):
 
 
 def test_large_image_limits_and_no_fallback_to_truncated_data(monkeypatch, store):
-    assert wiki.MAX_PRD_IMAGES == 84 and model.MAX_SOURCE_PROTOTYPES == 132
-    calls = document(monkeypatch, 85)
+    assert wiki.MAX_PRD_IMAGES == 120 and model.MAX_SOURCE_PROTOTYPES == 168
+    calls = document(monkeypatch, 121)
     with pytest.raises(ValueError, match='prd_document_size_limit'):
         wiki.read_wiki_material('approved', large_prd=True)
     assert not calls
-    document(monkeypatch, 84)
+    document(monkeypatch, 91, tables=1)
+    full = wiki.read_wiki_material('approved', large_prd=True)
+    assert len(full.images) == 91 and store(full.images, 12)
+    document(monkeypatch, 120)
     images = wiki.read_wiki_material('approved', large_prd=True).images
     assert store(images, 12, refreshed=True)
     with pytest.raises(ValueError, match='figma_frame_count_invalid'):
@@ -224,7 +227,8 @@ def test_bounded_source_error_codes_and_pointer_markers():
     assert generation.design_failure_code('prd_inventory_missing_v60') == 'prd_inventory_missing_v60'
     assert generation.design_failure_code('prd_inventory_missing_v96') == 'prd_inventory_missing_v96'
     assert generation.design_failure_code('prd_inventory_missing_v132') == 'prd_inventory_missing_v132'
-    assert not generation.design_failure_code('prd_inventory_missing_v133')
+    assert generation.design_failure_code('prd_inventory_missing_v168') == 'prd_inventory_missing_v168'
+    assert not generation.design_failure_code('prd_inventory_missing_v169')
     shifted = [dict(entry, id=f'V{i+50}') for i, entry in enumerate(images)]
     assert not coverage._archived_picture_lines(clauses, 84, shifted)
     images[-1]['id'] = 'V131'
