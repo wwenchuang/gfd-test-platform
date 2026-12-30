@@ -58,6 +58,105 @@ def test_developer_page_requires_trusted_path_and_only_submits_once(monkeypatch)
     assert authorize.call_count == 1
 
 
+def android_phone_settings():
+    root = page(('设置', 40), ('清理缓存空间', 150), ('版本', 200), ('二维码', 520), ('退出登录', 710))
+    for n in root.iter():
+        n.set('package', 'com.kfb.model')
+    root[3].set('class', 'android.widget.ImageView')
+    root[3].set('bounds', '[480,420][620,560]')
+    return root
+
+
+def android_phone_dialog():
+    root = page(('退出切换', 40), ('请输入密码', 160), ('同意免责声明并进入开发者模式', 330))
+    for n in root.iter():
+        n.set('package', 'com.kfb.model')
+        n.set('enabled', 'true')
+        n.set('clickable', 'true')
+        n.set('class', 'android.widget.TextView')
+    root[1].set('class', 'android.widget.EditText')
+    root[1].set('resource-id', 'com.kfb.model:id/bd_develop_act_pwd')
+    root[2].set('resource-id', 'com.kfb.model:id/bd_develop_act_ok')
+    return root
+
+
+def test_android_phone_qa_authorizes_once_from_settings(monkeypatch):
+    device = Mock(platform='android', package='com.kfb.model')
+    settings, auth = android_phone_settings(), android_phone_dialog()
+    panel = page(('接口与网页环境', 150))
+    device.source.side_effect = [settings, auth, panel]
+    authorize = Mock()
+    monkeypatch.setattr(env, 'authorize_panel', authorize)
+    assert env.open_panel(device, observe=True) is panel
+    device.repeat_tap.assert_called_once()
+    assert authorize.call_count == 1
+    device.source.side_effect = [settings, auth, auth]
+    with pytest.raises(env.EnvironmentBlocked, match='未确认开发者授权'):
+        env.open_panel(device, observe=True)
+    assert authorize.call_count == 2
+
+
+@pytest.mark.parametrize('problem', [
+    'direct', 'wrong_settings', 'wrong_package', 'wrong_submit', 'wrong_exit',
+    'duplicate_field', 'duplicate_submit', 'disabled', 'filled', 'wrong_qr',
+])
+def test_android_phone_qa_rejects_untrusted_authorization(monkeypatch, problem):
+    device = Mock(platform='android', package='com.kfb.model')
+    settings, auth = android_phone_settings(), android_phone_dialog()
+    if problem == 'wrong_settings':
+        settings.set('package', 'com.kfb.model.hd')
+    elif problem == 'wrong_qr':
+        settings[3].set('package', 'com.kfb.model.hd')
+    elif problem == 'wrong_package':
+        auth[1].set('package', 'com.kfb.model.hd')
+    elif problem == 'wrong_submit':
+        auth[2].set('text', '同意进入开发者模式')
+    elif problem == 'wrong_exit':
+        auth[0].set('text', '退出登录')
+    elif problem == 'duplicate_field':
+        other = ET.SubElement(auth, 'n', dict(auth[1].attrib))
+        other.set('resource-id', 'com.kfb.model:id/other')
+    elif problem == 'duplicate_submit':
+        other = ET.SubElement(auth, 'n', dict(auth[2].attrib))
+        other.set('resource-id', 'com.kfb.model:id/other')
+    elif problem == 'disabled':
+        auth[2].set('enabled', 'false')
+    elif problem == 'filled':
+        auth[1].set('text', 'existing')
+    device.source.side_effect = [auth] if problem == 'direct' else [settings, auth]
+    authorize = Mock()
+    monkeypatch.setattr(env, 'authorize_panel', authorize)
+    with pytest.raises(env.EnvironmentBlocked):
+        env.open_panel(device, observe=True)
+    authorize.assert_not_called()
+
+
+@pytest.mark.parametrize('problem', ['unfocused', 'changed', 'valid'])
+def test_android_phone_qa_rechecks_field_and_submit(tmp_path, monkeypatch, problem):
+    monkeypatch.setattr(env.Path, 'home', lambda: tmp_path)
+    dummy = tmp_path / 'Library/Application Support/Midscene/environment-access/android-com.kfb.model'
+    dummy.parent.mkdir(parents=True)
+    dummy.write_text('fixture')
+    dummy.chmod(0o600)
+    device = Mock(platform='android', package='com.kfb.model')
+    focused, filled = android_phone_dialog(), android_phone_dialog()
+    focused[1].set('focused', 'false' if problem == 'unfocused' else 'true')
+    filled[1].set('focused', 'true')
+    filled[1].set('text', '••••')
+    if problem == 'changed':
+        filled[2].set('text', '其他操作')
+    panel = page(('接口与网页环境', 150))
+    device.source.side_effect = [android_phone_settings(), android_phone_dialog(), focused, filled, panel]
+    if problem == 'valid':
+        assert env.open_panel(device, observe=True) is panel
+        assert device.tap.call_count == 2
+    else:
+        with pytest.raises(env.EnvironmentBlocked):
+            env.open_panel(device, observe=True)
+        assert device.tap.call_count == 1
+    assert device.enter_secret.call_count == (0 if problem == 'unfocused' else 1)
+
+
 def test_ipad_sidebar_then_profile_gear():
     dev = Mock(platform='ios', package='com.kfb.3dhd')
     dev.source.side_effect = [

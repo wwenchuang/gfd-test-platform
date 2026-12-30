@@ -407,13 +407,16 @@ _HD_APPS = {'ios': 'com.kfb.3dhd', 'android': 'com.kfb.model.hd'}
 _PHONE_APPS = {'ios': 'com.kfb.3d', 'android': 'com.kfb.model'}
 
 
-def authorize_panel(device, root):
+def authorize_panel(device, root, *, qa_android_phone=False):
     # HD and phone share the same local environment-viewer credential on each
     # platform. Never derive a credential file name from untrusted job input.
     profile = _PHONE_APPS.get(device.platform)
     package = device.package
     if not profile or package not in (profile, _HD_APPS[device.platform]):
         raise EnvironmentBlocked('开发者授权页的应用不匹配')
+    if qa_android_phone and (device.platform != 'android' or package != profile
+                             or not _android_phone_dialog(root)):
+        raise EnvironmentBlocked('未确认手机开发者授权页面')
     if package != profile and not _developer_dialog(root, device.platform):
         raise EnvironmentBlocked('未确认平板开发者授权页面')
     if device.platform == 'android':
@@ -439,9 +442,9 @@ def authorize_panel(device, root):
     if not value or len(value) >= 255:
         raise EnvironmentBlocked('Runner 的开发者授权配置无效')
     device.tap(*center(field))
-    if package != profile or (device.platform == 'ios' and matches(root, '退出切换')):
+    if qa_android_phone or package != profile or (device.platform == 'ios' and matches(root, '退出切换')):
         current = device.source()
-        if not _developer_dialog(current, device.platform):
+        if not (_android_phone_dialog(current) if qa_android_phone else _developer_dialog(current, device.platform)):
             raise EnvironmentBlocked('开发者授权页已变化，未输入')
         if device.platform == 'android':
             entry = control(current, package + ':id/bd_develop_act_pwd')
@@ -456,7 +459,8 @@ def authorize_panel(device, root):
     # Re-locate after the keyboard changes the layout.
     updated = device.source()
     submit = control(updated, package + ':id/bd_develop_act_ok') if device.platform == 'android' else ios_button(updated, '同意免责声明并进入开发者模式')
-    if submit is None or (package != profile and not _developer_dialog(updated, device.platform)):
+    if (submit is None or (package != profile and not _developer_dialog(updated, device.platform))
+            or (qa_android_phone and not _android_phone_dialog(updated, filled=True))):
         raise EnvironmentBlocked('输入后无法定位开发者授权确认按钮')
     device.tap(*center(submit))
 
@@ -522,6 +526,25 @@ def _read_ios_account(device, button):
     raise EnvironmentBlocked('账户与安全页未显示指定账号，未更改账号')
 
 
+def _android_phone_dialog(root, *, filled=False):
+    """Only the native phone environment viewer may receive a QA authorization."""
+    app = _PHONE_APPS['android']
+    if root.get('package') != app:
+        return False
+    entry = control(root, app + ':id/bd_develop_act_pwd')
+    submit = control(root, app + ':id/bd_develop_act_ok')
+    cancel = control(root, '退出切换')
+    fields = [n for n in root.iter() if n.get('class') == 'android.widget.EditText'
+              and n.get('visible') != 'false']
+    if any(n is None or n.get('package') != app or n.get('enabled') != 'true'
+           or n.get('clickable') != 'true' for n in (entry, submit, cancel)):
+        return False
+    return (fields == [entry] and control(root, '同意免责声明并进入开发者模式') is submit
+            and submit.get('text') == '同意免责声明并进入开发者模式'
+            and cancel.get('text') == '退出切换'
+            and (filled or entry.get('text', '') in ('', '请输入密码')))
+
+
 def _developer_dialog(root, platform):
     if platform == 'android':
         app = _HD_APPS['android']
@@ -546,6 +569,7 @@ def open_panel(device, *, observe=False):
     repeated_entry = False
     authorization_sent = False
     tablet = observe and device.package == _HD_APPS.get(device.platform)
+    qa_android_phone = observe and device.platform == 'android' and device.package == _PHONE_APPS['android']
     scrolls = 0
     for attempt in range(14 if observe else 10):
         root=device.source()
@@ -558,12 +582,17 @@ def open_panel(device, *, observe=False):
             continue
         words={s for n in root.iter() if n.get('visible') != 'false' for s in names(n) if len(s)<45}
         if any('开发者模式' in s or '请输入密码' in s for s in words):
-            if observe and not (repeated_entry and (tablet or device.package == 'com.kfb.3d')
-                                and _developer_dialog(root, device.platform)):
-                raise EnvironmentBlocked('当前应用需要开发者授权，未验证环境')
+            if observe:
+                trusted = (_android_phone_dialog(root) if qa_android_phone else
+                           (tablet or device.package == _PHONE_APPS['ios']) and _developer_dialog(root, device.platform))
+                if not repeated_entry or not trusted:
+                    raise EnvironmentBlocked('当前应用需要开发者授权，未验证环境')
             if authorization_sent:
                 raise EnvironmentBlocked('App 未确认开发者授权，请检查 Runner 此应用的授权配置')
-            authorize_panel(device, root)
+            if qa_android_phone:
+                authorize_panel(device, root, qa_android_phone=True)
+            else:
+                authorize_panel(device, root)
             authorization_sent = True
             time.sleep(.9)
             continue
@@ -609,6 +638,10 @@ def open_panel(device, *, observe=False):
                 x,y=center(qr)
                 if device.platform=='android':
                     # The Android recording shows the blank area to the right of the QR.
+                    if qa_android_phone and (root.get('package') != device.package
+                                             or qr.get('package') != device.package
+                                             or not matches(root, '设置') or not matches(root, '清理缓存空间')):
+                        raise EnvironmentBlocked('无法确认手机设置页的环境入口')
                     _, top, right, bottom = bounds(qr)
                     width = max(bounds(n)[2] for n in root.iter())
                     x = (right + width) // 2
