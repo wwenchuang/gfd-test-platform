@@ -1,6 +1,20 @@
 // Report actions never create execution jobs. A report revision pins every export.
 (() => {
   const make=(tag,text)=>{const node=document.createElement(tag);if(text!==undefined)node.textContent=String(text);return node;};
+  // Presentation only. Keep archived snapshots and exported report revisions immutable.
+  const mobileEditions=new Map([['com.kfb.model','手机版'],['com.kfb.3d','手机版'],
+    ['com.kfb.model.hd','HD 平板版'],['com.kfb.3dhd','HD 平板版']]);
+  function attemptEdition(snapshot,attempt){
+    if(!attempt)return '';
+    const device=attempt.device_snapshot||{};
+    const packages=[attempt.metadata?.app_package,...(device.app_versions||[]).map(v=>v?.package)];
+    const editions=new Set(packages.map(p=>mobileEditions.get(p)).filter(Boolean));
+    if(!editions.size)return '';
+    if(mobileEditions.has(snapshot.app_id))editions.add(mobileEditions.get(snapshot.app_id));
+    if(/^iPhone/i.test(device.model))editions.add('手机版');
+    if(/^(?:iPad|(?:HONOR|荣耀)?\s*MagicPad)/i.test(device.model))editions.add('HD 平板版');
+    return editions.size===1?[...editions][0]:'端别待核';
+  }
   // A Runner attempt can stop at the environment guard before a business step starts.
   // Only show reasons already present in the report. Never print raw diagnostics.
   function precheckOnly(attempt) {
@@ -122,7 +136,8 @@
       if(failed&&attempt.status==='failed'&&!attempt.block_code&&['android','ios'].includes(attempt.platform))linkedFailure=attempt;
       const heading=failed?'本次失败证据':'本次执行证据';
       context.setAttribute('aria-label',heading);
-      const platform=({ios:'iOS',android:'Android'})[attempt.platform]||'移动端';
+      const platform=[({ios:'iOS',android:'Android'})[attempt.platform]||'移动端',
+        attemptEdition(snapshot,attempt)].filter(Boolean).join(' · ');
       const reason=unexecutedReason(attempt);
       const outcome=reason||({blocked:'前置阻塞',failed:'失败',passed:'通过',interrupted:'中断',timeout:'超时'})[attempt.status]||'待核对';
       const label=make('label','已定位的尝试 '),select=make('select');
@@ -271,7 +286,9 @@
         const ids=new Set(linkedArtifacts.map(item=>item.artifact_id));
         items=(items||[]).filter(item=>item?.attempt_id===options.attemptId&&ids.has(item.artifact_id));
       }
-      const signature=JSON.stringify([items||[],editable]);if(signature===evidenceSignature)return;evidenceSignature=signature;
+      const editions=new Map((snapshot?.attempts||[]).filter(a=>a?.attempt_id)
+        .map(a=>[a.attempt_id,attemptEdition(snapshot,a)]));
+      const signature=JSON.stringify([items||[],editable,[...editions]]);if(signature===evidenceSignature)return;evidenceSignature=signature;
       const host=node.querySelector('[data-report-evidence]');evidenceOpen=host.querySelector('details')?.open??evidenceOpen;host.replaceChildren();
       const artifacts=(items||[]).filter(item=>/^[a-f0-9]{64}$/.test(item.artifact_id)&&['html','jpg','png'].includes(item.kind));
       const count=artifacts.length;
@@ -281,7 +298,9 @@
           if(!group.length)continue;evidence.append(make('h4',heading));
           const list=make('div');list.className='ui-evidence-list';
           for(const [index,item]of group.entries()){
-            const isImage=item.kind!=='html',label=isImage?(item.display_name||`执行现场 · 图片 ${index+1}`):`原始报告 ${index+1}`,row=make('div'),info=make('div'),buttons=make('div'),button=make('button',isImage?'下载图片':'下载网页文件');
+            const isImage=item.kind!=='html',name=isImage?(item.display_name||`执行现场 · 图片 ${index+1}`):`原始报告 ${index+1}`;
+            const label=[editions.get(item.attempt_id),name].filter(Boolean).join(' · ');
+            const row=make('div'),info=make('div'),buttons=make('div'),button=make('button',isImage?'下载图片':'下载网页文件');
             row.className='ui-evidence-item';info.append(make('strong',label),make('small',isImage?[item.capture_context,item.kind.toUpperCase()].filter(Boolean).join(' · '):'HTML 网页文件 · 不是图片'));
             button.type='button';button.className='btn-sm';button.dataset.artifactId=item.artifact_id;
             button.onclick=()=>action(button,()=>downloadEvidence(item));buttons.append(button);
@@ -330,7 +349,9 @@
       if(!ready){text('[data-report-title]',status==='not_requested'?'本次执行证据':'本次报告');text('[data-report-summary]','');delete node.querySelector('[data-report-summary]').dataset.outcome;text('[data-report-owner]','');node.querySelector('[data-report-attempts]').replaceChildren();if(status==='unavailable'||status==='expired'){analysisView?.dispose();analysisHost.hidden=true;window.UiExecutionReplay?.close();node.querySelector('[data-report-evidence]').replaceChildren();evidenceSignature='';evidenceLoaded=false;node.querySelector('[data-report-notifications]').replaceChildren();deliverySignature='';reportFocus=null;evidenceFocus=null;evidenceOpen=false;}return;}
       const view=snapshot.presentation;
       text('[data-report-title]',view?.title||'发布测试报告');
-      text('[data-report-owner]','测试版本：'+(view?.test_versions?.join('；')||'未获取')+'\n执行人：'+(view?.owner||snapshot.owner_display_name||'未记录')+(view?.time_range?'\n测试时间：'+view.time_range:''));
+      const editions=new Set((snapshot.attempts||[]).map(a=>attemptEdition(snapshot,a)));
+      const legacy=editions.size===1 && !view?.coverage?.some(row=>row.ui_edition) ? [...editions][0] : '';
+      text('[data-report-owner]','测试版本：'+(view?.test_versions?.join('；')||'未获取')+(legacy?' · '+legacy:'')+'\n执行人：'+(view?.owner||snapshot.owner_display_name||'未记录')+(view?.time_range?'\n测试时间：'+view.time_range:''));
       const precheck=precheckSummary(snapshot);
       if(precheck && ![...(report.named_evidence||[]),...(snapshot.artifacts||[])].some(item=>item?.kind==='html')){
         node.querySelector('[data-report-replay]').hidden=true;
@@ -344,7 +365,7 @@
         const container=make('div'),table=make('table'),head=make('thead'),row=make('tr'),body=make('tbody');container.className='ui-report-coverage';
         for(const label of ['测试用例','覆盖场景与预期','结果'])row.append(make('th',label));head.append(row);table.append(head,body);
         for(const item of view.coverage||[]){const tr=make('tr');
-          const target=item.target_label||({ios:'苹果系统',android:'安卓系统'})[item.platform]||'系统未记录';
+          const target=[item.target_label||({ios:'苹果系统',android:'安卓系统'})[item.platform]||'系统未记录',legacy].filter(Boolean).join(' · ');
           tr.append(make('td',item.case_name+`（${target}）`+(item.attempt_no>1?`（第 ${item.attempt_no} 次）`:'')),make('td',item.scenario+'；预期：'+item.expected),make('td',precheck?'预检受阻，业务未执行':item.result));body.append(tr);
         }
         host.append(make('h3','🎯 覆盖场景及结果'));container.append(table);host.append(container);

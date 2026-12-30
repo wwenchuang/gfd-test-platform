@@ -474,3 +474,30 @@ test('missing pinned revision only shows expiration for that same batch',async t
   assert.equal(f.node.querySelector('[data-report-state]').textContent.includes('报告已过期'),id==='uib_example');
  }
 });
+
+test('historical mobile evidence follows the captured attempt, not list order, without rewriting downloads',async t=>{
+ const snapshot=structuredClone(SNAP);
+ snapshot.app_id='com.kfb.model.hd';
+ snapshot.attempts=[{attempt_id:'first',platform:'ios',device_snapshot:{model:'iPad13,1',app_versions:[{package:'com.kfb.3dhd'}]}},
+   {attempt_id:'next',platform:'ios',device_snapshot:{model:'iPad13,1',app_versions:[{package:'com.kfb.3d'}]}}];
+ const artifact=(attempt_id,i)=>({artifact_id:String(i).repeat(64),kind:'png',display_name:'问卷首页',attempt_id});
+ snapshot.artifacts=[artifact('next',1),artifact('first',2),artifact('missing',3)];
+ const original=structuredClone(snapshot);
+ const f=setup(t,async()=>({ok:true,report:{status:'ready',snapshot}}));await tick();
+ const images=Array.from(f.node.querySelectorAll('[data-evidence-preview]'),b=>b.getAttribute('aria-label'));
+ assert.match(images[0],/端别待核/);
+ assert.match(images[1],/HD 平板版.*问卷首页/);
+ assert.doesNotMatch(images[2],/HD 平板版|手机版/);
+ assert.deepEqual(snapshot,original);
+});
+test('previous report shows phone or tablet next to OS name even when old title is generic',async t=>{
+ for(const [app,packageName,edition] of [['com.kfb.model','com.kfb.3d','手机版'],['com.kfb.model.hd','com.kfb.model.hd','HD 平板版']]){
+  const snapshot=structuredClone(SNAP);
+  snapshot.app_id=app;
+  snapshot.attempts=[{attempt_id:'a',device_snapshot:{app_versions:[{package:packageName}]}}];
+  const f=setup(t,async()=>({ok:true,report:{status:'ready',snapshot}}));await tick();
+  assert.ok(f.node.querySelector('[data-report-owner]').textContent.includes(edition));
+  assert.ok(f.node.querySelector('[data-report-attempts] td').textContent.includes(edition));
+  assert.ok(!f.node.textContent.includes(packageName));
+ }
+});
