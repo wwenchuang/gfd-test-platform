@@ -348,3 +348,39 @@ def test_questionnaire_blocks_navigation_without_tapping_behind_it(platform,app)
         env.open_panel(phone,observe=True)
     phone.tap.assert_not_called()
     phone.back.assert_not_called()
+
+
+@pytest.mark.parametrize('package,numbers,expect,help_text', [
+    ('com.kfb.3dhd', ['137****5678'], '与指定账号不一致', '家长手机号'),
+    ('com.kfb.model.hd', ['137****5678'], '与指定账号不一致', '家长手机号'),
+    ('com.kfb.3dhd', [], '未读取到指定账号', '显示'),
+    ('com.kfb.3dhd', ['137****5678', '138****1234'], '多个账号', '多个账号'),
+    ('com.kfb.3d', ['137******78'], '与指定账号不一致', '登录账号'),
+    ('com.kfb.3d', ['137****5678'], '与指定账号不一致', '登录账号'),
+])
+def test_qa_account_guidance_uses_only_unambiguous_evidence(monkeypatch, package, numbers, expect, help_text):
+    from task_server.services.reviewed_smoke_plan import environment_hint
+    tablet = package.endswith('hd')
+    device = Mock(platform='ios' if package.startswith('com.kfb.3d') else 'android', package=package)
+    row = page(('设置' if tablet else '账户与安全', 45),
+               ('家长手机号' if tablet else '修改手机号', 275),
+               *((number, 275) for number in numbers))
+    for node in row[2:]:
+        node.set('bounds', '[911,275][1040,301]')
+    device.source.return_value = row
+    monkeypatch.setattr(env, 'open_panel', lambda guard, observe: guard.source())
+    monkeypatch.setattr(env, 'read_environment', lambda *args: ('qa', {}))
+    monkeypatch.setattr(env, '_current_target', lambda *args: True)
+    monkeypatch.setattr(env, 'leave_settings', Mock())
+    confirmation = Mock(return_value=True)
+    monkeypatch.setattr(env, '_consume_confirmation', confirmation)
+    job = dict(runtime_environment='qa', device_id='test', target_package=package,
+               qa_observe=True, qa_account_mask='138****1234')
+    log = []
+    with pytest.raises(env.EnvironmentBlocked, match=expect) as exc:
+        env.verify_in_scope(device, job, log.append)
+    assert help_text in environment_hint(str(exc.value) + ' 13700005678')
+    assert all(digits not in str(log) + str(exc.value) + environment_hint(str(exc.value))
+               for digits in ['137', '138', '1234', '5678'])
+    confirmation.assert_not_called()
+    device.tap.assert_not_called()

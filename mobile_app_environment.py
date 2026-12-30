@@ -1041,13 +1041,19 @@ def verify_in_scope(device, job, progress):
                  else '已核对测试选项和当前应用的 QA 接口、网页地址')
         leave_settings(device if account else app, require_login=True, observe=True)
         if account:
+            if len(device.visible) + len(device.short) > 1:
+                raise EnvironmentBlocked('读取到多个账号或不同格式的账号，无法唯一核实指定账号，未切换账号')
             if device.short:
-                if (device.visible or device.short != {account[:3] + '******' + account[-2:]}
-                        or not _consume_confirmation(job)):
+                if device.short != {account[:3] + '******' + account[-2:]}:
+                    raise EnvironmentBlocked('当前登录账号可见位与指定账号不一致，未使用登录确认')
+                if not _consume_confirmation(job):
                     raise EnvironmentBlocked('指定账号仅显示前 3 后 2 位，缺少一致的本次登录确认')
                 progress('iPhone 仅显示手机号前 3 后 2 位，已匹配并使用本次登录确认')
+            elif not device.visible:
+                raise EnvironmentBlocked('未读取到指定账号的手机号，未切换账号')
             elif device.visible != {account}:
-                raise EnvironmentBlocked('未能从个人页面唯一核实指定账号，未切换账号')
+                field = '家长手机号' if device.package == _HD_APPS.get(device.platform) else '登录账号'
+                raise EnvironmentBlocked(f'当前{field}与指定账号不一致，未切换账号')
             else:
                 progress('已核对指定账号显示的手机号首三位和末四位')
         progress('已只读核验 QA 接口、网页环境及登录状态')
