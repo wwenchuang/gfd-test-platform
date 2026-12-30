@@ -73,6 +73,10 @@ def resolve_ui_target(app_id, device_target, actor=None, *, permission="ui.execu
     target_package = mappings.get(platform) if isinstance(mappings, dict) else None
     if platform == "android" and not target_package:
         target_package = app_id
+    tablet = platform == "ios" and app_id == "com.kfb.model.hd"
+    if tablet and not target_package:
+        target_package = "com.kfb.3dhd"
+        mappings = {**(mappings or {}), "ios": target_package}
     if not isinstance(target_package, str) or not target_package:
         return blocked("app_mapping_missing")
     runner = runner_service.list_runners().get(runner_id)
@@ -88,6 +92,13 @@ def resolve_ui_target(app_id, device_target, actor=None, *, permission="ui.execu
     device = next((item for item in runner.get("devices") or [] if item.get("device_id") == device_id), None)
     if not device:
         return blocked("device_not_found")
+    if tablet and (not str(device.get("model", "")).startswith("iPad")
+                   or target_package != "com.kfb.3dhd"
+                   or not any(a.get("package") == target_package and a.get("installed") is True
+                              for a in device.get("installed_apps", []))):
+        return blocked("app_mapping_missing")
+    if platform == "ios" and app_id == "com.kfb.model" and str(device.get("model", "")).startswith("iPad"):
+        return blocked("platform_mismatch")
     if device.get("platform") != platform:
         return blocked("platform_mismatch")
     if platform not in (capabilities.get("ui_platforms") or []):

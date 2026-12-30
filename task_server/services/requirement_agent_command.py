@@ -207,15 +207,18 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
                             (item_id == linked_id[1] if linked_id else requirement in title) and
                             (not rule.get("title_contains") or rule["title_contains"] in title)):
                         scoped_ids.add(int(item_id))
-                    elif (intent == "run_tests" and item_type == "story" and not linked_id
+                    elif (intent == "run_tests" and item_type == "story"
                           and item_id.isascii() and item_id.isdigit() and isinstance(title, str)
-                          and _title_key(requirement) == _title_key(title)):
+                          and (item_id == linked_id[1] if linked_id else _title_key(requirement) == _title_key(title))):
                         # Discovery only. A title match cannot grant the right to run a job.
                         exact_ids.add(int(item_id))
                 if len(rows) < 50:
                     break
             else:
                 raise ValueError("需求范围太大，请缩小范围")
+        if intent == "run_tests" and item_type == "story" and not (scoped_ids or exact_ids):
+            from .requirement_auto_smoke import known_design_ids
+            exact_ids.update(known_design_ids(rules, requirement, linked_id[1] if linked_id else None))
         title_only.update((project, str(i)) for i in exact_ids - scoped_ids)
         scoped_ids.update(exact_ids)
         if not scoped_ids:
@@ -237,7 +240,7 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
         for row in details:
             if (isinstance(row, dict) and str(row.get("id")) in {str(i) for i in scoped_ids}
                     and row.get("project_key") == project and row.get("work_item_type_key") == item_type):
-                if ((project, str(row["id"])) in title_only
+                if (not linked_id and (project, str(row["id"])) in title_only
                         and _title_key(row.get("name") or "") != _title_key(requirement)):
                     return {"status": "requirement_not_found", "intent": intent}
                 candidates[project, row["id"]] = row, rules
@@ -311,6 +314,26 @@ def inspect_requirement(command, configs, *, post, policies=None, model=_parse_w
         **({"selection": selection} if selection else {}),
         **({"reason": reason} if reason else {}),
     }
+
+    if (intent == "run_tests" and result["app_id"] == "com.kfb.model"
+            and (linked_id or _title_key(requirement) == _title_key(row["name"]))
+            and not re.search(r"接口|API", command, re.I)
+            and len({r.get("app_id") for r in rules}) == 1):
+        from .requirement_qa_report import planning_version
+        allowed = [r for r in rules if r.get("mode") == "qa_build_smoke"
+                   and r.get("work_item_type_key") == "story"]
+        nodes = [n for n in workflow.get("workflow_nodes") or [] if isinstance(n, dict) and n.get("name") == "测试冒烟"]
+        if len(allowed) == len(nodes) == 1 and nodes[0].get("id") in allowed[0].get("current_node_ids", []):
+            node = nodes[0]
+            done = bool(node.get("actual_finish_time")) and node["id"] not in active
+            if (not policy and (done or status == "command_story_policy_unconfigured")) or (
+                    done and smoke_node == node["id"] and status == "smoke_already_completed"):
+                version = planning_version(row)
+                if not version:
+                    return dict(result, status="qa_version_unverified")
+                result.pop("reason", None)
+                result.update(status="auto_smoke_match", selection=dict(planning_version_id=version,
+                              auto_smoke_node=node["id"], completed_smoke=done))
 
     if intent == "check_progress":
         from .feishu_requirement_sync import _value

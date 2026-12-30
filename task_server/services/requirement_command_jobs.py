@@ -55,6 +55,10 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
         initial["joint_required"] = True
     if selection:
         initial["selection"] = selection
+    if selection and selection.get("auto_smoke_node"):
+        initial.pop("joint_required", None)
+        if selection.get("completed_smoke"):
+            initial["smoke_confirmation"] = result["smoke_confirmation"]
     if design_pin:
         initial.update(design_only_recovery=True, design_pin=design_pin)
     if full_lifecycle:
@@ -111,6 +115,10 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
                 db.execute("UPDATE requirement_commands SET due=0,result=? WHERE id=? AND due=?", (
                     json.dumps(initial, ensure_ascii=False), identifier, TERMINAL_DUE))
                 return {"id": identifier, **initial}
+        if (selection and selection.get("auto_smoke_node") and row["due"] == TERMINAL_DUE
+                and _receipt(row)["status"] in {"auto_smoke_blocked", "auto_smoke_unverified", "stage_changed"}):
+            db.execute("UPDATE requirement_commands SET result=?,due=0 WHERE id=?", (json.dumps(initial), identifier))
+            return {"id":identifier, **initial}
         if result["intent"] == "run_api_tests" and row["due"] == TERMINAL_DUE:
             db.execute("UPDATE requirement_commands SET due=0,result=? WHERE id=? AND due=?", (
                 json.dumps(initial, ensure_ascii=False), identifier, TERMINAL_DUE))
@@ -1786,7 +1794,18 @@ def _tick_claimed(row, now, configs, policies):
             from .requirement_version_case_design import version_case_policy
 
             policy = version_case_policy(project_policies, app_id, row["story"], selection["planning_version_id"])
-        if prior_receipt.get("full_lifecycle") and prior_receipt.get("review_node") == "completed":
+        if row["intent"] == "run_tests" and selection.get("auto_smoke_node"):
+            from . import requirement_auto_smoke as auto
+            cfg = auto.matched_rule(rules, row["owner"], project_key, app_id)
+            actor = actor_from_trusted_username(cfg['username'])
+            if actor.get('user_id') != row['owner'] or not designs.authorized(row['owner'], cfg['username']):
+                raise PermissionError()
+            with actor_context(actor):
+                try:
+                    result = auto.check(cfg, row['story'], prior_receipt, actor, _story)
+                except (sqlite3.Error, designs.Missing, AttributeError):
+                    result = dict(status='auto_smoke_unverified')
+        elif prior_receipt.get("full_lifecycle") and prior_receipt.get("review_node") == "completed":
             result = _advance_lifecycle(row, rules, policy or {}, prior_receipt)
         else:
             result = advance(row, rules, policy or {}) if policy or selection.get("version_case_design") else {
@@ -1803,6 +1822,10 @@ def _tick_claimed(row, now, configs, policies):
         delivery_denied = isinstance(exc, PermissionError) and bool(json.loads(row["result"]).get("delivery_checkpoint"))
     completed = {"completed", "joint_api_failed", "defect_closed", "smoke_blocked", "regression_failed", "regression_unverified", "stage_changed", "lifecycle_blocked",
                  "figma_design_synced", "draft_writeback_conflict", "version_design_scope_changed"} | qa_report.TERMINAL | API_TERMINAL
+    if row['intent'] == 'run_tests' and (prior_receipt.get('selection') or {}).get('auto_smoke_node'):
+        if result.get('status') == 'command_blocked':
+            result = dict(status='auto_smoke_unverified')
+        completed.add(result['status'])
     if result.get("reason") == "description_changed" and policy and policy.get("description_design") is True:
         result = {"status": "description_changed"}
     if delivery_denied:

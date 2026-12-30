@@ -1527,6 +1527,12 @@ window.WorkbenchProject = (() => {
       specified_build_missing: '暂未查到这条需求当前材料的指定 QA 构建',
       specified_build_ambiguous: '构建号匹配多个平台，请在指令中写明 Android 或 iOS',
       specified_build_download_unverified: '无法核对指定包的蒲公英通知与下载回执',
+      auto_smoke_preview: '已自动匹配冒烟范围 · 仅预览',
+      confirm_smoke_replay: '飞书冒烟已完成 · 未查到对应的平台冒烟批次',
+      auto_smoke_blocked: '冒烟预检受阻 · 未下发真机',
+      auto_smoke_unverified: '未能核实冒烟记录或执行条件，请稍后重新查询',
+      auto_smoke_exists: '已找到平台冒烟批次，本次未重复下发',
+      auto_smoke_submitted: '已提交冒烟，请打开批次查看实际结果',
       specified_build_scope_changed: '该构建已有不同的材料或设备绑定，执行已暂停',
       specified_build_inbox_required: '该需求尚未接入 QA 构建回执',
       case_review_blocked: '用例已同步，评审条件待核对',
@@ -1549,7 +1555,7 @@ window.WorkbenchProject = (() => {
       ambiguous_requirement: '匹配到多个需求，请输入更完整的需求名',
       requirement_not_found: '未在已配置的飞书需求范围内找到匹配项',
       queued: '任务已提交',
-      smoke_already_completed: '飞书冒烟已通过，未重复发起',
+      smoke_already_completed: '飞书冒烟节点已结束，平台执行情况待核对',
       design_running: '正在生成用例',
       design_busy: '等待生成资源',
       draft_writeback_pending: 'PRD 初稿已同步，等待回写核对',
@@ -2351,7 +2357,7 @@ window.WorkbenchProject = (() => {
           (result.status === 'prd_only_sync_queued' && result.design_gap_approval ? '已确认缺口，等待同步用例设计' : '') ||
           (result.manual_audit && result.design_gap_revision ? '草稿可手动同步，仍有内容待核对' : '') || designError || materialChoice ||
           (result.intent === 'run_tests' && result.status === 'command_story_policy_unconfigured' ?
-            '需求 #' + result.requirement_id + ' 未配置自动执行范围。请先配置冒烟节点、用例和构建的对应关系，未启动测试。' : '') ||
+            '需求 #' + result.requirement_id + ' 未能匹配自动执行范围。请核对需求名称、冒烟节点和规划版本，未启动测试。' : '') ||
           lifecycleLabels[result.lifecycle_status] || messages[result.lifecycle_status] ||
           lifecycleLabels[result.status] || messages[result.status] || result.status,
         draftState || notice || restricted || designError || readbackPending || window.WorkbenchCompanion.deliveryNotice(result) || window.WorkbenchCompanion.designReason(result.reason)
@@ -2391,6 +2397,43 @@ window.WorkbenchProject = (() => {
       coverageRenderKey = coverageKey(result);
       const {notice, restricted, designError, sections, canApi, correction} = updateHeadline(result);
       links.replaceChildren();
+      if (!restricted && !notice && (result.auto_targets || result.smoke_history)) {
+        const box = line(links, '', 'section');
+        box.style.cssText = 'grid-column:1/-1;display:grid;gap:10px;padding:16px;background:#f6fafa;border:1px solid #d5e4e3;border-radius:12px;overflow-wrap:anywhere';
+        const cases = result.auto_cases;
+        if (result.auto_version) line(box, '测试环境 · V' + result.auto_version, 'strong');
+        if (cases && /^http:\/\/qa-agiletc\.gongfudou\.com\/caseManager\/\d+\/\d+\/undefined\/0$/.test(cases.url)) {
+          const a = line(box, 'AgileTC ' + cases.id + (cases.total ? ' · ' + cases.total + ' 条用例，' + cases.smoke.length + ' 条标记冒烟' : ' · 已核对需求归属'), 'a');
+          a.href = cases.url;
+          a.target = '_blank';
+          a.rel = 'noopener noreferrer';
+        }
+        const history = new Set(result.smoke_history || []);
+        for (const row of result.auto_targets || []) {
+          const item = line(box, '', 'div');
+          item.style.cssText = 'display:flex;align-items:baseline;gap:6px 16px;flex-wrap:wrap;border-top:1px solid #dde9e8;padding-top:8px';
+          line(item, row.label, 'strong');
+          line(item, [row.model,row.build].filter(Boolean).join(' · '), 'span');
+          line(item, row.state, 'span');
+          (row.batches || []).forEach(id => history.add(id));
+        }
+        for (const id of history) {
+          if (/^uib_[a-f0-9]{32}$/.test(id)) line(box, '查看冒烟批次 ' + id.slice(-8), 'a').href = '?ui_batch=' + id;
+        }
+        if (!result.preview && result.status === 'confirm_smoke_replay' && !history.size && result.smoke_confirmation) {
+          line(box, '只补跑当前需求的测试环境冒烟。执行前重新核对设备、构建与脚本，不重复完成飞书节点。');
+          const action = line(box, '确认补跑冒烟', 'button');
+          action.type = 'button';
+          action.style.justifySelf = 'start';
+          const original = input.value;
+          const ticket = generation;
+          action.onclick = () => {
+            if (!current() || ticket !== generation || action.disabled || input.value !== original) return;
+            action.disabled = true;
+            void send(false, result.smoke_confirmation);
+          };
+        }
+      }
       if (!restricted && !notice && !result.preview) {
         const ticket = generation;
         window.WorkbenchCompanion.gapAction(links, result, apiRequest, reply => {
@@ -2924,6 +2967,7 @@ window.WorkbenchProject = (() => {
         if (result.design_gap_revision || (result.saved_gaps_checked && result.status === 'prd_design_coverage_pending') || (result.design_gap_approval &&
             ['design_inputs_changed','command_blocked','prd_design_coverage_pending'].includes(result.status))) return;
         if (result.status === 'draft_writeback_conflict' && result.material_refresh?.status !== 'queued') return;
+        if (/^auto_smoke_/.test(result.status)) return;
         pending = result.material_refresh?.status === 'queued' ||
           (result.full_lifecycle && !['qa_completed', 'lifecycle_blocked'].includes(result.status)) ||
           !['completed', 'joint_api_failed', 'defect_closed', 'smoke_blocked', 'regression_failed', 'regression_unverified', 'stage_changed', 'lifecycle_blocked',
@@ -3077,7 +3121,7 @@ window.WorkbenchProject = (() => {
       void findDesign();
       form.scrollIntoView?.({block:'nearest'});
     });
-    async function send(previewOnly) {
+    async function send(previewOnly, smokeTicket) {
       if (!current() || button.disabled || !form.reportValidity()) return;
       const command = input.value.trim();
       if (!previewOnly && command && !/^(?:https?:|#qa-story=)/i.test(command) &&
@@ -3102,10 +3146,11 @@ window.WorkbenchProject = (() => {
       links.replaceChildren();
       try {
         const result = await apiRequest('/platform/requirement-design/command', {
-          method: 'POST', body: {command: input.value, ...(previewOnly ? {preview: true} : {})},
+          method: 'POST', timeoutMs: 60000, body: {command: input.value, ...(previewOnly ? {preview: true} : {}),
+            ...(smokeTicket ? {confirm_smoke: smokeTicket} : {})},
         });
         if (!current()) return;
-        if (active !== generation) return;
+        if (active !== generation || input.value.trim() !== command) return;
         if (['requirement_not_found','ambiguous_requirement'].includes(result.status)) {
           if (!previewOnly && result.intent === 'design_cases') {
             button.disabled = false;

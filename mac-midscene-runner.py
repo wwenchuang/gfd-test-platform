@@ -930,6 +930,14 @@ def ios_app_mappings():
     return mappings
 
 
+def ios_device_apps(model):
+    mappings = dict(ios_app_mappings())
+    if str(model).startswith("iPad") and mappings.get("com.kfb.model") == "com.kfb.3d":
+        # The phone edition can also be installed on iPad. Never advertise it as HD.
+        mappings["com.kfb.model"] = "com.kfb.3dhd"
+    return mappings
+
+
 def ios_device_metadata(device_id):
     cached = _IOS_METADATA_CACHE.get(device_id)
     if cached and time.monotonic() - cached[0] < 60:
@@ -949,9 +957,9 @@ def ios_device_metadata(device_id):
         pass
     row["battery_level"] = ios_battery_level(device_id)
     row["installed_apps"] = []
-    for source_package, bundle in ios_app_mappings().items():
+    for source_package, bundle in ios_device_apps(row["model"]).items():
         entry = {"package": bundle, "source_package": source_package,
-                 "name": {"com.kfb.model": "智小白3D", "com.xbxxhz.box": "小白学习"}.get(source_package, bundle)}
+                 "name": "智小白3D HD" if bundle == "com.kfb.3dhd" else {"com.kfb.model": "智小白3D", "com.xbxxhz.box": "小白学习"}.get(source_package, bundle)}
         try:
             raw = subprocess.check_output(["ideviceinstaller", "-u", device_id, "list", "-b", bundle, "--xml"], timeout=8, stderr=subprocess.DEVNULL)
             apps = plistlib.loads(raw)
@@ -1153,8 +1161,14 @@ class IOSWDARecovery:
                 state["attempts"] += 1
                 state["started"] = time.monotonic()
                 state["was_ready"] = False
-                state["process"] = subprocess.Popen(["xcodebuild", "-project", str(project),
-                    "-scheme", "WebDriverAgentRunner", "-destination", f"id={device_id}",
+                # A newly provisioned tablet can have its own signed XCTest products.
+                # Never replace the phone's build directory while its session is active.
+                products = Path(__file__).resolve().parent / "wda-products" / safe_id
+                target = ["-project", str(project), "-scheme", "WebDriverAgentRunner"]
+                if products.is_dir():
+                    manifest, = products.glob("WebDriverAgentRunner_*.xctestrun")
+                    target = ["-xctestrun", str(manifest)]
+                state["process"] = subprocess.Popen(["xcodebuild", *target, "-destination", f"id={device_id}",
                     "-destination-timeout", "15", "test-without-building"],
                     stdout=state["log"], stderr=subprocess.STDOUT, start_new_session=True)
                 state["reason"] = f"WDA 正在恢复（第 {state['attempts']} 次，启动最长 90 秒）"
@@ -2052,7 +2066,7 @@ def poll_tracking(devices):
                             raise ValueError("iOS Runner 正在执行其他任务")
                         _IOS_JOB_ACTIVE.set()
                     try:
-                        bundle=ios_app_mappings()["com.kfb.model"]
+                        bundle=ios_device_apps(ios_device_metadata(selected)["model"])["com.kfb.model"]
                         if is_probe:
                             from mobile_tracking_ios_probe import probe
                             result={'device':selected,'probeResult':probe(selected,bundle)}
@@ -3533,6 +3547,13 @@ def _run_job(job):
         data = yaml.safe_load(source)
         launches = [step["launch"] for task in (data or {}).get("tasks", []) for step in task.get("flow", []) if "launch" in step]
         source_app, bundle_id = ios_job_mapping(job, launches)
+        if bundle_id in {"com.kfb.3d", "com.kfb.3dhd"}:
+            device = ios_device_metadata(device_id)
+            if not device.get("ios_pairing_verified") or not any(
+                a.get("package") == bundle_id and a.get("installed") is True
+                for a in device.get("installed_apps", [])
+            ):
+                raise ValueError("当前设备未核实对应的手机版或 HD 版，停止执行")
         job_dir = WORKSPACE / job["job_id"]
         write_text(job_dir / "source.yaml", source)
         with ios_usb_forward(device_id) as port:

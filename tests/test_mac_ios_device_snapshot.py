@@ -128,3 +128,20 @@ def test_reports_both_supported_apps_and_missing_app_explicitly(monkeypatch):
     apps = runner.ios_device_metadata('iphone')['installed_apps']
     assert {a['package']:a['version_name'] for a in apps} == {'com.kfb.3d':'1.19.7','com.xbxxhz.box':'4.50.2'}
     assert apps[0]['source_package'] == 'com.kfb.model'
+
+
+def test_ipad_uses_hd_even_when_phone_edition_is_installed(monkeypatch):
+    import plistlib
+    def read(command, **kwargs):
+        if command[0] == 'ideviceinfo':
+            return plistlib.dumps(dict(ProductType='iPad15,7', UniqueDeviceID='tablet'))
+        bundle = command[command.index('-b')+1]
+        assert bundle != 'com.kfb.3d'
+        return plistlib.dumps([dict(CFBundleIdentifier='com.kfb.3dhd', CFBundleShortVersionString='2.1.0',
+                                   CFBundleVersion='49')])
+    monkeypatch.setattr(runner.subprocess,'check_output',read)
+    monkeypatch.setattr(runner,'ios_battery_level',lambda _:80)
+    row = runner.ios_device_metadata('tablet')
+    app = next(a for a in row['installed_apps'] if a['source_package'] == 'com.kfb.model')
+    assert (app['package'],app['version_code'],app['installed']) == ('com.kfb.3dhd','49',True)
+    assert runner.ios_device_apps('iPhone14,5')['com.kfb.model'] == 'com.kfb.3d'

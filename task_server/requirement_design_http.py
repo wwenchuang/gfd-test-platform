@@ -112,7 +112,10 @@ def register_routes(route_get,route_post):
             from task_server.services import requirement_version_report
 
             body = handler._body()
-            _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle', 'lookup_design', 'version_choices'))
+            _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle', 'lookup_design', 'version_choices', 'confirm_smoke'))
+            if 'confirm_smoke' in body and (set(body) != {'command','confirm_smoke'}
+                    or not isinstance(body['confirm_smoke'], str) or not body['confirm_smoke']):
+                raise ValueError('请单独确认当前需求的冒烟')
             preview = body.get('preview', False)
             if type(preview) is not bool:
                 raise ValueError('预览参数无效')
@@ -161,6 +164,8 @@ def register_routes(route_get,route_post):
                 policies = json.loads(Path(policy_path).read_text()) if policy_path else {}
                 reference = requirement_version_report.command_reference(
                     body['command'], requirement_types={cfg.get('work_item_type_key') for cfg in configs})
+                if reference and 'confirm_smoke' in body:
+                    return dict(status='stage_changed')
                 if reference:
                     result = requirement_version_report.read(current_actor(), configs, policies, reference)
                     if not preview and result.get('version_report'):
@@ -169,6 +174,26 @@ def register_routes(route_get,route_post):
                 result = inspect_requirement(body['command'], configs, post=project_post, policies=policies)
             except (RuntimeError, OSError):
                 return {'status': 'feishu_unavailable'}
+            confirmation = body.get('confirm_smoke')
+            if confirmation is not None and (preview or result['status'] != 'auto_smoke_match'
+                    or not result['selection']['completed_smoke'] or not isinstance(confirmation, str)):
+                return dict(status='stage_changed')
+            if result['status'] == 'auto_smoke_match':
+                from task_server.services import requirement_auto_smoke as auto, requirement_command_jobs as jobs
+                cfg = auto.matched_rule(configs, owner, result['project'], result['app_id'])
+                done = result['selection']['completed_smoke']
+                if done or preview:
+                    try:
+                        info = auto.check(cfg, str(result['requirement_id']), result, current_actor(),
+                                          jobs._story, preview=True)
+                    except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
+                        return dict(status='auto_smoke_unverified')
+                    if preview or not confirmation or info.get('status') != 'confirm_smoke_replay':
+                        return {**result, **info, 'preview':preview}
+                    if info['smoke_confirmation'] != confirmation:
+                        return dict(status='stage_changed')
+                    result['smoke_confirmation'] = confirmation
+                return enqueue(owner, dict(result,status='prepare_and_run'))
             if result['status'] == 'requirement_progress':
                 from task_server.services.requirement_progress import read
 

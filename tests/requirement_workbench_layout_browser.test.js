@@ -189,7 +189,7 @@ test('overview prioritizes the command, keeps input between views and shows its 
   await page.getByText('预览 · 多色线盒检索优化 · 测试冒烟 · 已到冒烟阶段', {exact: true}).waitFor();
   await page.getByText('计划平台：Android、iOS',{exact:true}).waitFor();
   await page.getByRole('button', {name: '提交指令'}).click();
-  await page.getByText('多色线盒检索优化 · 飞书冒烟已通过，未重复发起', {exact: true}).waitFor();
+  await page.getByText('多色线盒检索优化 · 飞书冒烟节点已结束，平台执行情况待核对', {exact: true}).waitFor();
   if (process.env.WORKBENCH_LAYOUT_PREVIEW) await page.screenshot({path: process.env.WORKBENCH_LAYOUT_PREVIEW});
   await nav.getByRole('button', {name: '测试报告'}).click();
   await page.getByRole('heading', {name: '最近真机测试结果'}).waitFor();
@@ -2783,10 +2783,35 @@ test('NPS command reports its actual blocker without routing to case generation'
   });
   await page.getByRole('textbox', {name:'输入需求测试指令'}).fill(command);
   const submit = page.getByRole('button', {name:'提交指令'});
-  for (const text of ['指令解析超时','未找到可执行的需求','未配置自动执行范围']) {
+  for (const text of ['指令解析超时','未找到可执行的需求','未能匹配自动执行范围']) {
     await submit.click();
     await page.getByText(text,{exact:false}).first().waitFor();
   }
-  await page.getByText(/NPS.*测试冒烟.*未配置自动执行范围/).first().waitFor();
+  await page.getByText(/NPS.*测试冒烟.*未能匹配自动执行范围/).first().waitFor();
   assert.deepEqual(sent,[{command},{command},{command}]);
+});
+
+test('completed Feishu smoke needs a separate explicit click only without platform history', async t => {
+  const {page} = await open(t);
+  const title = 'NPS+问卷调研（APP、Pad）';
+  const command = '帮我测一下 ' + title;
+  const sent = [];
+  const id = 'uib_' + '4'.repeat(32);
+  await page.route('**/api/platform/requirement-design/command', async route => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({json:sent.length===1 ?
+      {ok:true,status:'confirm_smoke_replay',title,auto_version:'2.1.0',smoke_confirmation:'ticket',
+       auto_targets:[{label:'iPad',model:'iPad (A16)',build:'2.1.0 (49)',state:'待核验'}]} :
+      {ok:true,status:'auto_smoke_exists',title,smoke_history:[id]}});
+  });
+  await page.getByRole('textbox', {name:'输入需求测试指令'}).fill(command);
+  await page.getByRole('button', {name:'提交指令'}).click();
+  const confirm = page.getByRole('button',{name:'确认补跑冒烟'});
+  await confirm.waitFor();
+  await page.getByText('iPad (A16) · 2.1.0 (49)').waitFor();
+  assert.deepEqual(sent,[{command}]);
+  await confirm.click();
+  await page.getByRole('link',{name:'查看冒烟批次 44444444'}).waitFor();
+  assert.equal(await confirm.count(),0);
+  assert.deepEqual(sent,[{command},{command,confirm_smoke:'ticket'}]);
 });
