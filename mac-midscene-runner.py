@@ -80,6 +80,7 @@ _ENV_CHECK_DEVICES = set()
 RUNNER_CAPABILITIES["mobile_environment_check"] = 1
 RUNNER_CAPABILITIES["qa_observe_v1"] = 1
 RUNNER_CAPABILITIES["qa_account_check_v1"] = 1
+RUNNER_CAPABILITIES["qa_hd_environment_v1"] = 1
 RUNNER_CAPABILITIES["ui_attempt_events"] = 1
 RUNNER_CAPABILITIES["ui_private_reports"] = 1
 RUNNER_CAPABILITIES["ui_process_stop_proof"] = 1
@@ -3470,6 +3471,9 @@ def verify_job_environment(job, device):
             messages.append(stage)
         try:
             verify_in_scope(device,job,record)
+            if job.get("qa_observe") is True and device.platform == "ios":
+                from mobile_app_environment import prepare_ios_qa_home
+                prepare_ios_qa_home(device, record)
         finally:
             done.set()
             heartbeat.join()
@@ -3590,7 +3594,8 @@ def _run_job(job):
                 from types import SimpleNamespace
                 return execute(job, SimpleNamespace(**globals()),
                                lambda serial,page,directory: measure(serial,page,directory,wda_port=port))
-            reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=bundle_id if job.get("ui_execution_contract") == "ui-v1" else None)
+            if job.get('qa_observe') is not True:
+                reset_ios_foreground_app(port, bundle_id, allowed_bundle_id=bundle_id if job.get("ui_execution_contract") == "ui-v1" else None)
             def close_app():
                 if not execution_stop_confirmed(job["job_id"]):
                     raise RuntimeError("执行进程停止尚未确认，暂不关闭应用")

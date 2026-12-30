@@ -278,6 +278,21 @@ def test_readback_shows_only_current_owned_settled_batches(monkeypatch):
     assert 'smoke_results' not in receipt
 
 
+def test_live_claim_does_not_imply_smoke_cancellation(monkeypatch):
+    from task_server.services import ui_execution_service
+    batch = dict(owner_user_id='u', app_id=smoke.HD, execution_settled=False, stop_pending=True)
+    key = 'uib_' + 'a'*32
+    receipt = dict(auto_targets=[dict(app_id=smoke.HD, batches=[key])])
+    monkeypatch.setattr(ui_execution_service, 'get_ui_batch', lambda actor, claim: batch)
+    for status, settled, expected in (
+            ('running', False, 'running'), ('cancelling', False, 'cancelling'),
+            ('interrupted', False, 'settling'), ('passed', True, 'settling')):
+        batch.update(status=status, execution_settled=settled)
+        assert smoke.current_results(ACTOR, receipt)['smoke_results'][key] == expected
+    batch.update(stop_pending=False)
+    assert smoke.current_results(ACTOR, receipt)['smoke_results'][key] == 'passed'
+
+
 def test_operator_notes_survive_http_preview_confirmation_and_worker(workflow,monkeypatch):
     from task_server.services import requirement_test_notes as notes
     item,request=workflow

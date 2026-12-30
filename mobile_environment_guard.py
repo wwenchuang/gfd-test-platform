@@ -47,6 +47,15 @@ def preflight_device(device, progress, blocked, bounds):
     return device
 
 
+def qa_ios_guard(device, progress, blocked, bounds):
+    """Only close verified campaign artwork in the current QA application."""
+    if device.platform != 'ios' or device.package not in (_IOS, 'com.kfb.3dhd'):
+        return device
+    guard = _Preflight(device, progress, blocked, bounds)
+    guard._known_only = guard._qa_observe = True
+    return guard
+
+
 def dismiss_startup_activities(device, progress, blocked, bounds):
     """Check one already-launched business app, without relaunch or navigation."""
     guard = preflight_device(device, progress, blocked, bounds)
@@ -59,6 +68,10 @@ def dismiss_startup_activities(device, progress, blocked, bounds):
 # 6 x 8 mean RGB tiles, exclusively the middle of the campaign artwork.
 # References average the two native captures. No screen positions or user data.
 _ART = {
+    '晒单耗材': base64.b64decode(
+        'aLjHb7e+lrGgmMXQf8vfVsvpgdfi7eCN8uzj6Obm6+flouL25N6U7uTC7ubj2d/o'
+        '4d7g7ufb+N5w7OLQ7OPTo7Gr17GV3tbK99xp6Obo2OLij77G0KB40szK9MxS5N3P'
+        '8OHUyLel7djJ8NzA8MNt9dqn593b8efm8Ofh6uDb9+HK6LZ05M/D7t/Z6NzP+OHH'),
     '圣诞': base64.b64decode(
         'rZdOp5dVlIxom5VvaXaWh4VopK7bqrPcn6rbpLDclKPbmabbna7aorHavb3Nzsaw'
         'qrHZnq3agKL2rLj13tK17tR4w8L0kan1la71usH00eDNqs2ZwMi0n7Lxt7/21Lq1'
@@ -102,12 +115,12 @@ def _rgb(data, x, y, width, height):
     return lambda col, row: sample.getpixel((col, row))
 
 
-def _artwork(data, view, viewport=None):
+def _artwork(data, view, viewport=None, *, tablet=False):
     if not (24 <= len(data) <= 16000000 and data[:8] == b'\x89PNG\r\n\x1a\n'
             and data[12:16] == b'IHDR'):
         return None
     sw, sh = struct.unpack_from('>II', data, 16)
-    if not (320 <= sw < sh and sw*sh <= 10000000):
+    if not (320 <= min(sw,sh) and sw*sh <= 10000000 and (sw > sh if tablet else sw < sh)):
         return None
     scale = 1
     if viewport is not None:
@@ -116,7 +129,8 @@ def _artwork(data, view, viewport=None):
             return None
     x, y, right, bottom = (int(v*scale) for v in view)
     w, h = right-x, bottom-y
-    if not (0 <= x < right <= sw and 0 <= y < bottom <= sh and sw*.70 <= w <= sw*.85):
+    lower, upper = (.25, .36) if tablet else (.70, .85)
+    if not (0 <= x < right <= sw and 0 <= y < bottom <= sh and sw*lower <= w <= sw*upper):
         return None
     width, height = w*40//100, h*33//100
     pixel = _rgb(data, x+w*30//100, y+h*32//100, width, height)
@@ -213,6 +227,8 @@ class _Preflight:
             raise self._blocked('活动弹窗关闭位置与查看按钮重叠')
         return rect, other
 
+    _qa_observe = False
+
     def _campaign(self, view):
         viewport = None
         if self.platform == 'android':
@@ -220,14 +236,19 @@ class _Preflight:
                 raise self._blocked('活动弹窗不在目标 App 主界面')
             data = self.call('exec-out', 'screencap', '-p')
         else:
-            if self.call('GET','/wda/activeAppInfo')['value'].get('bundleId') != _IOS:
+            if self.call('GET','/wda/activeAppInfo')['value'].get('bundleId') != self.package:
                 raise self._blocked('活动弹窗不在目标 iPhone 应用内')
             viewport = self.call('GET','/window/size')['value']
             data = self.call('GET','/screenshot')['value']
         try:
             if viewport is not None:
                 data = base64.b64decode(data, validate=True)
-            return _artwork(data, view, viewport)
+            if self._qa_observe and self.package == 'com.kfb.3dhd':
+                return _artwork(data, view, viewport, tablet=True)
+            campaign = _artwork(data, view, viewport)
+            if campaign == '晒单耗材' and not (self._qa_observe and self.platform == 'ios'):
+                return None
+            return campaign
         except (TypeError, ValueError, OSError, struct.error, KeyError, ZeroDivisionError,
                 subprocess.SubprocessError):
             return None
@@ -250,7 +271,7 @@ class _Preflight:
             self._device.tap((x+right)//2, (y+bottom)//2)
             return
         def active():
-            return self.call('GET', '/wda/activeAppInfo')['value'].get('bundleId') == _IOS
+            return self.call('GET', '/wda/activeAppInfo')['value'].get('bundleId') == self.package
         if not active():
             raise self._blocked('活动弹窗不在目标 iPhone 应用内')
         items = self.call('POST', '/elements',

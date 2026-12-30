@@ -242,6 +242,11 @@ def reviewed_targets(cfg, item, actor, prior, result, event, nodes, targets, run
         build, entry['match'] = match_build(event, platform, auto.PACKAGES[app,platform],
                                             version, code, records, messages)
         fingerprint[-1].append(build)
+        if app == auto.HD:
+            fingerprint[-1].append(caps.get('qa_hd_environment_v1'))
+            if not different and caps.get('qa_hd_environment_v1') != 1:
+                entry['state'] = '平板执行器需更新后才能识别 HD 版环境和登录状态'
+                continue
         if account and caps.get('qa_account_check_v1') != 1:
             entry['state'] = '执行器需要更新后才能核验指定账号'
             continue
@@ -304,6 +309,14 @@ def reviewed_targets(cfg, item, actor, prior, result, event, nodes, targets, run
 def environment_hint(text):
     for word, hint in (
             ('系统锁屏', '设备处于系统锁屏，请解锁并保持亮屏后重试'),
+            ('仅显示前 3 后 2 位', '此版本仅显示手机号前 3 后 2 位，需核对本次登录确认和指定账号'),
+            ('平板设置页', '未能安全定位平板设置页的空白区域，请检查遮挡及 HD 版布局'),
+            ('平板应用或网页未处于 QA', '请核对 HD 版测试选项、接口和网页地址，未变更环境'),
+            ('活动画面', '活动图与已核对的样式不符，未点击，请先检查首页遮挡'),
+            ('活动弹窗', '活动弹窗未能安全关闭，请检查首页遮挡'),
+            ('未确认开发者授权', '请核对本机对应应用的开发者授权配置，未重复提交'),
+            ('授权配置', '请核对本机对应应用的开发者授权配置，未重复提交'),
+            ('开发者授权页已变化', '授权页面发生变化，已停止输入，请检查设备前台及键盘'),
             ('开发者授权', '无法查看环境，请先在应用内完成开发者授权'),
             ('未显示「我的」或「设置」', '未找到「我的」或「设置」，请检查登录状态、首页遮挡及平板入口'),
             ('定位「我的 → 设置」', '未找到「我的 → 设置」，请检查登录状态及首页遮挡'),

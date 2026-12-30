@@ -61,6 +61,21 @@ def _daily_expectation(name, attempt, fallback):
     return fallback
 
 
+def _readonly_qa_receipt(lines, metadata):
+    # Only accept the Runner's preamble for this attempt, never the plan,
+    # the selected build or fragments in the later business transcript.
+    first = '只读核对当前安装版的接口、网页环境和登录状态'
+    done = '已只读核验 QA 接口、网页环境及登录状态'
+    if not lines or lines[0] != first or done not in lines:
+        return None
+    if not metadata.get('qa_account_mask'):
+        return done
+    account_checks = ('已核对指定账号显示的手机号首三位和末四位',
+                      'iPhone 仅显示手机号前 3 后 2 位，已匹配并使用本次登录确认')
+    matches = [line for line in lines[1:lines.index(done)] if line in account_checks]
+    return done + '；' + matches[0] if len(matches) == 1 else None
+
+
 def build_presentation(snapshot):
     attempts = snapshot.get('attempts') or []
     app = _name(snapshot.get('app_name'), '应用').replace('测试报告', '').strip() or '应用'
@@ -143,7 +158,11 @@ def build_presentation(snapshot):
             label=labels[desired]
             lines=str((attempt.get('result') or {}).get('stdout') or '').splitlines()
             allowed=('已核验当前环境为'+label,'切换后已关闭并重启 App，回读环境为'+label)
-            proof=next((line for line in lines if line in allowed),'未取得真机核验回执')
+            if meta.get('qa_observe') is True:
+                proof = _readonly_qa_receipt(lines, meta) if desired == 'qa' else None
+            else:
+                proof = next((line for line in lines if line in allowed), None)
+            proof = proof or '未取得真机核验回执'
             environment+='；所选环境 '+('预发布环境（H5）' if desired=='h5_pre' else label+'环境')+'；'+proof
         fixture = (attempt.get('result') or {}).get('fixture_preflight') or {}
         if fixture.get('current_name'):

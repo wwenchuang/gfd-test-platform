@@ -15,6 +15,33 @@ def snapshot(status='passed'):
           'steps':[{'label':'launch · com.kfb.3d','status':'passed'},{'label':'aiTap · 我的','status':'passed'}]}]}
 
 
+def test_readonly_qa_receipt_is_scoped_to_attempt_and_does_not_change_outcome():
+    data = snapshot('failed')
+    data['selection']['runtime_environment'] = 'qa'
+    attempt = data['attempts'][0]
+    attempt['metadata'].update(qa_observe=True, qa_account_mask='138****4321')
+    first = '只读核对当前安装版的接口、网页环境和登录状态'
+    verified = '已只读核验 QA 接口、网页环境及登录状态'
+    partial = 'iPhone 仅显示手机号前 3 后 2 位，已匹配并使用本次登录确认'
+    full = '已核对指定账号显示的手机号首三位和末四位'
+    def report(*lines):
+        attempt['result']['stdout'] = '\n'.join(lines)
+        return presentation.render_markdown(presentation.build_presentation(data))
+    for account in (full, partial):
+        text = report(first, '测试环境已开启，预发布已关闭', account, verified, '138****4321')
+        assert verified in text and account in text and '138****4321' not in text
+        assert presentation.build_presentation(data)['coverage'][0]['result'] == '未通过'
+    for lines in ((verified,), (first, full), (first, verified, full), (first, full, partial, verified)):
+        assert '未取得真机核验回执' in report(*lines)
+    attempt['metadata'].pop('qa_account_mask')
+    assert verified in report(first, verified)
+    data['selection']['runtime_environment'] = 'production'
+    assert verified not in report(first, verified)
+    data['selection']['runtime_environment'] = 'qa'
+    attempt['metadata'].pop('qa_observe')
+    assert verified not in report(first, verified)
+
+
 def test_release_report_has_business_title_person_time_coverage_and_conclusion_without_steps():
     view=presentation.build_presentation(snapshot())
     text=presentation.render_markdown(view)

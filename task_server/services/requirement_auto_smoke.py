@@ -307,10 +307,12 @@ def current_results(actor, receipt):
                 batch = None
             if not batch or batch.get('owner_user_id') != actor.get('user_id') or batch.get('app_id') != entry.get('app_id', PHONE) or batch.get('app_id') not in {PHONE, HD}:
                 states[key] = 'unknown'
-            elif batch.get('stop_pending'):
-                states[key] = 'cancelling'
             elif not batch.get('execution_settled'):
+                # A live Runner claim also has stop_pending until the process exits.
+                # Only the batch lifecycle can say that a stop was requested.
                 states[key] = batch['status'] if batch.get('status') in ('queued','running','cancelling','blocked') else 'settling'
+            elif batch.get('stop_pending'):
+                states[key] = 'settling'
             else:
                 states[key] = batch['status'] if batch.get('status') in ('passed','failed','cancelled','interrupted','timeout','skipped') else 'unknown'
                 attempts = batch.get('case_attempts') or []

@@ -1,4 +1,5 @@
 """Verify the native environment controls without logging their private fields."""
+import hashlib
 import io
 import os
 import stat
@@ -11,7 +12,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
-from mobile_environment_guard import login_focused, preflight_device
+from mobile_environment_guard import login_focused, preflight_device, qa_ios_guard
 
 LABEL = {'production':'正式','qa':'测试','h5_pre':'网页预发布'}
 IOS_SETTINGS = {'qa':'测试环境','h5_pre':'预发版环境'}
@@ -96,6 +97,23 @@ SPLIT_TARGETS = {
 }
 
 
+def _android_hd_environment(root):
+    # The checked property belongs to the parent radio, not the text node.
+    # Ignore separate analytics and logging rows in the same developer panel.
+    sections = [n for n in root.iter() if any('接口与网页环境' in names(child) for child in n)]
+    if len(sections) != 1:
+        raise EnvironmentBlocked('平板环境设置中未找到唯一的接口与网页分组')
+    section, = sections
+    choices = {k: control(section, label) for k, label in LABEL.items()}
+    selected = [k for k, item in choices.items() if item is not None and any(
+        parent.get('checked') == 'true' and item in list(parent) for parent in section.iter())]
+    expected = {'qa-print.wisebeginner3d.com','qa-threejsview-hd.wisebeginner3d.com'}
+    if (any(item is None for item in choices.values()) or selected != ['qa']
+            or environment_hosts(section) != expected):
+        raise EnvironmentBlocked('平板应用或网页未处于 QA，或面板选项与地址不符，未变更环境')
+    return 'qa', choices
+
+
 def read_environment(root, platform):
     if not env_panel(root,platform):
         raise EnvironmentBlocked('未打开 App 环境设置')
@@ -118,6 +136,8 @@ def read_environment(root, platform):
         else:
             mode = 'production'
         return mode, {key: pair[0] for key, pair in values.items()}
+    if root.get('package') == 'com.kfb.model.hd':
+        return _android_hd_environment(root)
     if matches(root, '应用接口环境'):
         sections = split_android_sections(root)
         for mode, pair in SPLIT_TARGETS.items():
@@ -346,7 +366,7 @@ class IOS:
 
     def repeat_tap(self,x,y):
         steps=[dict(type='pointerMove',duration=0,x=x,y=y)]
-        for _ in range(8):
+        for _ in range(15 if self.package == 'com.kfb.3dhd' else 8):
             steps.extend([dict(type='pointerDown',button=0),dict(type='pause',duration=40),
                           dict(type='pointerUp',button=0),dict(type='pause',duration=65)])
         self.call('POST','/actions',{'actions':[dict(type='pointer',id='env',parameters={'pointerType':'touch'},actions=steps)]})
@@ -383,10 +403,19 @@ def ios_button(root, label):
     return items[0] if len(items) == 1 else None
 
 
+_HD_APPS = {'ios': 'com.kfb.3dhd', 'android': 'com.kfb.model.hd'}
+_PHONE_APPS = {'ios': 'com.kfb.3d', 'android': 'com.kfb.model'}
+
+
 def authorize_panel(device, root):
-    package = {'android': 'com.kfb.model', 'ios': 'com.kfb.3d'}.get(device.platform)
-    if not package or device.package != package:
+    # HD and phone share the same local environment-viewer credential on each
+    # platform. Never derive a credential file name from untrusted job input.
+    profile = _PHONE_APPS.get(device.platform)
+    package = device.package
+    if not profile or package not in (profile, _HD_APPS[device.platform]):
         raise EnvironmentBlocked('开发者授权页的应用不匹配')
+    if package != profile and not _developer_dialog(root, device.platform):
+        raise EnvironmentBlocked('未确认平板开发者授权页面')
     if device.platform == 'android':
         field = control(root, package + ':id/bd_develop_act_pwd')
         submit = control(root, package + ':id/bd_develop_act_ok')
@@ -397,7 +426,7 @@ def authorize_panel(device, root):
         submit = ios_button(root, '同意免责声明并进入开发者模式')
     if field is None or submit is None:
         raise EnvironmentBlocked('无法唯一定位开发者授权输入框与确认按钮')
-    file = Path.home() / 'Library/Application Support/Midscene/environment-access' / (device.platform+'-'+package)
+    file = Path.home() / 'Library/Application Support/Midscene/environment-access' / (device.platform+'-'+profile)
     try:
         with os.fdopen(os.open(file, os.O_RDONLY | os.O_NOFOLLOW)) as stream:
             metadata = os.fstat(stream.fileno())
@@ -410,20 +439,115 @@ def authorize_panel(device, root):
     if not value or len(value) >= 255:
         raise EnvironmentBlocked('Runner 的开发者授权配置无效')
     device.tap(*center(field))
+    if package != profile or (device.platform == 'ios' and matches(root, '退出切换')):
+        current = device.source()
+        if not _developer_dialog(current, device.platform):
+            raise EnvironmentBlocked('开发者授权页已变化，未输入')
+        if device.platform == 'android':
+            entry = control(current, package + ':id/bd_develop_act_pwd')
+            if entry.get('focused') != 'true' or entry.get('text', '') not in ('', '请输入密码', entry.get('hint')):
+                raise EnvironmentBlocked('开发者授权输入框非空或未聚焦，已停止')
+        else:
+            entry = next(n for n in current.iter() if n.get('type') == 'XCUIElementTypeSecureTextField'
+                         and n.get('visible') != 'false')
+            if entry.get('value') not in (None, '', '请输入密码', entry.get('placeholderValue')):
+                raise EnvironmentBlocked('开发者授权输入框非空，已停止')
     device.enter_secret(value)
     # Re-locate after the keyboard changes the layout.
     updated = device.source()
     submit = control(updated, package + ':id/bd_develop_act_ok') if device.platform == 'android' else ios_button(updated, '同意免责声明并进入开发者模式')
-    if submit is None:
+    if submit is None or (package != profile and not _developer_dialog(updated, device.platform)):
         raise EnvironmentBlocked('输入后无法定位开发者授权确认按钮')
     device.tap(*center(submit))
+
+
+def _tablet_entry(root, platform, width, height):
+    """Locate the empty setting margin using the version row and sign-out button."""
+    version, logout = control(root, '魔法版本'), control(root, '退出登录')
+    if version is None or logout is None or not matches(root, '设置') or not matches(root, '清理缓存空间'):
+        raise EnvironmentBlocked('平板设置页未显示完整的版本和退出区域')
+    rows = [n for n in root.iter() if version in list(n.iter()) and (
+        n.get('type') == 'XCUIElementTypeButton' if platform == 'ios'
+        else n.get('resource-id') == 'com.kfb.model.hd:id/item_version')]
+    if len(rows) != 1:
+        raise EnvironmentBlocked('平板设置页版本行不唯一')
+    left, top, right, bottom = bounds(rows[0])
+    if not (0 < left < right < width - 32 and 0 < top < bottom <= bounds(logout)[1]
+            and bounds(logout)[2] <= right and bounds(logout)[3] <= height):
+        raise EnvironmentBlocked('平板设置页没有可安全定位的空白区域')
+    x = (width + right) // 2
+    y = center(logout if platform == 'ios' else rows[0])[1]
+    for n in root.iter():
+        if n.get('visible') == 'false':
+            continue
+        l,t,r,b = bounds(n)
+        if l <= x < r and t <= y < b:
+            if (n.get('type') in ('XCUIElementTypeButton','XCUIElementTypeSwitch','XCUIElementTypeStaticText')
+                    or n.get('text') or n.get('content-desc')
+                    or (n.get('clickable') == 'true' and (l,t,r,b) != (0,0,width,height)
+                        and n.get('resource-id') != 'com.kfb.model.hd:id/personal_setting_content')):
+                raise EnvironmentBlocked('平板设置页空白区域被遮挡，未点击')
+    return x, y
+
+
+def _tablet_navigation(root, platform):
+    """Only use the tablet sidebar and the profile's own gear."""
+    if matches(root, '我的设备'):
+        if platform == 'ios' and matches(root, '打印记录'):
+            return ios_button(root, 'mine setting')
+        if platform == 'android' and matches(root, 'com.kfb.model.hd:id/personal_profile'):
+            return control(root, '设置')
+        return None
+    home, mine = control(root, '首页'), control(root, '我的')
+    if home is None or mine is None or abs(center(home)[0] - center(mine)[0]) > 30:
+        return None
+    if platform == 'ios':
+        if mine.get('type') != 'XCUIElementTypeStaticText' or not matches(root, '创作'):
+            return None
+    elif mine.get('checked') == 'true':
+        return None
+    return mine
+
+
+def _read_ios_account(device, button):
+    # Account details are one level below Settings, not on the profile card.
+    device.tap(*center(button))
+    for _ in range(4):
+        time.sleep(.4)
+        root = device.source()
+        back = ios_button(root, 'nav back black')
+        if back is not None and matches(root, '账户与安全') and matches(root, '修改手机号') and (device.visible or device.short):
+            device.tap(*center(back))
+            return
+    raise EnvironmentBlocked('账户与安全页未显示指定账号，未更改账号')
+
+
+def _developer_dialog(root, platform):
+    if platform == 'android':
+        app = _HD_APPS['android']
+        entry = control(root, app + ':id/bd_develop_act_pwd')
+        submit = control(root, app + ':id/bd_develop_act_ok')
+        return (entry is not None and submit is not None and control(root, '退出切换') is not None
+                and entry.get('class') == 'android.widget.EditText'
+                and '同意免责声明并进入开发者模式' in names(submit)
+                and all(n.get('package') == app and n.get('enabled') == 'true' for n in (entry, submit)))
+    if platform != 'ios':
+        return False
+    fields = [n for n in root.iter() if n.get('type') == 'XCUIElementTypeSecureTextField'
+              and n.get('visible') != 'false' and bounds(n)[2] > bounds(n)[0]]
+    return (len(fields) == 1 and ios_button(root, '退出切换') is not None
+            and ios_button(root, '同意免责声明并进入开发者模式') is not None
+            and not any(n.get('type') == 'XCUIElementTypeAlert' and n.get('visible') != 'false'
+                        for n in root.iter()))
 
 
 def open_panel(device, *, observe=False):
     missing_navigation = 0
     repeated_entry = False
     authorization_sent = False
-    for attempt in range(10):
+    tablet = observe and device.package == _HD_APPS.get(device.platform)
+    scrolls = 0
+    for attempt in range(14 if observe else 10):
         root=device.source()
         if env_panel(root,device.platform):
             return root
@@ -434,7 +558,8 @@ def open_panel(device, *, observe=False):
             continue
         words={s for n in root.iter() if n.get('visible') != 'false' for s in names(n) if len(s)<45}
         if any('开发者模式' in s or '请输入密码' in s for s in words):
-            if observe:
+            if observe and not (repeated_entry and (tablet or device.package == 'com.kfb.3d')
+                                and _developer_dialog(root, device.platform)):
                 raise EnvironmentBlocked('当前应用需要开发者授权，未验证环境')
             if authorization_sent:
                 raise EnvironmentBlocked('App 未确认开发者授权，请检查 Runner 此应用的授权配置')
@@ -442,7 +567,32 @@ def open_panel(device, *, observe=False):
             authorization_sent = True
             time.sleep(.9)
             continue
-        if matches(root,'清理缓存空间') or matches(root,'我的下载') and matches(root,'打印审核'):
+        if tablet and matches(root, '设置') and (matches(root, '家长手机号') or matches(root, '魔法版本')):
+            if repeated_entry:
+                raise EnvironmentBlocked('平板设置页未打开环境设置，请核对当前安装版入口')
+            width, height = bounds(root)[2:]
+            if device.platform == 'ios':
+                size = device.call('GET','/window/size')['value']
+                width, height = size['width'], size['height']
+            if (not matches(root, '魔法版本') or not matches(root, '退出登录')
+                    or bounds(matches(root, '退出登录')[0])[3] > height):
+                if scrolls >= 2 or width <= 0 or height <= 0:
+                    raise EnvironmentBlocked('平板设置页未显示完整的版本和退出区域')
+                device.scroll(width, height)
+                scrolls += 1
+            else:
+                device.repeat_tap(*_tablet_entry(root, device.platform, width, height))
+                repeated_entry = True
+            time.sleep(.85)
+            continue
+        if (observe and isinstance(device, _ProfileCheck) and device.package == 'com.kfb.3d'
+                and not device.visible and not device.short):
+            security = ios_button(root, '账户安全')
+            if security is not None and matches(root, '设置') and matches(root, '个人资料'):
+                _read_ios_account(device, security)
+                time.sleep(.45)
+                continue
+        if not tablet and (matches(root,'清理缓存空间') or matches(root,'我的下载') and matches(root,'打印审核')):
             qr=next((n for n in root.iter() if any('二维码' in s or 'qrcode' in s.lower() for s in names(n)) and bounds(n)[2]>bounds(n)[0]),None)
             if qr is None:
                 # The Settings QR is the single square image between version and logout.
@@ -478,8 +628,8 @@ def open_panel(device, *, observe=False):
                 device.scroll(w,h)
         else:
             find = ios_button if device.platform == 'ios' else control
-            target=find(root,'设置')
-            if target is None:
+            target = _tablet_navigation(root, device.platform) if tablet else find(root, '设置')
+            if target is None and not tablet:
                 target=find(root,'我的')
             if target is None:
                 if device.platform == 'ios':
@@ -636,7 +786,13 @@ def leave_settings(device, require_login, *, observe=False):
                 else:
                     raise EnvironmentBlocked('无法核对重启后的 App 登录状态')
             else:
-                device.back(root)
+                if observe and device.package == 'com.kfb.3dhd':
+                    back = ios_button(root, 'mine back')
+                    if back is None:
+                        raise EnvironmentBlocked('平板设置页无法确认返回按钮')
+                    device.tap(*center(back))
+                else:
+                    device.back(root)
         elif (device.platform == 'ios' and ios_button(root,'设置') is not None) or (matches(root, '我的设备') and matches(root, '打印记录')) or matches(root, '首页'):
             if require_login and not saw_signed_in:
                 settings = control(root, '设置')
@@ -686,16 +842,35 @@ class _AndroidReadback:
 
 
 class _ProfileCheck:
-    """Observe identity only on existing profile screens. No navigation or account changes."""
+    """Match only the signed-in account field, never a display name or device ID."""
     def __init__(self, device):
         self._device = device
         self.visible = set()
+        self.short = set()
 
     def __getattr__(self, name):
         return getattr(self._device, name)
 
     def source(self):
         root = self._device.source()
+        if self.package == _HD_APPS.get(self.platform) or self.package == 'com.kfb.3d':
+            label, heading = (('修改手机号', '账户与安全') if self.package == 'com.kfb.3d'
+                              else ('家长手机号', '设置'))
+            row = control(root, label)
+            if row is not None and matches(root, heading):
+                _, top, right, bottom = bounds(row)
+                for node in root.iter():
+                    if (node.get('visible') == 'false' or bounds(node)[0] < right
+                            or not top <= center(node)[1] <= bottom or bounds(node)[2] <= bounds(node)[0]):
+                        continue
+                    for value in names(node)[:4] + [node.get('value', '')]:
+                        hit = re.fullmatch(r'(?:\+?86)?(1[3-9]\d)(?:\d{4}|\*{4})(\d{4})',
+                                           re.sub(r'[ -]', '', value))
+                        if hit:
+                            self.visible.add(hit[1] + '****' + hit[2])
+                        elif self.package == 'com.kfb.3d' and re.fullmatch(r'1[3-9]\d\*{6}\d{2}', value):
+                            self.short.add(value)
+            return root
         if any(matches(root, key) for key in ('退出登录', '个人资料', '我的设备', '账号与安全', '编辑资料')):
             for node in root.iter():
                 if node.get('visible') == 'false' or bounds(node)[2] <= bounds(node)[0]:
@@ -708,6 +883,59 @@ class _ProfileCheck:
         return root
 
 
+def _confirmation_path(job):
+    """A local operator may attest one otherwise ambiguous iPhone account.
+
+    No free text, model output or job flag grants this exception. The receipt
+    is bound to the device, exact read-only script, app and expected mask.
+    """
+    key = [job[k] for k in ('device_id', 'target_package', 'qa_account_mask', 'yaml_content')]
+    fingerprint = hashlib.sha256(json.dumps(key, ensure_ascii=False).encode()).hexdigest()
+    return Path.home()/'Library/Application Support/Midscene/account-login'/('observe-'+fingerprint)
+
+
+def _consume_confirmation(job):
+    if (job.get('qa_observe') is not True or job.get('runtime_environment') != 'qa'
+            or job.get('ui_execution_contract') != 'ui-v1' or job.get('target_package') != 'com.kfb.3d'
+            or not job.get('yaml_content') or not job.get('device_id') or not job.get('ui_batch_id')):
+        return False
+    path = _confirmation_path(job)
+    try:
+        # Unlink is the single consumption point, including concurrent claims.
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077
+                    or info.st_nlink != 1 or not 0 <= time.time() - info.st_mtime < 900
+                    or stream.read(64) != b'confirmed-visible-3-2'):
+                return False
+            path.unlink()
+            return True
+    except OSError:
+        return False
+
+
+def prepare_ios_qa_home(device, progress):
+    """Ready the actual business launch. Only known campaigns can be closed.
+
+    The YAML launch activates this running process. A second termination at
+    that point would reintroduce the same overlay in front of the assertion.
+    """
+    guard = qa_ios_guard(device, progress, EnvironmentBlocked, bounds)
+    if guard is device:
+        raise EnvironmentBlocked('无法确认只读启动目标')
+    progress('重新打开已核验的 QA 应用，保留业务弹窗')
+    guard.restart()
+    for _ in range(3):
+        root = guard.source()
+        if login_page(root):
+            raise EnvironmentBlocked('重新启动后登录状态已失效')
+        if matches(root, '首页') or matches(root, '我的'):
+            return
+        # A business popup may obscure every tab. Its contents are evaluated
+        # by the unchanged script, never by this startup helper.
+        time.sleep(.45)
+
+
 def verify_in_scope(device, job, progress):
     target = job['runtime_environment']
     key = (device.platform, job['device_id'], job['target_package'])
@@ -715,8 +943,12 @@ def verify_in_scope(device, job, progress):
     if job.get('qa_observe') is True:
         if target != 'qa' or device.package != job['target_package']:
             raise EnvironmentBlocked('只读环境检查目标不匹配')
-        # Never inherit another batch's proof, log in, change environments or acknowledge prompts.
+        # No inherited proof, login or environment changes. The local credential
+        # can only unlock the target app's own environment viewer.
         account = job.get('qa_account_mask')
+        app = device
+        if device.platform == 'ios':
+            device = qa_ios_guard(device, progress, EnvironmentBlocked, bounds)
         if account:
             device = _ProfileCheck(device)
         progress('只读核对当前安装版的接口、网页环境和登录状态')
@@ -725,11 +957,19 @@ def verify_in_scope(device, job, progress):
         mode, controls = read_environment(panel, device.platform)
         if not _current_target(panel, device.platform, 'qa', mode, controls):
             raise EnvironmentBlocked('当前应用或网页未处于 QA，未变更环境')
-        leave_settings(device, require_login=True, observe=True)
+        progress('测试环境已开启，预发布已关闭' if device.platform == 'ios'
+                 else '已核对测试选项和当前应用的 QA 接口、网页地址')
+        leave_settings(device if account else app, require_login=True, observe=True)
         if account:
-            if device.visible != {account}:
+            if device.short:
+                if (device.visible or device.short != {account[:3] + '******' + account[-2:]}
+                        or not _consume_confirmation(job)):
+                    raise EnvironmentBlocked('指定账号仅显示前 3 后 2 位，缺少一致的本次登录确认')
+                progress('iPhone 仅显示手机号前 3 后 2 位，已匹配并使用本次登录确认')
+            elif device.visible != {account}:
                 raise EnvironmentBlocked('未能从个人页面唯一核实指定账号，未切换账号')
-            progress('已核对指定账号显示的手机号首三位和末四位')
+            else:
+                progress('已核对指定账号显示的手机号首三位和末四位')
         progress('已只读核验 QA 接口、网页环境及登录状态')
         return
     scope = job.get('runtime_environment_scope')
@@ -752,6 +992,8 @@ def _current_target(panel, platform, target, mode, controls):
         return False
     if platform == 'ios':
         return all((controls[k].get('value') == '1') == (k == target) for k in IOS_SETTINGS)
+    if panel.get('package') == 'com.kfb.model.hd':
+        return target == 'qa' and _android_hd_environment(panel)[0] == target
     api = ('qa-print' if target == 'qa' else 'print') + '.wisebeginner3d.com'
     web = {'production':'mobile3dh5','qa':'qa-threejsview','h5_pre':'pre-threejsview'}[target] + '.wisebeginner3d.com'
     hosts = environment_hosts(panel)
