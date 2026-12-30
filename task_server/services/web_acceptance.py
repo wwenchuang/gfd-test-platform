@@ -12,6 +12,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from task_server import identity
+from .requirement_environment import is_qa_host
 from .ui_execution_contract import require_ui_actor
 
 KEY = re.compile(r'[A-Za-z0-9_.-]{1,128}')
@@ -56,6 +57,12 @@ def _origin(value):
                        re.fullmatch(r'[a-z0-9][a-z0-9.-]*[a-z0-9]', parts.hostname)))
     port = ':' + str(parts.port) if parts.port is not None else ''
     _require(parts.port != 0 and value == f'{parts.scheme}://{parts.hostname}{port}')
+
+
+def qa_origin(origin):
+    parts = urlsplit(origin)
+    return ((parts.scheme == 'http' and parts.hostname == '127.0.0.1' and bool(parts.port))
+            or (parts.scheme == 'https' and is_qa_host(parts.hostname)))
 
 
 def _validate_site(site, allowed):
@@ -264,6 +271,8 @@ def submit(body):
             previous = _owned(db, owner, retry)
             if previous['revision'] != selected['revision'] or previous['status'] not in ('failed','blocked','interrupted'):
                 raise Conflict('请核对原报告。仅支持同一构建、同一套用例的异常重跑。')
+        if not qa_origin(selected['origin']):
+            raise Conflict('无法确认站点属于测试环境，未下发。请核对 QA 站点配置。')
         if not _online(db):
             raise Offline()
         if db.execute("""SELECT 1 FROM runs WHERE status IN ('running','queued')

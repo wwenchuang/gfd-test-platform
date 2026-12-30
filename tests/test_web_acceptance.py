@@ -280,6 +280,8 @@ def lab():
             self.send_response(200)
             self.send_header('Content-Type', ('application/javascript' if self.path.endswith('.js') else 'text/html')
                              + '; charset=utf-8')
+            if 'environment' in fixture:
+                self.send_header('X-QA-Environment', fixture['environment'])
             self.send_header('X-QA-Build', fixture['build'])
             self.end_headers()
             self.wfile.write(body.encode())
@@ -536,3 +538,26 @@ def test_server_reconciles_totals_even_when_client_pairs_match():
     s['checks']={k:[['0']*n,['1']*n] for k,(_,n) in list(u.SCHEMA.items())[:3]}
     result=u.compare(s,web.now_ms())
     assert len(result['rows'])==3 and len(result['missing'])==len(u.SCHEMA)-3
+
+
+@pytest.mark.parametrize('origin', ['https://prod.example.invalid', 'https://qa-prod.example.invalid',
+                                    'https://portal.example.invalid', 'https://qa.online.example.invalid'])
+def test_requirement_pc_requires_positive_qa_before_queue_and_browser(env, monkeypatch, origin):
+    save, _ = env
+    current = site(origin)
+    save(current)
+    assert worker.tick() is False
+    with pytest.raises(web.Conflict, match='测试环境'):
+        web.submit(request())
+    monkeypatch.setattr(worker, '_invoke', lambda *a: pytest.fail('must not open website'))
+    assert worker.execute_case(current, current['cases'][0])['reason'] == 'environment'
+
+
+@pytest.mark.skipif(os.getenv('WEB_ACCEPTANCE_BROWSER_TEST') != '1', reason='Requires local Chromium and loopback')
+def test_wrong_runtime_environment_header_blocks_before_page_actions():
+    with lab() as (origin, fixture, requests, port):
+        fixture['environment'] = 'production'
+        selected = site(origin)
+        result = worker.execute_case(selected, selected['cases'][1])
+        assert result['status'] == 'blocked' and result['reason'] == 'environment'
+        assert requests == [(port, '/', 'GET')]

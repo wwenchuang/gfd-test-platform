@@ -152,6 +152,13 @@ def create_ui_batch(actor, request, idempotency_key):
 
 
 def _prepare_ui_batch(actor, normalized, profile, key, request_hash):
+    from .ui_batch_dispatch import requires_qa_readback
+    if requires_qa_readback(key):
+        if normalized.get('runtime_environment', 'qa') != 'qa':
+            raise BatchValidationError('app_environment_conflict')
+        if normalized['app_id'] != 'com.kfb.model':
+            raise BatchValidationError('app_environment_invalid')
+        normalized = dict(normalized, runtime_environment='qa', qa_environment_check_only=True)
     application = business_line_service.configured_test_application(normalized['app_id']) or {}
     resolved_targets = []
     for target in normalized["targets"]:
@@ -273,6 +280,6 @@ def append_case_attempt(batch_id, case_id, case_revision, target, compiled_case)
     return _store().append_case_attempt(batch_id, case_id, case_revision, target, compiled_case)
 
 
-def preflight_ui_batch(actor, request):
+def preflight_ui_batch(actor, request, *, idempotency_key='preflight'):
     from .ui_batch_dispatch import preflight_ui_batch as preflight
-    return preflight(actor, request)
+    return preflight(actor, request, idempotency_key=idempotency_key)

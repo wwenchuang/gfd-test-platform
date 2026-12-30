@@ -479,10 +479,10 @@ def test_real_scope_resolution_on_isolated_baseline_records(monkeypatch,fault):
     repo=Mock()
     cases=Mock()
     src=NS(id='src',project_id='api-project',active_revision_id='source-1',status='active')
-    env=NS(id='env',project_id='api-project',source_id=None,active_revision_id='env-qa',status='active')
+    env=NS(id='env',name='QA',project_id='api-project',source_id=None,active_revision_id='env-qa',status='active')
     repo.get_source_revision.return_value=NS(source_id=src.id)
     repo.get_source.return_value=src
-    repo.get_environment_revision.return_value=NS(environment_id=env.id)
+    repo.get_environment_revision.return_value=NS(environment_id=env.id,name='测试环境')
     repo.get_environment.return_value=env
     baseline=NS(id='base1',status='active',case_id='c1',project_id='api-project',case_version_id='v1',
                 environment_revision_id='env-qa')
@@ -727,3 +727,10 @@ def test_missing_permission_does_not_expose_saved_api_cases(reward,monkeypatch):
     monkeypatch.setattr(wb.jobs,'read',lambda *_,include_story=False:dict(qa_report=reward.report))
     monkeypatch.setattr(wb.jobs.designs.identity,'get_access_profile',lambda _:dict(user_id='u',permissions=[]))
     assert 'ec1' not in str(wb.command_view('u','qa','report'))
+
+
+def test_explicit_production_selection_never_launches_qa_joint(work):
+    result = work.call(row=dict(ROW, result=json.dumps({"selection": {"test_environment": "production"}})))
+    assert result['status'] == 'api_scope_unconfigured'
+    assert result['reason'] == 'test_environment_mismatch'
+    assert not work.dispatch

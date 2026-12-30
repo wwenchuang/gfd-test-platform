@@ -155,7 +155,10 @@ def _target(actor, runners, cfg, app, platform, version):
 
 
 def check(cfg, story, prior, actor, read_story, *, preview=False):
+    from . import requirement_environment
     require_ui_actor(actor, permission='ui.view' if preview else 'ui.execute', app_id=cfg['app_id'])
+    if problem := requirement_environment.qa_blocker(prior):
+        return problem
     selection = prior['selection']
     headers = project.project_headers()
     item = read_story(cfg, story, [], headers)
@@ -307,6 +310,7 @@ def current_results(actor, receipt):
     from .ui_execution_service import get_ui_batch
     from .ui_execution_contract import AccessDenied
     from .ui_business_outcome import is_preflight_blocked
+    from .requirement_environment import missing_readback
     states, notes = {}, {}
     for entry in receipt.get('auto_targets') or []:
         for key in entry.get('batches') or []:
@@ -331,6 +335,9 @@ def current_results(actor, receipt):
                     states[key] = 'preflight_blocked'
                     text = str((attempts[-1].get('result') or {}).get('stderr') or '')
                     notes[key] = reviewed_plan.environment_hint(text)
+                elif states[key] == 'passed' and missing_readback(batch):
+                    states[key] = 'unknown'
+                    notes[key] = '缺少本次测试环境核验回执，无法确认冒烟通过'
                 if entry.get('install_number'):
                     installed = reviewed_plan.install_verified(batch, entry)
                     notes[key] = ('所选构建安装已核实' if installed else '缺少对应的安装回执') + ' · ' + notes.get(key,'')

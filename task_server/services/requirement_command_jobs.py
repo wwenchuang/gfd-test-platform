@@ -8,7 +8,7 @@ import sqlite3
 import time
 from uuid import uuid4
 
-from . import requirement_joint
+from . import requirement_joint, requirement_environment as environment
 from . import requirement_design_progress as progress
 from . import feishu_project_client as project, requirement_design as designs
 from .feishu_requirement_sync import KEY, _config, _item, _scoped_id, _value
@@ -45,10 +45,16 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
             daily_review=None, daily_prd=None):
     if result["status"] not in COMMAND_ACTIONS:
         return result
+    execution = full_lifecycle or result['intent'] in environment.EXECUTION_INTENTS
+    if execution and (problem := environment.qa_blocker(result)):
+        return problem
     key = (owner, result["project"], result["app_id"], str(result["requirement_id"]), result["intent"])
     selection = result.get("selection")
     identifier = hashlib.sha256(json.dumps((*key, selection) if selection else key, sort_keys=True).encode()).hexdigest()
     initial = {"status": "queued", "title": result["title"], "updated_at": int(time.time())}
+    if execution:
+        # QA-only commands retain the original deduplication key, including on upgrades.
+        initial['test_environment'] = 'qa'
     if result.get('test_plan'):
         initial['test_plan'] = result['test_plan']
     if result["intent"] == "design_cases":
@@ -98,6 +104,8 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
         if inserted.rowcount and result["intent"] == "design_cases":
             progress.record(db, identifier, "queued", initial["updated_at"])
         row = db.execute("SELECT * FROM requirement_commands WHERE id=?", (identifier,)).fetchone()
+        if execution and (problem := environment.qa_blocker(_receipt(row))):
+            return problem
         if initial.get('test_plan') and _receipt(row).get('test_plan') != initial['test_plan']:
             raise ValueError('test_note_conflict')
         if _receipt(row)['status'] == 'command_paused':
@@ -112,7 +120,7 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
         if full_lifecycle:
             previous = json.loads(row["result"])
             if not previous.get("full_lifecycle"):
-                previous.update(full_lifecycle=True, review_requested=True, joint_required=True)
+                previous.update(full_lifecycle=True, review_requested=True, joint_required=True, test_environment='qa')
                 due = 0 if row["due"] == TERMINAL_DUE else row["due"]
                 db.execute("UPDATE requirement_commands SET result=?,due=? WHERE id=?", (
                     json.dumps(previous, ensure_ascii=False), due, identifier))
@@ -1331,6 +1339,8 @@ def advance(row, rules, policy):
     owner = row["owner"]
     specified = row["intent"] == "regress_build"
     run = row["intent"] in {"run_tests", "regress_build"}
+    if (run or row['intent'] == 'run_api_tests') and (problem := environment.qa_blocker(json.loads(row['result']))):
+        return problem
     mode = "qa_build_smoke" if run or row["intent"] == "qa_report" else "development_design"
     candidates = [rule for rule in rules if rule.get("mode") == mode]
     if len(candidates) != 1:
@@ -1764,6 +1774,8 @@ def _tick_material_refresh(row, rules, policy, lease, project_policies=None):
 
 def _advance_lifecycle(row, rules, policy, prior):
     """Run and report against the exact design approved by the original command."""
+    if problem := environment.qa_blocker(prior):
+        return problem
     version = prior["selection"]["planning_version_id"]
     execution = prior.get("lifecycle_execution") or {}
     if execution.get("status") == "regression_unverified":
@@ -1772,6 +1784,7 @@ def _advance_lifecycle(row, rules, policy, prior):
         seed = {**execution, **{key: prior[key] for key in
                  ("design", "agiletc_url", "material_revision", "prd_review_revision")},
                 "design_material_source": "verified_prd", "lifecycle_design": True, "lifecycle_version": version}
+        seed.setdefault('test_environment', 'qa')
         if prior.get("joint_required"):
             seed["joint_required"] = True
             if "_joint_reservation" in prior:
@@ -1885,11 +1898,17 @@ def _tick_claimed(row, now, configs, policies):
         return
     try:
         selection = prior_receipt.get("selection") or {}
+        if not isinstance(selection, dict):
+            selection = {}
         if selection.get("version_case_design"):
             from .requirement_version_case_design import version_case_policy
 
             policy = version_case_policy(project_policies, app_id, row["story"], selection["planning_version_id"])
-        if row["intent"] == "run_tests" and selection.get("auto_smoke_node"):
+        execution = prior_receipt.get('full_lifecycle') or row['intent'] in environment.EXECUTION_INTENTS
+        problem = environment.qa_blocker(prior_receipt) if execution else None
+        if problem:
+            result = problem
+        elif row["intent"] == "run_tests" and selection.get("auto_smoke_node"):
             from . import requirement_auto_smoke as auto
             cfg = auto.matched_rule(rules, row["owner"], project_key, app_id)
             actor = actor_from_trusted_username(cfg['username'])
@@ -1915,9 +1934,10 @@ def _tick_claimed(row, now, configs, policies):
         safe_code = error if len(error) <= 80 and error.isascii() and error.replace("_", "").isalnum() else type(exc).__name__
         result = {"status": "command_blocked", "reason": safe_code}
         delivery_denied = isinstance(exc, PermissionError) and bool(json.loads(row["result"]).get("delivery_checkpoint"))
-    completed = {"completed", "joint_api_failed", "defect_closed", "smoke_blocked", "regression_failed", "regression_unverified", "stage_changed", "lifecycle_blocked",
+    completed = {"test_environment_unconfirmed", "test_environment_mismatch",
+                 "completed", "joint_api_failed", "defect_closed", "smoke_blocked", "regression_failed", "regression_unverified", "stage_changed", "lifecycle_blocked",
                  "figma_design_synced", "draft_writeback_conflict", "version_design_scope_changed"} | qa_report.TERMINAL | API_TERMINAL
-    if row['intent'] == 'run_tests' and (prior_receipt.get('selection') or {}).get('auto_smoke_node'):
+    if row['intent'] == 'run_tests' and selection.get('auto_smoke_node'):
         if result.get('status') == 'command_blocked':
             result = dict(status='auto_smoke_unverified')
         completed.add(result['status'])

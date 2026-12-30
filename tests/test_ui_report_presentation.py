@@ -40,6 +40,31 @@ def test_readonly_qa_receipt_is_scoped_to_attempt_and_does_not_change_outcome():
     data['selection']['runtime_environment'] = 'qa'
     attempt['metadata'].pop('qa_observe')
     assert verified not in report(first, verified)
+    data['selection']['qa_environment_check_only'] = True
+    assert verified in report(first, verified)
+    assert '未取得真机核验回执' in report('切换后已关闭并重启 App，回读环境为测试')
+
+
+def test_qa_check_after_verified_overlay_matches_the_current_device_and_build():
+    import json
+    data = snapshot()
+    attempt = data['attempts'][0]
+    attempt['metadata']['design_case'] = 'overlay-smoke'
+    data['selection'].update(runtime_environment='qa', qa_environment_check_only=True,
+                             expected_build=dict(build_id='om_1', package='com.kfb.3d', version_name='1', version_code='2'))
+    receipt = dict(verified=True, message_id='om_1', device=attempt['device_id'],
+                   package='com.kfb.3d', version='1', code='2')
+    first = '只读核对当前安装版的接口、网页环境和登录状态'
+    done = '已只读核验 QA 接口、网页环境及登录状态'
+    def report(prefix):
+        attempt['result']['stdout'] = '\n'.join([prefix, first, done])
+        return presentation.build_presentation(data)['coverage'][0]['environment']
+    assert done in report('WORKBENCH_OVERLAY '+json.dumps(receipt))
+    for bad in ('{', 'null', json.dumps(dict(receipt, message_id='other')),
+                json.dumps(dict(receipt, device='other')), json.dumps(dict(receipt, verified=False))):
+        assert done not in report('WORKBENCH_OVERLAY '+bad)
+    attempt['metadata'].pop('design_case')
+    assert done not in report('WORKBENCH_OVERLAY '+json.dumps(receipt))
 
 
 def test_release_report_has_business_title_person_time_coverage_and_conclusion_without_steps():

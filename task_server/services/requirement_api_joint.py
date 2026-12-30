@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from urllib.parse import urlsplit
 
 from .operation_attribution import current_actor
-from . import requirement_api_scenarios as scenarios
+from . import requirement_api_environment as qa, requirement_api_scenarios as scenarios
 
 _CONTEXT = ("project_id", "source_revision_id", "environment_revision_id")
 _BUILD = ("platform", "package", "build_id", "version_name", "version_code", "source_id", "environment")
@@ -127,10 +127,9 @@ def _approved_plan(factory, rule, actor, packages):
         access.require_resource(session, src, actor)
         access.require_resource(session, env, actor)
         asset = repo.get_source(src.source_id)
-        server = repo.get_environment(env.environment_id)
-        _require(asset.project_id == server.project_id == project and asset.status == server.status == "active"
-                 and asset.active_revision_id == source and server.active_revision_id == environment
-                 and server.source_id in (None, asset.id) and not access.environment_is_production(session, server.id))
+        server = qa.verify_revision(session, repo, environment, project)
+        _require(asset.project_id == project and asset.status == "active"
+                 and asset.active_revision_id == source and server.source_id in (None, asset.id))
         baselines = [cases.get_baseline(key) for key in sorted(rule["baseline_ids"])]
         for b in baselines:
             access.require_resource(session, b, actor)
@@ -149,7 +148,7 @@ def _approved_plan(factory, rule, actor, packages):
             _require(view.app_package in packages)
             rows.append(_plan_case(b.id, view, endpoint, by_baseline.get(b.id, [])))
     runtime = EnvironmentService(factory).resolve_runtime(environment, {}, service_name="default")
-    _require(runtime.base_url_for("default").rstrip("/") == rule["base_url"].rstrip("/"))
+    qa.verify_base(runtime.base_url_for("default"), rule["base_url"])
     return rows
 
 
@@ -464,6 +463,7 @@ def advance_joint(row, cfg, policy, *, version_id, builds, prior=None):
         return _blocked("api_receipt_unverified")
     stored = prior or {}
     try:
+        qa.require_qa_selection(row)
         target = _target(row["id"], cfg["project_key"], row["story"], cfg["app_id"], version_id, builds)
         actor = current_actor()
         _require(actor["kind"] == "user" and actor["user_id"] == row["owner"] and actor["username"] == cfg["username"]
@@ -495,6 +495,8 @@ def advance_joint(row, cfg, policy, *, version_id, builds, prior=None):
             if current.get("reason") != "api_queue_retry":
                 return current
         return _submit(target, scope, actor, rule, packages, stored)
+    except qa.EnvironmentMismatch:
+        return _blocked("test_environment_mismatch", stored, status="api_scope_unconfigured")
     except (LookupError, AttributeError, TypeError, ValueError, PermissionError, ImportError):
         return _blocked("api_scope_unverified", stored)
 
@@ -539,5 +541,7 @@ def _submit(target, scope, actor, rule, packages, stored):
         return _blocked("api_permission_denied", receipt)
     except (SQLAlchemyError, OSError, RuntimeError):
         return _blocked("api_service_unavailable", receipt)
+    except qa.EnvironmentMismatch:
+        return _blocked("test_environment_mismatch", receipt, status="api_scope_unconfigured")
     except (LookupError, AttributeError, TypeError, ValueError):
         return _blocked("api_scope_unverified", receipt)

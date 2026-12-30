@@ -162,6 +162,7 @@ def _case_evidence(batch, attempts):
 
 
 def _phase(owner, app, platform, build, batch, batch_id):
+    from .requirement_environment import missing_readback
     if not batch:
         return {"status": "not_run"}
     attempts = batch.get("case_attempts") or []
@@ -173,7 +174,8 @@ def _phase(owner, app, platform, build, batch, batch_id):
             or not build.get("id") or expected.get("build_id") != build["id"]
             or expected.get("environment") != "qa" or expected.get("package") != build.get("package")
             or expected.get("version_name") != build.get("version")
-            or not attempts or any(attempt.get("platform") != platform for attempt in attempts)):
+            or not attempts or any(attempt.get("platform") != platform for attempt in attempts)
+            or missing_readback(batch)):
         return {"status": "unverified"}
     status = batch_outcome(batch)
     passed = sum(attempt.get("status") == "passed" and bool(attempt.get("job_id"))

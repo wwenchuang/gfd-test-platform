@@ -1,5 +1,8 @@
 """Stable machine codes and concise user-facing blockers for the UI batch workflow."""
 BLOCKER_MESSAGES = {
+    'app_environment_conflict': '当前任务只允许测试环境。请核对指令与发包环境后再试。',
+    'app_environment_invalid': '当前应用缺少可用的环境核验方式，未执行测试。',
+    'environment_check_runner_required': '执行器无法核对本次环境，请更新执行器后重试。',
     'loading_probe_runner_required': '所选执行器尚未支持逐页加载测量，请更新后重新领取。',
     'loading_probe_scope_invalid': '加载测量的设备、版本或 QA 环境与冻结记录不一致。',
     'print_recovery_unsupported': '请更新执行器以支持本次打印任务的有限取消重试；当前不会下发打印。',

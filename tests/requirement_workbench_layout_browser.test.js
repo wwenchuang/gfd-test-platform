@@ -531,10 +531,12 @@ test('build rows show acceptance on demand and retain their actions after refres
   const record = page.locator('.build-record');
   await record.locator('summary').getByText('Android 2.0.6 · Build 524').waitFor();
   await page.getByRole('combobox', {name: '复验环境'}).waitFor();
+  assert.match(await page.locator('[data-build-environment] option:checked').innerText(),/测试环境.*仅核验/);
   const verify = record.getByRole('button', {name: '复验当前安装版'});
   assert.equal(await verify.isVisible(), false);
   await record.locator('summary').click();
   await verify.waitFor();
+  assert.match(await record.innerText(),/执行前.*测试环境.*不切换/);
   await record.getByText('构建分支：feature/示例', {exact:true}).waitFor();
   const response = page.waitForResponse(/mobile-builds$/);
   await page.getByRole('button', {name: '刷新显示'}).click();
@@ -2933,6 +2935,72 @@ test('选择安装版本只在明确确认后提交所选的发包编号', async
   assert.deepEqual(sent,[{command}]);
   await Promise.all([page.waitForRequest('**/api/platform/requirement-design/command'),action.click()]);
   assert.deepEqual(sent,[{command},{command,confirm_smoke:'t',install_notice:'om_274'}]);
+});
+
+test('需求环境由服务端返回，预览只显示目标，说明冲突与执行环境不符均提示暂停', async t => {
+  const {page} = await open(t);
+  const command = '帮我测一下 配送免运费';
+  const requests = [];
+  const replies = [
+    {preview:true, status:'prepare_and_run',test_environment:'qa'},
+    {preview:true, status:'prepare_and_run',test_environment:'production'},
+    {status:'test_environment_mismatch',test_environment:'production'},
+    {status:'test_environment_unconfirmed'},
+  ];
+  await page.route('**/api/platform/requirement-design/command', async route => {
+    requests.push(route.request().postDataJSON());
+    await route.fulfill({json:{ok:true,intent:'run_tests',title:'配送免运费',...replies.shift()}});
+  });
+  const form = page.locator('.workbench-command-form');
+  const output = form.locator('.workbench-command-status');
+  const preview = form.getByRole('button',{name:'预览计划'});
+  const send = form.getByRole('button',{name:'提交指令'});
+  await form.getByRole('textbox',{name:'输入需求测试指令'}).fill(command);
+  await preview.click();
+  await form.getByText('目标环境 · 测试环境（QA）').waitFor();
+  assert.doesNotMatch(await form.innerText(), /已核验环境|环境核验通过/);
+  await form.getByRole('button',{name:'＋ 测试说明'}).click();
+  const note = form.getByRole('textbox',{name:'本次测试说明'});
+  const prod = '使用线上环境测试';
+  assert.match(await form.innerText(), /默认.*测试环境.*执行前.*核对.*使用线上环境测试/);
+  assert.match(await form.innerText(), /线上测试仍需相应权限.*仅支持 QA 的飞书需求会暂停/);
+  await note.fill(prod);
+  await preview.click();
+  await form.getByText('目标环境 · 线上环境').waitFor();
+  await send.click();
+  await output.getByText(/环境.*不匹配/).waitFor();
+  assert.match(await form.innerText(), /目标环境 · 线上环境/);
+  assert.match(await form.innerText(), /仅支持 QA，未改用 QA 代跑/);
+  const conflict = '测试环境和线上环境都测';
+  await note.fill(conflict);
+  await send.click();
+  await output.getByText(/无法确认目标环境/).waitFor();
+  assert.doesNotMatch(await form.innerText(), /目标环境 · 线上环境|test_environment_/);
+  assert.deepEqual(requests,[{command,preview:true},{command,preview:true,test_note:prod},
+    {command,test_note:prod},{command,test_note:conflict}]);
+});
+
+test('接口任务仅发送本次测试说明，指令变更不沿用原线上要求', async t => {
+  const {page}=await open(t);
+  const requests=[];
+  await page.route('**/api/platform/requirement-design/command', async route => {
+    requests.push(route.request().postDataJSON());
+    if(requests.length===1) return route.fulfill({status:400,json:{ok:false,error:'test_environment_mismatch'}});
+    await route.fulfill({json:{ok:true,status:'prepare_api_tests',intent:'run_api_tests',test_environment:'qa'}});
+  });
+  const form=page.locator('.workbench-command-form');
+  const input=form.getByRole('textbox',{name:'输入需求测试指令'});
+  const command='执行订单接口测试';
+  await input.fill(command);
+  await form.getByRole('button',{name:'＋ 测试说明'}).click();
+  await form.getByRole('textbox',{name:'本次测试说明'}).fill('使用线上环境测试');
+  const send=form.getByRole('button',{name:'提交指令'});
+  await send.click();
+  await form.locator('.workbench-command-status').getByText(/环境.*不匹配/).waitFor();
+  await input.fill('执行优惠券接口测试');
+  await send.click();
+  await form.getByText('目标环境 · 测试环境（QA）').waitFor();
+  assert.deepEqual(requests,[{command,test_note:'使用线上环境测试'},{command:'执行优惠券接口测试'}]);
 });
 
 test('测试说明独立进入其他需求的计划，修改后不能复用确认', async t => {

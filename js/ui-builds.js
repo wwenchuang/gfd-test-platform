@@ -97,17 +97,18 @@ window.UiBuilds = (() => {
     if(e && /^\/reports\/[A-Za-z0-9_.-]+\.html$/.test(e.report)){
       const link=add(card,'a',auto?'查看此前的安装与手动冒烟记录':'查看冒烟步骤与截图');link.href=e.report;link.target='_blank';link.rel='noopener';
     }
-    function reportLink(id){
-      const link=add(card,'a','查看平台复验批次');
+    function reportLink(id,title='查看平台复验批次'){
+      const link=add(card,'a',title);
       link.href='?ui_batch='+encodeURIComponent(id);
     }
+    if(!chosen && b.legacy_verification_batch)reportLink(b.legacy_verification_batch,'查看历史复验批次（环境未核验）');
     if(prior)reportLink(prior);
     if(!b.can_verify || (!chosen && prior))return;
     const btn=add(card,'button',chosen?'切换环境并验证':'复验当前安装版','btn-sm');
     btn.type='button';
-    const note=add(card,'p',chosen?'保存设置后会关闭并重启 App，回读环境后执行拼图冒烟。':'核对应用版本并验证拼图双入口。');
+    const note=add(card,'p',chosen?'保存设置后会关闭并重启 App，回读环境后执行拼图冒烟。':'执行前核对安装版本、测试环境和登录状态，不切换环境。核验通过后验证拼图双入口。');
     note.setAttribute('role','status');
-    const storageKey=JSON.stringify(['build-switch-v1',identity(),b.message_id,chosen]);
+    const storageKey=JSON.stringify(['build-switch-v1',identity(),b.message_id,chosen||'qa-readonly']);
     let op;
     try{op=JSON.parse(sessionStorage.getItem(storageKey));}catch{}
     function remember(){sessionStorage.setItem(storageKey,JSON.stringify(op));}
@@ -119,18 +120,24 @@ window.UiBuilds = (() => {
         const response=await request('/ui-executions/'+encodeURIComponent(id));
         if(!active() || id!==op.batch)return;
         const batch=response?.batch;
-        if(batch?.ui_batch_id!==id || (chosen && batch.selection?.runtime_environment!==chosen))throw Error('批次与目标环境不匹配');
+        if(batch?.ui_batch_id!==id)throw Error('批次编号不匹配');
+        if(batch.selection?.runtime_environment!==(chosen||'qa') ||
+            (!chosen && batch.selection.qa_environment_check_only!==true)){
+          note.textContent='批次与目标环境不匹配，请核对原批次，暂不重复下发。';
+          return;
+        }
         const seconds=Math.max(0,Math.round((Date.now()-op.at)/1000));
         const prefix=clock.format(op.at)+' 发起 · '+seconds+' 秒 · ';
         if(batch.execution_settled){
           const attempt=batch.case_attempts?.[0];
           const passed=batch.case_attempts?.length===1 && attempt?.status==='passed';
           const labels={production:'正式',qa:'测试',h5_pre:'网页预发布'};
-          const receipt='切换后已关闭并重启 App，回读环境为'+labels[chosen];
-          const verified=String(attempt?.result?.stdout||'').split(/\r?\n/).includes(receipt);
-          const result=chosen
-            ? (verified?'冷启动回读通过 · '+(passed?'拼图冒烟通过':'拼图冒烟未通过'):'尚无本次冷启动回读凭据，请查看批次详情')
-            : (passed?'拼图冒烟通过':'拼图冒烟未通过');
+          const receipt=chosen?'切换后已关闭并重启 App，回读环境为'+labels[chosen]:'已只读核验 QA 接口、网页环境及登录状态';
+          const lines=String(attempt?.result?.stdout||'').split(/\r?\n/);
+          const verified=lines.includes(receipt) && (chosen || lines[0]==='只读核对当前安装版的接口、网页环境和登录状态');
+          const result=verified
+            ? (chosen?'冷启动回读通过':'QA 环境核验通过')+' · '+(passed?'拼图冒烟通过':'拼图冒烟未通过')
+            : (chosen?'尚无本次冷启动回读凭据':'缺少本次 QA 环境核验回执')+'，请查看批次详情';
           note.textContent=clock.format(op.at)+' 发起 · '+result;
           btn.disabled=false;op.done=true;remember();return;
         }
@@ -175,8 +182,8 @@ window.UiBuilds = (() => {
         <h2>构建记录</h2>
         <label data-build-retest-controls hidden>复验环境
           <select data-build-environment>
-            <option value="">沿用当前环境</option>
-            <option value="qa">测试环境</option>
+            <option value="">测试环境（默认，仅核验）</option>
+            <option value="qa">切换至测试环境</option>
             <option value="h5_pre">预发布环境（H5）</option>
             <option value="production">正式环境</option>
           </select>

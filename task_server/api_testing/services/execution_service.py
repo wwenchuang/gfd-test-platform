@@ -1,6 +1,7 @@
 """Idempotent API execution orchestration and truthful aggregation."""
 
 import copy
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import datetime
 import hashlib
@@ -20,6 +21,7 @@ from ..executor import CaseExecutionResult, HttpExecutor, redact
 from ..repositories.execution_repository import ExecutionRepository
 from ...services.notification_presentation import canonical_test_scope_summary
 from ...services.business_line_service import resolve_test_application
+from ...services import requirement_api_environment as requirement_qa_guard
 from .case_service import CaseService
 from .environment_service import EnvironmentService
 from .test_scope_service import InactiveTestScopeError, ensure_active_case_version_scopes
@@ -181,7 +183,7 @@ class ExecutionService:
         self.failure_analyzer = failure_analyzer
         self.failure_analysis_dispatcher = failure_analysis_dispatcher
 
-    def submit(self, request, actor_id, idempotency_key, *, task=None, on_created=None):
+    def submit(self, request, actor_id, idempotency_key, *, task=None, on_created=None, requirement_qa=False):
         parsed = _parse_request(request)
         if not isinstance(idempotency_key, str) or not 1 <= len(idempotency_key) <= 200:
             raise ValueError("idempotency key is invalid")
@@ -191,6 +193,11 @@ class ExecutionService:
         fingerprint_payload = (
             parsed if task_snapshot is None else {**parsed, "_task": task_snapshot}
         )
+        # Existing standalone requirement keys are already QA-bound in the
+        # worker. Preserve their initial fingerprint when recovering a receipt.
+        if requirement_qa and not (parsed["execution_type"] == "debug" and
+                                   idempotency_key.startswith("requirement-api-")):
+            fingerprint_payload = {**fingerprint_payload, "_requirement_qa": True}
         fingerprint = _fingerprint(fingerprint_payload)
         with self.session_factory.begin() as session:
             repository = ExecutionRepository(session)
@@ -230,6 +237,8 @@ class ExecutionService:
             }
             if task_snapshot is not None:
                 snapshot["task"] = task_snapshot
+            if requirement_qa:
+                snapshot["requirement_qa"] = True
             try:
                 with session.begin_nested():
                     execution = repository.create_execution(
@@ -372,6 +381,7 @@ class ExecutionService:
                 raise ExecutionScopeConflictError(
                     "rerun cases must belong to the source execution request"
                 )
+            requirement_qa = requirement_qa_guard.requires_qa(source)
             task = snapshot.get("task") if isinstance(snapshot.get("task"), dict) else None
             task = self._rerun_task_snapshot(
                 task,
@@ -391,6 +401,7 @@ class ExecutionService:
             actor_id,
             idempotency_key,
             task=task,
+            **({"requirement_qa": True} if requirement_qa else {}),
         )
 
     def get(self, execution_id, *, include_evidence=True):
@@ -613,9 +624,14 @@ class ExecutionService:
                 return False
             if execution.cancellation_requested_at is not None:
                 return False
-            if ((execution.request_snapshot or {}).get("task") or {}).get("type") == "requirement_joint":
-                env = repository.get_environment_revision(execution.environment_revision_id)
-                if env is None or access.environment_is_production(session, env.environment_id):
+            if requirement_qa_guard.requires_qa(execution):
+                try:
+                    requirement_qa_guard.verify_revision(
+                        session, repository, execution.environment_revision_id, execution.project_id)
+                    runtime = EnvironmentService(lambda: nullcontext(session)).resolve_runtime(
+                        execution.environment_revision_id, {}, service_name="default")
+                    requirement_qa_guard.verify_base(runtime.base_url_for("default"))
+                except (LookupError, ValueError):
                     repository.request_cancellation(execution.id, execution.created_by, authorize=False)
                     return False
             if not repository.compare_and_set_execution(execution_id, {"QUEUED"}, "RUNNING"):

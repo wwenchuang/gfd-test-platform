@@ -203,9 +203,10 @@ def freeze_script_plan(owner,app_id,revision,create):
 
 
 def _smoke_gate(batch,request):
+    from .requirement_environment import missing_readback
     if not batch or not batch.get('execution_settled'):
         return 'smoke_running'
-    if batch['status'] not in ('passed','failed'):
+    if batch['status'] not in ('passed','failed') or missing_readback(batch):
         return 'smoke_blocked'
     # Only original attempts on the frozen device and published revisions count.
     attempts=[a for a in batch['case_attempts'] if a['attempt_no']==1]

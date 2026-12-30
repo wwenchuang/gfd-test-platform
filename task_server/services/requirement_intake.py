@@ -174,7 +174,7 @@ def _submit_run(actor, rid, row):
     prior = (default_db_path().exists() and UiExecutionStore().find_idempotent(actor['user_id'], key))
     batch_id = blocker = None
     try:
-        check = None if prior else execution.preflight_ui_batch(actor, request)
+        check = None if prior else execution.preflight_ui_batch(actor, request, idempotency_key=key)
         if check is not None and not check['ready']:
             blocker = check['blockers'][0]['code']
         else:

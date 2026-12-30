@@ -1520,6 +1520,7 @@ window.WorkbenchProject = (() => {
     form.append(examples);
     const noteToggle = line(examples, '＋ 测试说明', 'button');
     noteToggle.type = 'button';
+    noteToggle.title = '需求默认在测试环境执行。如需线上，请在本次说明中明确指定。';
     noteToggle.setAttribute('aria-expanded','false');
     const brief = line(form,'','section');
     brief.hidden = true;
@@ -1529,6 +1530,9 @@ window.WorkbenchProject = (() => {
     line(briefHead, '本次测试说明', 'strong');
     const clearNote = line(briefHead, '清空', 'button');
     clearNote.type = 'button';
+    const envHelp = line(brief, '需求默认在测试环境执行。执行前会核对实际环境。如需线上，请在本次说明中单独写一行「使用线上环境测试」。', 'small');
+    envHelp.style.cssText = 'display:block;margin-top:6px;color:#405b72;font-size:13px;line-height:1.6';
+    line(envHelp, '线上测试仍需相应权限和执行条件。仅支持 QA 的飞书需求会暂停，不会改用 QA 代跑。', 'span').style.display = 'block';
     const note = line(brief, '', 'textarea');
     note.setAttribute('aria-label','本次测试说明');
     note.rows = 3;
@@ -1549,7 +1553,9 @@ window.WorkbenchProject = (() => {
       noteLabel();
       if (!brief.hidden) note.focus();
     };
+    let noteCommand = '';
     function clearBrief() {
+      noteCommand = '';
       note.value = '';
       brief.hidden = true;
       noteLabel();
@@ -1560,7 +1566,14 @@ window.WorkbenchProject = (() => {
     function maskedNote(value) {
       return value.normalize('NFKC').replace(/(^|[^\d])(?:\+?86[ -]?)?(1[3-9]\d)[ -]?\d{4}[ -]?(\d{4})(?!\d)/g,'$1$2****$3');
     }
+    const environmentErrors = new Map([
+      ['test_environment_unconfirmed','无法确认目标环境。请检查本次测试说明，只指定一个环境。'],
+      ['test_environment_mismatch','执行条件与目标环境不匹配，已暂停。平台不会改用其他环境执行。'],
+    ]);
+    const environmentBlock = result => [result.status, result.lifecycle_status, result.reason]
+      .map(key => environmentErrors.get(key)).find(Boolean);
     const noteErrors = new Map([
+      ...environmentErrors,
       ['test_note_invalid','测试说明最多 600 字，请调整后再试。'],
       ['test_note_scope','说明适用于需求测试、接口测试、用例设计或指定包回归。'],
       ['test_note_private','请保留一个测试账号，并移除密码、验证码、链接和其他敏感信息。'],
@@ -1568,6 +1581,7 @@ window.WorkbenchProject = (() => {
       ['test_note_conflict','原任务已有其他条件，已保留原计划，未重复下发。'],
     ]);
     note.addEventListener('input', () => {
+      noteCommand = note.value.trim() ? input.value.trim() : '';
       noteLabel();
       if (links.childElementCount || button.disabled || selectedDesign) {
         changeTask();
@@ -2478,9 +2492,10 @@ window.WorkbenchProject = (() => {
         result.confirmation_revision && result.confirmation_revision === result.prd_only_revision;
       const state = result.design_progress;
       const readbackPending = result.status === 'command_blocked' && result.reason === 'agiletc_persisted_readback_mismatch';
+      const environmentIssue = environmentBlock(result);
       const headline = [
         result.preview ? '预览' : '', result.title, ...(result.nodes || []),
-        restricted ? '请核对原任务进度' : independent ? '独立接口执行，仅供参考，不计入需求联测。' :
+        restricted ? '请核对原任务进度' : environmentIssue ? environmentIssue : independent ? '独立接口执行，仅供参考，不计入需求联测。' :
           (result.status === 'command_paused' ? messages.command_paused : '') ||
           (result.status === 'confirm_smoke_replay' && result.replay_after ? '上轮冒烟已结束 · 可确认补跑' : '') ||
           draftState || notice || window.WorkbenchCompanion.designProgress(result) ||
@@ -2492,13 +2507,13 @@ window.WorkbenchProject = (() => {
             '需求 #' + result.requirement_id + ' 未能匹配自动执行范围。请核对需求名称、冒烟节点和规划版本，未启动测试。' : '') ||
           lifecycleLabels[result.lifecycle_status] || messages[result.lifecycle_status] ||
           lifecycleLabels[result.status] || messages[result.status] || result.status,
-        draftState || notice || restricted || designError || readbackPending || window.WorkbenchCompanion.deliveryNotice(result) || window.WorkbenchCompanion.designReason(result.reason)
+        environmentIssue || draftState || notice || restricted || designError || readbackPending || window.WorkbenchCompanion.deliveryNotice(result) || window.WorkbenchCompanion.designReason(result.reason)
           ? '' : result.status === 'design_node_pending' ? messages[result.reason] || result.reason : result.reason,
       ].filter(Boolean).join(' · ');
       const blocked = !restricted && !notice && !result.preview && !draftState &&
         result.status === 'design_failed' && !progress && result.design_events?.length && designError;
       const busy = !restricted && !notice && !result.preview && !draftState && result.status === 'design_busy';
-      if (progress || confirmed || blocked || busy) {
+      if (!environmentIssue && (progress || confirmed || blocked || busy)) {
         const queued = !progress || state.stage === 'queued';
         const parts = (progress || blocked || (busy ? messages.design_busy : materialChoice)).split(' · ');
         const previous = output.querySelector('.wi-live');
@@ -2529,6 +2544,15 @@ window.WorkbenchProject = (() => {
       coverageRenderKey = coverageKey(result);
       const {notice, restricted, designError, sections, canApi, correction} = updateHeadline(result);
       links.replaceChildren();
+      if (!restricted && ['qa','production'].includes(result.test_environment)) {
+        const online = result.test_environment === 'production';
+        const target = line(links, '', 'div');
+        target.style.cssText = 'display:flex;align-items:baseline;gap:4px 14px;flex-wrap:wrap;flex-basis:100%;font-size:13px;color:#405b72';
+        line(target, '目标环境 · ' + (online ? '线上环境' : '测试环境（QA）'), 'strong').style.color = online ? '#984807' : '#116960';
+        line(target, online && result.status === 'test_environment_mismatch'
+          ? '当前需求测试仅支持 QA，未改用 QA 代跑。'
+          : '执行前核对实际环境，无法确认或不匹配时暂停。', 'span');
+      }
       if (!restricted && result.test_plan?.items?.length) {
         const scope = result.test_plan;
         const card = line(links, '', 'section');
@@ -2576,7 +2600,7 @@ window.WorkbenchProject = (() => {
           }
         };
       }
-      if (result.status === 'command_paused') return;
+      if (result.status === 'command_paused' || environmentBlock(result)) return;
       if (!restricted && canApi && !result.preview && result.nps_flow) {
         const ticket = generation;
         window.NpsFlow?.attach(links, result, {
@@ -2818,6 +2842,7 @@ window.WorkbenchProject = (() => {
           choice.type = 'button';
           choice.onclick = () => {
             if (!current() || button.disabled) return;
+            clearBrief();
             input.value = candidate.command;
             void send(true);
           };
@@ -2890,6 +2915,7 @@ window.WorkbenchProject = (() => {
           '汇总对应版本的实测结果并生成报告。');
       }
       if (result.progress) renderRequirementProgress(links, result.progress, command => {
+        clearBrief();
         input.value = command;
         input.focus();
       });
@@ -3236,7 +3262,7 @@ window.WorkbenchProject = (() => {
           }
           return;
         }
-        if (result.status === 'command_paused' || /^auto_smoke_/.test(result.status)) return;
+        if (result.status === 'command_paused' || /^auto_smoke_/.test(result.status) || environmentBlock(result)) return;
         pending = result.material_refresh?.status === 'queued' ||
           (result.full_lifecycle && !['qa_completed', 'lifecycle_blocked'].includes(result.status)) ||
           !['completed', 'joint_api_failed', 'defect_closed', 'smoke_blocked', 'regression_failed', 'regression_unverified', 'stage_changed', 'lifecycle_blocked',
@@ -3402,6 +3428,7 @@ window.WorkbenchProject = (() => {
       if (!current() || button.disabled || !form.reportValidity()) return;
       const command = input.value.trim();
       const memo = note.value.trim();
+      if (memo) noteCommand = command;
       if (privateNote(memo)) {
         output.textContent = '请从测试说明移除密码、验证码或其他凭据。';
         return;
@@ -3470,7 +3497,8 @@ window.WorkbenchProject = (() => {
       }
     }
     input.addEventListener('input', () => {
-      if (note.value && (links.childElementCount || find.disabled || button.disabled || selectedDesign || input.value === '')) clearBrief();
+      if (note.value && ((noteCommand && noteCommand !== input.value.trim()) ||
+          links.childElementCount || find.disabled || button.disabled || selectedDesign || input.value === '')) clearBrief();
       if (selectedDesign || links.childElementCount || find.disabled || button.disabled ||
           new URLSearchParams(location.search).has('requirement_command')) {
         changeTask();

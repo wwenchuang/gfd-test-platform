@@ -126,7 +126,7 @@ def register_routes(route_get,route_post):
             from task_server.services.feishu_project_client import project_post
             from task_server.services.feishu_requirement_sync import _config
             from task_server.services.requirement_agent_command import inspect_requirement
-            from task_server.services import requirement_version_report
+            from task_server.services import requirement_version_report, requirement_environment as environment
 
             body = handler._body()
             _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle', 'lookup_design', 'version_choices', 'confirm_smoke', 'install_notice', 'test_note'))
@@ -204,6 +204,12 @@ def register_routes(route_get,route_post):
             except (RuntimeError, OSError):
                 return {'status': 'feishu_unavailable'}
             confirmation = body.get('confirm_smoke')
+            if result.get('intent') in environment.EXECUTION_INTENTS and result.get('requirement_id'):
+                problem = environment.qa_blocker(result, command=body['command'], note=body.get('test_note', ''))
+                if problem:
+                    return dict(problem, preview=preview, title=result['title'],
+                                requirement_id=result['requirement_id'], intent=result['intent'])
+                result['test_environment'] = 'qa'
             if confirmation is not None and (preview or result['status'] != 'auto_smoke_match'
                     or not result['selection']['completed_smoke'] or not isinstance(confirmation, str)):
                 return dict(status='stage_changed')

@@ -317,3 +317,34 @@ def test_operator_notes_survive_http_preview_confirmation_and_worker(workflow,mo
         data=json.loads(db.execute('select result from requirement_commands').fetchone()[0])
         assert data['test_plan']==original['test_plan']
     notes._interpret.cache_clear()
+
+
+def test_qa_target_survives_preview_and_replay_but_production_cannot_reuse_confirmation(workflow, monkeypatch):
+    from task_server.services import requirement_test_notes as notes
+    item, request = workflow
+    first = request()
+    assert first['test_environment'] == 'qa'
+    ticket = first['smoke_confirmation']
+    monkeypatch.setattr(notes, '_model', lambda *a: pytest.fail('environment conflict before note interpretation'))
+    for note, problem in [('本次使用线上环境测试', 'test_environment_mismatch'),
+                          ('使用线上环境测试。只测 QA', 'test_environment_unconfirmed')]:
+        blocked = request(test_note=note, confirm_smoke=ticket)
+        assert blocked['status'] == problem and 'id' not in blocked and 'smoke_confirmation' not in blocked
+    with designs._db() as db:
+        assert db.execute('select count(*) from requirement_commands').fetchone()[0] == 0
+    job = request(confirm_smoke=ticket)
+    assert job['test_environment'] == 'qa'
+
+
+def test_qa_replay_ignores_model_inferred_production_and_blocks_direct_conflict(workflow, monkeypatch):
+    from task_server.services import requirement_test_notes as notes
+    _, request = workflow
+    monkeypatch.setattr(notes, '_model', lambda *a: dict(items=[
+        dict(kind='检查项', quote='核对标题', check='使用线上环境测试')]))
+    notes._interpret.cache_clear()
+    data = request(test_note='核对标题')
+    assert data['test_environment'] == 'qa' and data['status'] == 'confirm_smoke_replay'
+    notes._interpret.cache_clear()
+    prior = dict(selection=dict(test_environment='production'))
+    result = smoke.check(CONFIG, STORY, prior, ACTOR, lambda *a:pytest.fail('blocked before lookup'))
+    assert result['status'] == 'test_environment_mismatch'

@@ -17,6 +17,7 @@ def event(**changes):
 
 @pytest.fixture
 def inputs(dispatch_env, tmp_path, monkeypatch):
+    dispatch_env[0]['mac']['capabilities']['qa_observe_v1'] = 1
     monkeypatch.setattr(requirement_design, '_root', lambda: tmp_path / 'requirements')
     path = tmp_path / 'mapping.json'
     monkeypatch.setenv('MIDSCENE_REQUIREMENT_BINDINGS', str(path))
@@ -30,6 +31,46 @@ def post(**changes):
     from task_server.services import requirement_intake as intake
     with actor_context(ACTORS['a']):
         return intake.submit(event(**changes))
+
+
+def test_unversioned_requirement_always_observes_qa_even_if_title_mentions_live(inputs):
+    from task_server.services import ui_batch_dispatch as dispatch, job_service
+    batch = dispatch.dispatch_ui_batch(post(title='线上环境发现导航问题')['batches'][0]['ui_batch_id'])
+    assert batch['selection']['runtime_environment'] == 'qa'
+    assert batch['selection']['qa_environment_check_only'] is True
+    claim = dispatch.claim_ui_job(job_service.get_job(batch['case_attempts'][0]['job_id']))
+    assert claim['runtime_environment'] == 'qa' and claim['qa_observe'] is True
+    assert 'runtime_environment_scope' not in claim
+
+
+def test_requirement_readback_capability_is_required_again_on_claim(inputs):
+    from task_server.services import ui_batch_dispatch as dispatch, job_service, ui_execution_store
+    caps = inputs[1][0]['mac']['capabilities']
+    caps.pop('qa_observe_v1')
+    assert post()['blockers'] == [{'platform':'ios','code':'environment_check_runner_required'}]
+    caps['qa_observe_v1'] = 1
+    batch = dispatch.dispatch_ui_batch(post()['batches'][0]['ui_batch_id'])
+    job = job_service.get_job(batch['case_attempts'][0]['job_id'])
+    caps.pop('qa_observe_v1')
+    assert dispatch.claim_ui_job(job) is None
+    assert ui_execution_store.UiExecutionStore().attempt_for_job(job['job_id'])['block_code'] == 'environment_check_runner_required'
+
+
+def test_legacy_unclaimed_requirement_is_not_allowed_to_skip_qa(inputs):
+    import sqlite3
+    from task_server.services import ui_batch_dispatch as dispatch, job_service, ui_execution_store
+    batch_id = post()['batches'][0]['ui_batch_id']
+    with sqlite3.connect(ui_execution_store.default_db_path()) as db:
+        db.execute("""UPDATE batches SET selection_json=json_remove(selection_json,
+                      '$.runtime_environment', '$.qa_environment_check_only') WHERE ui_batch_id=?""", (batch_id,))
+    batch = dispatch.dispatch_ui_batch(batch_id)
+    claim = dispatch.claim_ui_job(job_service.get_job(batch['case_attempts'][0]['job_id']))
+    assert claim['runtime_environment'] == 'qa' and claim['qa_observe'] is True
+    assert 'runtime_environment_scope' not in claim
+    with actor_context(ACTORS['a']):
+        retry = dispatch.rerun_ui_batch(ACTORS['a'], batch_id, 'all', 'from-old-task')
+        assert retry['selection']['runtime_environment'] == 'qa'
+        assert retry['selection']['qa_environment_check_only'] is True
 
 
 def test_delivery_replay_and_changed_envelope(inputs):
@@ -483,7 +524,10 @@ def test_transfer_gate_reconciles_frozen_remaining_after_runner_receipt(inputs,m
     attempt=dispatch.dispatch_ui_batch(smoke['ui_batch_id'])['case_attempts'][0]
     job=job_service.get_job(attempt['job_id'])
     claim=dispatch.claim_ui_job(job)
+    assert claim['runtime_environment']=='qa' and claim['qa_observe'] is True
+    assert 'runtime_environment_scope' not in claim
     receipt=dict(type='result',status=smoke_result,execution_stopped=True,runner_id='mac',device_id='iphone',
+                 stdout='只读核对当前安装版的接口、网页环境和登录状态\n已只读核验 QA 接口、网页环境及登录状态',
                  ui_claim_token=claim['ui_claim_token'],execution_progress={'version':1,'tasks':[
                      dict(status='passed',current_step=2,total_steps=3,steps=[])]})
     assert dispatch.record_ui_attempt_event(job['job_id'],1,receipt)['status']==smoke_result
@@ -500,6 +544,8 @@ def test_transfer_gate_reconciles_frozen_remaining_after_runner_receipt(inputs,m
         main=next(b for b in items if b['ui_batch_id']!=smoke['ui_batch_id'])
         saved=ui_execution_service.get_ui_batch(ACTORS['a'],main['ui_batch_id'])
         assert saved['case_attempts'][0]['case_id'].endswith('-C2-ios' if generated else 'case-2')
+        assert saved['selection']['qa_environment_check_only'] is True
+        assert saved['selection']['runtime_environment'] == 'qa'
 
 
 def test_installed_qa_uses_configured_device_and_requires_exact_version(inputs,monkeypatch):

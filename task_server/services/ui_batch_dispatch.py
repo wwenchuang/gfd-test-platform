@@ -44,8 +44,21 @@ def _unsupported_selection(selection):
     return ''
 
 
+def requires_qa_readback(key):
+    # Restrict the existing intake and default installed-version namespaces,
+    # including their pending batches frozen before the QA-only contract.
+    return bool(re.fullmatch(r'requirement-[0-9a-f]{64}-(?:ios|android)|installed-smoke-v[12]\.om_[A-Za-z0-9]{1,96}', key))
+
+
+def _qa_check_only(batch):
+    return (batch['selection'].get('qa_environment_check_only') is True
+            or requires_qa_readback(batch.get('idempotency_key', '')))
+
+
 def _required_environment(batch):
     selection=batch['selection']
+    if _qa_check_only(batch):
+        return 'qa'
     if selection.get('app_id')=='com.kfb.model' and (selection.get('expected_build') or {}).get('environment')=='qa':
         return 'qa'
     return selection.get('runtime_environment')
@@ -54,7 +67,15 @@ def _required_environment(batch):
 def _environment_delivery(batch, snapshot, env):
     if not env:
         return {}
+    if _qa_check_only(batch):
+        # qa_observe reopens settings and verifies App, web and login for each
+        # attempt. Never reuse an earlier receipt or switch the phone's mode.
+        return {'runtime_environment':'qa', 'qa_observe':True}
     build = batch['selection'].get('expected_build') or {}
+    if build.get('environment') == 'installed':
+        # Each explicit installed-version verification must observe the device
+        # again, even when the package and requested target have not changed.
+        return {'runtime_environment': env}
     # A real build receipt can span smoke and remaining. An installed-version
     # label alone cannot identify a new package carrying the same version code.
     receipt = build.get('build_id', '')
@@ -101,7 +122,12 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
         return 'runner_upgrade_required'
     if metadata.get('qa_account_mask') and (runner.get('capabilities') or {}).get('qa_account_check_v1') != 1:
         return 'environment_check_runner_required'
-    if metadata.get('qa_observe') and (runner.get('capabilities') or {}).get('qa_observe_v1') != 1:
+    if _qa_check_only(batch):
+        if batch['app_id'] != 'com.kfb.model':
+            return 'app_environment_invalid'
+        if batch['selection'].get('runtime_environment', 'qa') != 'qa':
+            return 'app_environment_conflict'
+    if (metadata.get('qa_observe') or _qa_check_only(batch)) and (runner.get('capabilities') or {}).get('qa_observe_v1') != 1:
         return 'environment_check_runner_required'
     if _required_environment(batch) and (runner.get('capabilities') or {}).get('mobile_environment_check') != 1:
         return 'environment_check_runner_required'
@@ -139,7 +165,7 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
     return sonic_service.device_occupancy_blocker(statuses, attempt['device_id'])
 
 
-def preflight_ui_batch(actor, request):
+def preflight_ui_batch(actor, request, *, idempotency_key='preflight'):
     from .ui_execution_service import _normalize_request, _prepare_ui_batch, _authorize_notifications, _require_ui_admission, BatchValidationError
     _require_ui_admission()
     normalized = _normalize_request(request)
@@ -151,7 +177,7 @@ def preflight_ui_batch(actor, request):
         blockers.append({'code':code,'message':code})
     else:
         try:
-            prepared = _prepare_ui_batch(actor, normalized, profile, 'preflight', '')
+            prepared = _prepare_ui_batch(actor, normalized, profile, idempotency_key, '')
             # Use the same target checks as dispatch without writing a batch.
             for i, snapshot in enumerate(prepared['snapshots']):
                 snapshot['snapshot_id'] = str(i)
@@ -396,12 +422,17 @@ def rerun_ui_batch(actor, batch_id, scope, idempotency_key):
     from .operation_attribution import current_actor
     # A rerun is a new test, not a new release request or notification consent.
     notifications = {**(batch['selection'].get('notifications') or {}),'enabled':False}
+    selection = dict(batch['selection'], notifications=notifications, release_report={'enabled':False},
+                     rerun_of=batch_id, scope=scope)
+    if _qa_check_only(batch):
+        selection.setdefault('runtime_environment', 'qa')
+        selection['qa_environment_check_only'] = True
     prepared = {'owner_user_id':profile['user_id'],'owner_username':profile['username'],
         'owner_display_name':current_actor()['display_name'],'app_id':batch['app_id'],
         'suite_id':batch['suite_id'],'suite_revision':batch['suite_revision'],
         'idempotency_key':_identifier(idempotency_key,'idempotency_key_invalid'),
         'request_hash':_request_hash({'rerun_of':batch_id,'scope':scope}),
-        'selection':{**batch['selection'],'notifications':notifications,'release_report':{'enabled':False},'rerun_of':batch_id,'scope':scope},'snapshots':snapshots,
+        'selection':selection,'snapshots':snapshots,
         'attempts':[{'case_id':a['case_id'],'case_revision':a['case_revision'],
             'target':{k:a[k] for k in ('runner_id','device_id','platform')},
             'target_resolution':a['target_resolution'],'compiled_case':a['compiled_case']} for a in selected]}

@@ -19,6 +19,7 @@ REASONS = {
     'interaction': '页面控件不可操作，请核对当前页面和用例。',
     'policy': '站点请求了未批准的地址或写入操作，已拦截。',
     'build': '页面返回的构建编号与本次目标不符或缺失。',
+    'environment': '站点地址或页面返回的环境与 QA 不符，已停止执行。',
     'network': 'QA 站点或依赖资源不可用。',
     'timeout': '浏览器执行超时，请检查站点和执行环境。',
     'browser': '浏览器未正常执行，请检查 Chromium 和 Playwright 环境。',
@@ -54,6 +55,8 @@ def _invoke(data=None):
 
 
 def execute_case(selected, case):
+    if not web.qa_origin(selected['origin']):
+        return _blocked('environment')
     return _invoke(dict(origin=selected['origin'], paths=selected['paths'], build_id=selected['build_id'], case=case))
 
 

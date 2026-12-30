@@ -35,7 +35,7 @@ function readResource(url, budget) {
       response.on('error', reject);
       response.on('end', () => resolve({
         body:Buffer.concat(chunks), type:response.headers['content-type'] || 'application/octet-stream',
-        build:response.headers['x-qa-build'], status,
+        build:response.headers['x-qa-build'], environment:response.headers['x-qa-environment'], status,
       }));
     });
     request.on('error', reject);
@@ -82,6 +82,9 @@ async function run(browser, spec) {
           (request.isNavigationRequest() && request.frame().parentFrame())) throw new Error('policy');
       if (blocked) return await route.abort();
       const resource = await readResource(url, budget);
+      if (resource.environment !== undefined && !/^(qa|test)$/i.test(resource.environment)) {
+        throw new Error('environment');
+      }
       const headers = {'content-type':resource.type, 'x-content-type-options':'nosniff',
         'content-security-policy':CSP, 'referrer-policy':'no-referrer', 'cache-control':'no-store'};
       if (request.isNavigationRequest()) {
@@ -91,7 +94,7 @@ async function run(browser, spec) {
       }
       await route.fulfill({status:resource.status, headers, body:resource.body});
     } catch (error) {
-      stop(['policy', 'build'].includes(error.message) ? error.message : 'network');
+      stop(['policy', 'build', 'environment'].includes(error.message) ? error.message : 'network');
       await route.abort().catch(() => {});
     } finally {
       pending--;

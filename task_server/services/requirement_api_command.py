@@ -3,9 +3,8 @@ import json
 import re
 from collections import Counter
 from collections.abc import Mapping
-from urllib.parse import urlsplit
 
-from . import feishu_project_client
+from . import feishu_project_client, requirement_api_environment as qa
 from .feishu_requirement_sync import _item
 from .requirement_qa_report import planning_version
 
@@ -51,6 +50,7 @@ def _scope(factory, username, rule):
     from task_server.api_testing import access
     from task_server.api_testing.models.source import ApiSourceEndpoint
     from task_server.api_testing.repositories.context_repository import ContextRepository
+    from task_server.api_testing.repositories.execution_repository import ExecutionRepository
     from task_server.api_testing.services.environment_service import EnvironmentService
 
     paths = rule["paths"]
@@ -58,9 +58,7 @@ def _scope(factory, username, rule):
             or any(not re.fullmatch(r"/[A-Za-z0-9/_-]+", path) for path in paths)
             or "测试环境" not in rule["environment"]):
         raise ValueError("api_scope_unconfigured")
-    base = urlsplit(rule["base_url"])
-    if base.scheme != "https" or not base.hostname or base.username or base.query or base.fragment:
-        raise ValueError("api_scope_unconfigured")
+    qa.verify_base(rule["base_url"])
     with factory() as session:
         options = ContextRepository(session).list_options(username)
         project, = [p["id"] for p in options["projects"] if p["name"] == rule["project"]]
@@ -70,6 +68,7 @@ def _scope(factory, username, rule):
                         if p["project_id"] == project and p["name"] == rule["environment"]
                         and p["revision"] == rule["environment_revision"]]
         access.require_execution_environment(session, environment, username, project)
+        qa.verify_revision(session, ExecutionRepository(session), environment, project)
         rows = session.scalars(select(ApiSourceEndpoint).where(
             ApiSourceEndpoint.revision_id == source, ApiSourceEndpoint.method == "GET",
             ApiSourceEndpoint.path.in_(paths), access.resource_predicate(username, ApiSourceEndpoint))).all()
@@ -78,8 +77,7 @@ def _scope(factory, username, rule):
             raise ValueError("api_readonly_assets_unverified")
     service = EnvironmentService(factory)
     runtime = service.resolve_runtime(environment, {}, service_name="default")
-    if runtime.base_url_for("default").rstrip("/") != rule["base_url"].rstrip("/"):
-        raise ValueError("api_qa_base_unverified")
+    qa.verify_base(runtime.base_url_for("default"), rule["base_url"])
     metadata = service.get_revision(environment)
     return project, source, environment, endpoints, {"variables": dict(metadata.variables),
                                                         "headers": dict(metadata.default_headers)}
@@ -197,6 +195,10 @@ def advance(row, cfg, policy, *, story_reader):
     rule = policy.get("api_test")
     if not rule:
         return {"status": "api_scope_unconfigured"}
+    try:
+        qa.require_qa_selection(row)
+    except qa.EnvironmentMismatch:
+        return {"status": "api_scope_unconfigured", "reason": "test_environment_mismatch"}
     factory = _session_factory()
     username = cfg["username"]
     prior = json.loads(row["result"])
@@ -216,7 +218,10 @@ def advance(row, cfg, policy, *, story_reader):
     clauses = event["acceptance_criteria"]
     if prior.get("api_prd_revision", event["revision"]) != event["revision"]:
         return {"status": "api_material_changed"}
-    project, source, environment, endpoints, metadata = _scope(factory, username, rule)
+    try:
+        project, source, environment, endpoints, metadata = _scope(factory, username, rule)
+    except qa.EnvironmentMismatch:
+        return {"status": "api_scope_unconfigured", "reason": "test_environment_mismatch"}
     scope = [project, source, environment, endpoints]
     if prior.get("api_scope", scope) != scope:
         return {"status": "api_scope_unconfigured"}
@@ -259,7 +264,7 @@ def advance(row, cfg, policy, *, story_reader):
     execution = ExecutionService(factory).submit({
         "project_id": project, "source_revision_id": source, "environment_revision_id": environment,
         "case_version_ids": versions, "execution_type": "debug", "overrides": {},
-    }, username, "requirement-api-" + job.id)
+    }, username, "requirement-api-" + job.id, requirement_qa=True)
     _enqueue_execution(execution.id)
     return {"status": "api_executing", "api_execution_id": execution.id,
             "api_model": job.actual_model, "api_case_count": len(versions), "api_scope": scope,
