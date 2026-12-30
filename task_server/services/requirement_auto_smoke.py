@@ -5,7 +5,7 @@ import sqlite3
 from zipfile import BadZipFile
 from . import agiletc_requirement_sync as tc, feishu_build_plan as builds
 from . import feishu_project_client as project, requirement_qa_report, runner_service
-from . import requirement_version_scope as scope
+from . import requirement_version_scope as scope, reviewed_smoke_plan as reviewed_plan
 from .feishu_requirement_sync import _item
 from .my_test_versions import AGILETC, _link, _relations
 from .ui_execution_contract import require_ui_actor, resolve_ui_target
@@ -52,7 +52,9 @@ def case_set(item):
             or detail.get('productLineId') != int(line)):
         raise ValueError('case_story_mismatch')
     # External mind maps are evidence only. Never turn raw labels into Runner actions.
-    stack = [tc.persisted_outline(int(case))]
+    outline = tc.persisted_outline(int(case))
+    stack = [outline]
+    nodes = {}
     cases, smoke = set(), set()
     while stack:
         title, children = stack.pop()
@@ -65,7 +67,9 @@ def case_set(item):
             cases.add(key)
             if re.search(r'flag\s*=\s*冒烟(?:\s|$)', title):
                 smoke.add(key)
-    return dict(url=url, id=case, total=len(cases), smoke=sorted(smoke))
+                nodes[key] = (title, children)
+    return dict(url=url, id=case, total=len(cases), smoke=sorted(smoke),
+                revision=reviewed_plan.digest(outline), _nodes={k:nodes[k] for k in sorted(nodes)})
 
 
 def device_options(runners, app, platform, version, pinned=None):
@@ -83,8 +87,18 @@ def device_options(runners, app, platform, version, pinned=None):
             model = str(d.get('model', ''))
             if platform == 'ios' and not model.startswith('iPad' if app == HD else 'iPhone'):
                 continue
+            if platform == 'android':
+                screen = re.fullmatch(r'(\d+)x(\d+)', str(d.get('resolution','')))
+                density = str(d.get('density',''))
+                if screen and density.isdigit() and int(density):
+                    tablet = min(map(int,screen.groups())) * 160 >= 600 * int(density)
+                    if tablet != (app == HD):
+                        continue
+                elif any(a.get('installed') and a.get('package') == (PHONE if app == HD else HD)
+                         for a in d.get('installed_apps',[])):
+                    continue
             installed = [a for a in d.get('installed_apps', []) if a.get('package') == package
-                         and a.get('installed') is True and a.get('version_name') == version]
+                         and a.get('installed') is True and a.get('version_name') and (version is None or a.get('version_name') == version)]
             if len(installed) == 1 and installed[0].get('version_code'):
                 result.append((target, d, str(installed[0]['version_code'])))
     return result
@@ -114,10 +128,13 @@ def _target(actor, runners, cfg, app, platform, version):
         entry['state'] = '多台匹配，等待确认' if candidates else '没有匹配版本的在线设备'
         return entry, None
     target, device, code = candidates[0]
-    entry.update(model=device.get('label') or device.get('model'), build=version+' ('+code+')')
+    actual = next(a['version_name'] for a in device['installed_apps'] if
+                  a.get('package') == PACKAGES[app, platform] and a.get('installed') is True)
+    entry.update(model=device.get('label') or device.get('model'), build=str(actual)+' ('+code+')')
     resolved = resolve_ui_target(app, dict(target, platform=platform), actor)
     if not resolved['ok'] or resolved['target_package'] != PACKAGES[app, platform]:
-        entry['state'] = '执行条件未满足 · '+(resolved.get('block_code') or '应用映射冲突')
+        entry['state'] = '执行条件未满足 · '+((device.get('preflight') or {}).get('reason') or
+                resolved.get('block_code') or '应用映射冲突')
         return entry, None
     if device.get('usage_status') not in ('idle', None):
         entry['state'] = '设备尚未空闲'
@@ -148,6 +165,7 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
     try:
         with requirement_intake._db() as db:
             requirement_command_jobs._schema(db)
+            pin = reviewed_plan.material_scope(cfg, story, selection['planning_version_id'], item, db)
             history = previous_batches(db, cfg['user_id'], cfg, story, selection['planning_version_id'], version)
     except (sqlite3.Error, ValueError, TypeError, AttributeError):
         return dict(status='auto_smoke_unverified')
@@ -161,7 +179,7 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
                 return existing
             batch = get_ui_batch(actor, batch_id)
             if (not batch or batch.get('owner_user_id') != cfg['user_id']
-                    or batch.get('app_id') != cfg['app_id'] or not batch.get('execution_settled')
+                    or batch.get('app_id') not in {PHONE,HD} or not batch.get('execution_settled')
                     or batch.get('stop_pending')):
                 return existing
         # The same confirmation can create only one new generation of smoke batches.
@@ -174,8 +192,6 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
     elif selection.get('replay_after'):
         return dict(status='auto_smoke_unverified')
     confirmation = ticket(cfg,story,prior,item)
-    if done and not preview and prior.get('smoke_confirmation') != confirmation:
-        return dict(status='stage_changed')
     if not version:
         return dict(status='qa_version_unverified')
     targets = editions(item['name'], item['fields'])
@@ -184,8 +200,10 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
     result = dict(status='auto_smoke_blocked', auto_version=version, auto_targets=[])
     if history:
         result.update(smoke_history=history, replay_after=marker)
+    nodes = {}
     try:
         result['auto_cases'] = case_set(item)
+        nodes = result['auto_cases'].pop('_nodes', {})
     except (ValueError, KeyError, RuntimeError, OSError, BadZipFile):
         result['reason'] = '需核对飞书用例链接及 AgileTC 需求归属'
     runners = runner_service.list_runners()
@@ -194,12 +212,24 @@ def check(cfg, story, prior, actor, read_story, *, preview=False):
         result['reason'] = '关联用例中未找到明确的冒烟标记'
     if result.get('auto_cases') and result['auto_cases']['smoke']:
         try:
-            event, _ = _item(cfg, item, story)
+            from .feishu_wiki_acceptance import assigned_document
+            with assigned_document(pin):
+                event, _ = _item(cfg, item, story)
         except (ValueError, OSError, RuntimeError):
             result['reason'] = '当前需求材料不可读，无法核对脚本版本'
     records = builds.current_builds(cfg, event) if event else []
     workflow = (item.get('workflow_infos') or {}).get('workflow_nodes') or []
     reviewed = {n.get('name') for n in workflow if n.get('actual_finish_time')}
+    if nodes and event and {'测试用例设计','测试用例评审'}.issubset(reviewed):
+        messages = reviewed_plan.notices(version)
+        # Keep the authored, verified path for existing bound designs.
+        if prior.get('test_plan') or not records or not cfg.get('qa_packages') or any(a == HD for a,p in targets):
+            return reviewed_plan.reviewed_targets(cfg, item, actor, prior, result, event, nodes,
+                targets, runners, records, messages, confirmation, preview=preview)
+    if (prior.get('test_plan') or {}).get('account_mask'):
+        return dict(result, reason='当前任务无法核验指定测试账号，未下发')
+    if selection.get('install_notice') or (done and not preview and prior.get('smoke_confirmation') != confirmation):
+        return dict(status='stage_changed')
     for app, platform in targets:
         from .ui_execution_contract import AccessDenied
         try:
@@ -265,7 +295,8 @@ def current_results(actor, receipt):
     """Project live states for this submission only. Never fill missing results from history."""
     from .ui_execution_service import get_ui_batch
     from .ui_execution_contract import AccessDenied
-    states = {}
+    from .ui_business_outcome import is_preflight_blocked
+    states, notes = {}, {}
     for entry in receipt.get('auto_targets') or []:
         for key in entry.get('batches') or []:
             if not isinstance(key, str) or not re.fullmatch(r'uib_[a-f0-9]{32}', key):
@@ -274,7 +305,7 @@ def current_results(actor, receipt):
                 batch = get_ui_batch(actor, key)
             except (OSError, sqlite3.Error, AccessDenied, ValueError):
                 batch = None
-            if not batch or batch.get('owner_user_id') != actor.get('user_id') or batch.get('app_id') != PHONE:
+            if not batch or batch.get('owner_user_id') != actor.get('user_id') or batch.get('app_id') != entry.get('app_id', PHONE) or batch.get('app_id') not in {PHONE, HD}:
                 states[key] = 'unknown'
             elif batch.get('stop_pending'):
                 states[key] = 'cancelling'
@@ -282,7 +313,17 @@ def current_results(actor, receipt):
                 states[key] = batch['status'] if batch.get('status') in ('queued','running','cancelling','blocked') else 'settling'
             else:
                 states[key] = batch['status'] if batch.get('status') in ('passed','failed','cancelled','interrupted','timeout','skipped') else 'unknown'
-    return dict(receipt, smoke_results=states)
+                attempts = batch.get('case_attempts') or []
+                if attempts and all(is_preflight_blocked(attempt) for attempt in attempts):
+                    states[key] = 'preflight_blocked'
+                    text = str((attempts[-1].get('result') or {}).get('stderr') or '')
+                    notes[key] = reviewed_plan.environment_hint(text)
+                if entry.get('install_number'):
+                    installed = reviewed_plan.install_verified(batch, entry)
+                    notes[key] = ('所选构建安装已核实' if installed else '缺少对应的安装回执') + ' · ' + notes.get(key,'')
+                    if not installed and states[key] == 'passed':
+                        states[key] = 'unknown'
+    return dict(receipt, smoke_results=states, smoke_notes=notes)
 
 
 def previous_batches(db, owner, cfg, story, version, version_name=None):
@@ -362,6 +403,9 @@ def ticket(cfg, story, prior, item):
     import hashlib
     link_fields = [(f.get('field_key'), f.get('field_value')) for f in item['fields']
                    if f.get('field_name') in ('全量用例','平台','测试平台','ios冒烟链接','android冒烟链接')]
-    data = [cfg['user_id'],cfg['project_key'],cfg['app_id'],story,prior['title'],prior['selection'],
+    # Feishu reorders fields between consecutive reads, even for an identical revision.
+    link_fields.sort(key=lambda pair: json.dumps(pair, sort_keys=True))
+    selection = {k:v for k,v in prior['selection'].items() if k != 'install_notice'}
+    data = [cfg['user_id'],cfg['project_key'],cfg['app_id'],story,prior['title'],selection,
             item.get('updated_at'),link_fields]
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()

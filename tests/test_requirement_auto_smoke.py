@@ -276,3 +276,29 @@ def test_readback_shows_only_current_owned_settled_batches(monkeypatch):
     assert smoke.current_results(ACTOR, receipt)['smoke_results'] == {
         ids[0]:'passed',ids[1]:'settling',ids[2]:'unknown'}
     assert 'smoke_results' not in receipt
+
+
+def test_operator_notes_survive_http_preview_confirmation_and_worker(workflow,monkeypatch):
+    from task_server.services import requirement_test_notes as notes
+    item,request=workflow
+    planner=Mock(return_value=dict(items=[dict(kind='临时规则',quote='取消次数限制',check='再次进入仍展示弹窗')]))
+    monkeypatch.setattr(notes,'_model',planner)
+    notes._interpret.cache_clear()
+    note='取消次数限制，重新进入仍弹出'
+    original=request(test_note=note)
+    assert original['test_plan']['story']==STORY
+    assert original['test_plan']['version']==VERSION
+    token=original['smoke_confirmation']
+    assert request(test_note=note+'，仅限本轮',confirm_smoke=token)['status']=='stage_changed'
+    item['fields'].reverse()
+    job=request(test_note=note,confirm_smoke=token)
+    assert job['status']=='queued' and job['test_plan']==original['test_plan']
+    assert planner.call_count==2
+    with designs._db() as db:
+        db.execute('update requirement_commands set due=610')
+        row,=db.execute('select * from requirement_commands').fetchall()
+    jobs._tick_claimed(row,10,[CONFIG],{})
+    with designs._db() as db:
+        data=json.loads(db.execute('select result from requirement_commands').fetchone()[0])
+        assert data['test_plan']==original['test_plan']
+    notes._interpret.cache_clear()

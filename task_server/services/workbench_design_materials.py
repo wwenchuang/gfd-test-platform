@@ -143,7 +143,7 @@ def document(cfg, item, policy=None):
 
 def _registered_story_prd(cfg, item, link):
     """Allow extra figures only for a project's own registered design document."""
-    if (cfg.get("mode") != "development_design" or cfg.get("work_item_type_key") != "story"
+    if (cfg.get("mode") not in ("development_design", "qa_build_smoke") or cfg.get("work_item_type_key") != "story"
             or not cfg.get("project_key") or not cfg.get("app_id") or not cfg.get("user_id")
             or os.environ.get("MIDSCENE_FEISHU_DOCS_IDENTITY") != "user"):
         return False

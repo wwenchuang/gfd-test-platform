@@ -167,3 +167,41 @@ def test_adapted_frame_roundtrips_through_prototype_import_and_model_digest(tmp_
     (tmp_path / entry['file']).write_bytes(imported)
     with pytest.raises(ValueError, match='prototype_digest_mismatch'):
         requirement_design_model._image(tmp_path, entry)
+
+
+def test_large_prd_tiled_figure_is_complete_and_keeps_original_index(monkeypatch):
+    raw = encode(Image.new('L', (16800, 1024), 99))
+    with pytest.raises(ValueError,match='prd_document_size_limit'):
+        wiki._clean_png(raw)
+    def get(path):
+        if path.endswith('raw_content'):
+            return {'data': {'content': '正文'}}
+        return {'data': {'items': [
+            {'block_id':'root', 'block_type':1, 'children':['a','b']},
+            {'block_id':'a', 'block_type':27, 'image':{'token':'A'}},
+            {'block_id':'b', 'block_type':27, 'image':{'token':'B'}}]}}
+    def read(token):
+        if token=='A':
+            return wiki._clean_png(raw,split_large=wiki._split_panorama.get())
+        return encode(Image.new('L',(64,64)))
+    monkeypatch.setattr(wiki,'_document',lambda link:('Doc',get,read))
+    result=wiki.read_wiki_material('approved',large_prd=True)
+    assert len(result.images)==6 and result.images[-1].caption.startswith('PRD 内嵌图片 2 ·')
+    assert not wiki._split_panorama.get()
+    total=0
+    for i,part in enumerate(result.images[:-1],1):
+        assert f'1（分图 {i}/5）' in part.caption
+        with Image.open(io.BytesIO(part.png)) as frame:
+            assert frame.info['source_sha256']==hashlib.sha256(raw).hexdigest()
+            assert frame.info['source_part']==f'{i}/5'
+            total+=frame.width
+    assert total==16800 + 4*128
+    with pytest.raises(ValueError,match='prd_document_embedded_image_size_limit'):
+        wiki.read_wiki_material('approved')
+    assert not wiki._split_panorama.get()
+
+
+def test_large_prd_keeps_input_and_decoded_size_guards():
+    for size in [(20001, 1700), (20500, 1024), (17500, 10), (4100, 4100)]:
+        with pytest.raises(ValueError,match='prd_document_size_limit'):
+            wiki._clean_png(encode(Image.new('L',size)),split_large=True)

@@ -129,8 +129,17 @@ def register_routes(route_get,route_post):
             from task_server.services import requirement_version_report
 
             body = handler._body()
-            _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle', 'lookup_design', 'version_choices', 'confirm_smoke'))
-            if 'confirm_smoke' in body and (set(body) != {'command','confirm_smoke'}
+            _params(body, ('command',), ('preview', 'version_case_design', 'full_lifecycle', 'lookup_design', 'version_choices', 'confirm_smoke', 'install_notice', 'test_note'))
+            if 'test_note' in body:
+                from task_server.services import requirement_test_notes as notes
+                if set(body) - {'command','test_note','confirm_smoke','preview','install_notice',
+                                'version_case_design','version_choices'}:
+                    raise ValueError('test_note_scope')
+                notes.clean(body['test_note'])
+            if 'install_notice' in body and ('confirm_smoke' not in body
+                    or not isinstance(body['install_notice'], str) or not body['install_notice']):
+                raise ValueError('请先核对所选版本并确认安装')
+            if 'confirm_smoke' in body and (set(body)-{'install_notice','test_note'} != {'command','confirm_smoke'}
                     or not isinstance(body['confirm_smoke'], str) or not body['confirm_smoke']):
                 raise ValueError('请单独确认当前需求的冒烟')
             preview = body.get('preview', False)
@@ -171,6 +180,7 @@ def register_routes(route_get,route_post):
                 try:
                     return start(owner, configs, body['command'], body['version_case_design'],
                                  full_lifecycle=full_lifecycle,
+                                 **({'test_note':body['test_note']} if 'test_note' in body else {}),
                                  **({'version_choices':body['version_choices']} if 'version_choices' in body else {}))
                 except (RuntimeError, OSError):
                     return {'status': 'feishu_unavailable'}
@@ -183,6 +193,8 @@ def register_routes(route_get,route_post):
                     body['command'], requirement_types={cfg.get('work_item_type_key') for cfg in configs})
                 if reference and 'confirm_smoke' in body:
                     return dict(status='stage_changed')
+                if reference and 'test_note' in body:
+                    raise ValueError('test_note_scope')
                 if reference:
                     result = requirement_version_report.read(current_actor(), configs, policies, reference)
                     if not preview and result.get('version_report'):
@@ -195,6 +207,16 @@ def register_routes(route_get,route_post):
             if confirmation is not None and (preview or result['status'] != 'auto_smoke_match'
                     or not result['selection']['completed_smoke'] or not isinstance(confirmation, str)):
                 return dict(status='stage_changed')
+            if 'test_note' in body and result.get('requirement_id'):
+                if result.get('intent') not in ('run_tests','regress_build','run_api_tests','design_cases'):
+                    raise ValueError('test_note_scope')
+                result['test_plan'] = notes.build(owner, result, body['test_note'])
+                if result['status'] == 'auto_smoke_match':
+                    from task_server.services.reviewed_smoke_plan import digest
+                    result['selection'] = dict(result['selection'], test_plan_revision=digest(result['test_plan']))
+                elif (result['test_plan'].get('account_mask') and not preview and result['status'] in COMMAND_ACTIONS
+                      and result['intent'] != 'design_cases'):
+                    return dict(result,status='test_account_unverified')
             if result['status'] == 'auto_smoke_match':
                 from task_server.services import requirement_auto_smoke as auto, requirement_command_jobs as jobs
                 cfg = auto.matched_rule(configs, owner, result['project'], result['app_id'])
@@ -209,6 +231,12 @@ def register_routes(route_get,route_post):
                         return {**result, **info, 'preview':preview}
                     if info['smoke_confirmation'] != confirmation:
                         return dict(status='stage_changed')
+                    if 'install_notice' in body:
+                        valid = [option for target in info.get('auto_targets', []) if target.get('can_install')
+                                 for option in target.get('choices', []) if option['mid'] == body['install_notice']]
+                        if len(valid) != 1:
+                            return dict(status='stage_changed')
+                        result['selection'] = dict(result['selection'], install_notice=body['install_notice'])
                     result['smoke_confirmation'] = confirmation
                     if info.get('replay_after'):
                         result['selection'] = dict(result['selection'], replay_after=info['replay_after'])

@@ -99,6 +99,10 @@ def _target_check(batch, attempt, occupancy=None, fresh=False):
         return 'loading_probe_runner_required'
     if metadata.get('h5_retest') and (runner.get('capabilities') or {}).get('h5_webview_revision') != 1:
         return 'runner_upgrade_required'
+    if metadata.get('qa_account_mask') and (runner.get('capabilities') or {}).get('qa_account_check_v1') != 1:
+        return 'environment_check_runner_required'
+    if metadata.get('qa_observe') and (runner.get('capabilities') or {}).get('qa_observe_v1') != 1:
+        return 'environment_check_runner_required'
     if _required_environment(batch) and (runner.get('capabilities') or {}).get('mobile_environment_check') != 1:
         return 'environment_check_runner_required'
     if ((runner.get('capabilities') or {}).get('ui_attempt_events') != 1 or
@@ -294,7 +298,10 @@ def _prepare_ui_claim(job, occupancy):
     from .page_loading_probe import delivery as probe_delivery
     probe = probe_delivery(batch, attempt, snapshot['metadata'])
     h5 = {'h5_retest':snapshot['metadata']['h5_retest']} if snapshot['metadata'].get('h5_retest') else {}
-    return {**probe,**release,**h5,**_environment_delivery(batch, snapshot, env),'ui_batch_id':batch['ui_batch_id'],'ui_execution_contract':'ui-v1','ui_attempt_events':1,
+    observe = {'qa_observe':True} if snapshot['metadata'].get('qa_observe') is True else {}
+    if observe and snapshot['metadata'].get('qa_account_mask'):
+        observe['qa_account_mask'] = snapshot['metadata']['qa_account_mask']
+    return {**observe,**probe,**release,**h5,**_environment_delivery(batch, snapshot, env),'ui_batch_id':batch['ui_batch_id'],'ui_execution_contract':'ui-v1','ui_attempt_events':1,
             'ui_required_actions':attempt['compiled_case']['required_actions'],
             'ui_step_map':attempt['compiled_case']['step_map'],
             'yaml_content':attempt['compiled_case']['yaml_content'], 'app_id':batch['app_id'],

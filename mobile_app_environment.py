@@ -419,7 +419,7 @@ def authorize_panel(device, root):
     device.tap(*center(submit))
 
 
-def open_panel(device):
+def open_panel(device, *, observe=False):
     missing_navigation = 0
     repeated_entry = False
     authorization_sent = False
@@ -428,10 +428,14 @@ def open_panel(device):
         if env_panel(root,device.platform):
             return root
         if login_page(root):
+            if observe:
+                raise EnvironmentBlocked('只读检查需要已登录的 QA 账号')
             confirm_signed_in_after_restart(device)
             continue
         words={s for n in root.iter() if n.get('visible') != 'false' for s in names(n) if len(s)<45}
         if any('开发者模式' in s or '请输入密码' in s for s in words):
+            if observe:
+                raise EnvironmentBlocked('当前应用需要开发者授权，未验证环境')
             if authorization_sent:
                 raise EnvironmentBlocked('App 未确认开发者授权，请检查 Runner 此应用的授权配置')
             authorize_panel(device, root)
@@ -591,11 +595,13 @@ def confirm_signed_in_after_restart(device, target=None):
     raise EnvironmentBlocked('冷启动后未能识别登录状态')
 
 
-def leave_settings(device, require_login):
+def leave_settings(device, require_login, *, observe=False):
     saw_signed_in = False
     for _ in range(6):
         root = device.source()
         if matches(root, '有未保存的修改，立即生效？'):
+            if observe:
+                raise EnvironmentBlocked('存在未保存的环境设置，已停止')
             apply = control(root, '立即生效')
             if apply is None:
                 raise EnvironmentBlocked('无法确认环境修改')
@@ -679,10 +685,53 @@ class _AndroidReadback:
                 self.progress(f'Android 环境界面读取异常（{kind}），重新获取当前画面一次')
 
 
+class _ProfileCheck:
+    """Observe identity only on existing profile screens. No navigation or account changes."""
+    def __init__(self, device):
+        self._device = device
+        self.visible = set()
+
+    def __getattr__(self, name):
+        return getattr(self._device, name)
+
+    def source(self):
+        root = self._device.source()
+        if any(matches(root, key) for key in ('退出登录', '个人资料', '我的设备', '账号与安全', '编辑资料')):
+            for node in root.iter():
+                if node.get('visible') == 'false' or bounds(node)[2] <= bounds(node)[0]:
+                    continue
+                for text in names(node)[:4] + [node.get('value', '')]:
+                    hit = re.fullmatch(r'(?:手机号[：:]?)?(?:\+?86)?(1[3-9]\d)(?:\d{4}|\*{4})(\d{4})',
+                                       re.sub(r'[ -]', '', text))
+                    if hit:
+                        self.visible.add(hit[1] + '****' + hit[2])
+        return root
+
+
 def verify_in_scope(device, job, progress):
     target = job['runtime_environment']
     key = (device.platform, job['device_id'], job['target_package'])
     prior = _verified_scopes.pop(key, None)
+    if job.get('qa_observe') is True:
+        if target != 'qa' or device.package != job['target_package']:
+            raise EnvironmentBlocked('只读环境检查目标不匹配')
+        # Never inherit another batch's proof, log in, change environments or acknowledge prompts.
+        account = job.get('qa_account_mask')
+        if account:
+            device = _ProfileCheck(device)
+        progress('只读核对当前安装版的接口、网页环境和登录状态')
+        device.restart()
+        panel = open_panel(device, observe=True)
+        mode, controls = read_environment(panel, device.platform)
+        if not _current_target(panel, device.platform, 'qa', mode, controls):
+            raise EnvironmentBlocked('当前应用或网页未处于 QA，未变更环境')
+        leave_settings(device, require_login=True, observe=True)
+        if account:
+            if device.visible != {account}:
+                raise EnvironmentBlocked('未能从个人页面唯一核实指定账号，未切换账号')
+            progress('已核对指定账号显示的手机号首三位和末四位')
+        progress('已只读核验 QA 接口、网页环境及登录状态')
+        return
     scope = job.get('runtime_environment_scope')
     scoped = isinstance(scope, str) and re.fullmatch(r'[a-f0-9]{64}', scope)
     if (scoped and prior and prior[:2] == (scope, target) and not job.get('release_install')

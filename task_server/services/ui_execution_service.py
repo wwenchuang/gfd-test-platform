@@ -91,7 +91,8 @@ def _normalize_request(request):
         extra["expected_build"] = {k: _identifier(build[k], "expected_build_invalid") for k in keys}
     runtime = request.get('runtime_environment')
     if runtime is not None:
-        if app_id != 'com.kfb.model' or runtime not in ('qa','production','h5_pre'):
+        tablet = app_id == 'com.kfb.model.hd' and runtime == 'qa' and build
+        if not tablet and (app_id != 'com.kfb.model' or runtime not in ('qa','production','h5_pre')):
             raise BatchValidationError('app_environment_invalid')
         if build and build['environment']=='qa' and runtime!='qa':
             raise BatchValidationError('app_environment_conflict')
@@ -177,6 +178,9 @@ def _prepare_ui_batch(actor, normalized, profile, key, request_hash):
                if row.get("case_id") in selected and not row.get("error")}
     from .requirement_scripts import active_assets
     generated = active_assets.get() or {}
+    if normalized['app_id'] == 'com.kfb.model.hd' and normalized.get('runtime_environment'):
+        if not all(generated.get(key, {}).get('qa_observe') is True for key in selected):
+            raise BatchValidationError('app_environment_invalid')
     catalog.update(generated)
     snapshots, attempts = [], []
     for case in normalized["cases"]:
@@ -192,7 +196,7 @@ def _prepare_ui_batch(actor, normalized, profile, key, request_hash):
         metadata = {key: asset.get(key) for key in ("module", "file", "task_name", "app_package", "app_name", "platform", "business", "status", "goal", "expected")}
         if case['case_id'] in generated:
             metadata.update({k:asset[k] for k in ('generated_plan','source_id','design_case')})
-            for field in ('h5_retest','release_scope'):
+            for field in ('h5_retest','release_scope','qa_observe','qa_account_mask'):
                 if field in asset:
                     metadata[field] = asset[field]
         metadata['app_name'] = application.get('name') or asset.get('app_name') or '应用'

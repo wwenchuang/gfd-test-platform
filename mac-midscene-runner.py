@@ -78,6 +78,8 @@ RUNNER_CAPABILITIES.update(ui_execution_contract="ui-v1", ui_platforms=[RUNNER_P
 
 _ENV_CHECK_DEVICES = set()
 RUNNER_CAPABILITIES["mobile_environment_check"] = 1
+RUNNER_CAPABILITIES["qa_observe_v1"] = 1
+RUNNER_CAPABILITIES["qa_account_check_v1"] = 1
 RUNNER_CAPABILITIES["ui_attempt_events"] = 1
 RUNNER_CAPABILITIES["ui_private_reports"] = 1
 RUNNER_CAPABILITIES["ui_process_stop_proof"] = 1
@@ -3508,7 +3510,16 @@ def _run_job(job):
         return durable_execute(job, RUNNER_ID, RUNNER_PLATFORM, Path(__file__).with_name("mobile_monkey_runner.py"),
                        lambda data: http_json("POST", f"/api/runner/jobs/{job['job_id']}/progress", data, timeout=4), WORKSPACE)
     initialize_ui_delivery(job)
-    if job.get('runtime_environment') and (job.get('ui_execution_contract')!='ui-v1' or
+    if job.get('qa_account_mask') and job.get('qa_observe') is not True:
+        raise ValueError('指定账号检查要求只读 QA 任务')
+    if job.get('qa_observe') is True:
+        phones = ('com.kfb.model', 'com.kfb.3d' if RUNNER_PLATFORM == 'ios' else 'com.kfb.model')
+        tablets = ('com.kfb.model.hd', 'com.kfb.3dhd' if RUNNER_PLATFORM == 'ios' else 'com.kfb.model.hd')
+        if (job.get('ui_execution_contract') != 'ui-v1' or job.get('runtime_environment') != 'qa'
+                or (job.get('app_id'), job.get('target_package')) not in (phones, tablets)
+                or job.get('page_loading_probe') or job.get('h5_retest')):
+            raise ValueError('只读环境检查要求已匹配的 QA 应用')
+    elif job.get('runtime_environment') and (job.get('ui_execution_contract')!='ui-v1' or
             job.get('app_id')!='com.kfb.model' or job.get('target_package')!=('com.kfb.3d' if RUNNER_PLATFORM=='ios' else 'com.kfb.model')):
         raise ValueError('环境核验要求明确的手机版工作台任务')
     if job.get('page_loading_probe') and job.get('runtime_environment') != 'qa':

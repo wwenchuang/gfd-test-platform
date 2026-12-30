@@ -49,6 +49,8 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
     selection = result.get("selection")
     identifier = hashlib.sha256(json.dumps((*key, selection) if selection else key, sort_keys=True).encode()).hexdigest()
     initial = {"status": "queued", "title": result["title"], "updated_at": int(time.time())}
+    if result.get('test_plan'):
+        initial['test_plan'] = result['test_plan']
     if result["intent"] == "design_cases":
         from .requirement_coverage import DESIGN_SYNC_POLICY
         initial["design_sync_policy"] = DESIGN_SYNC_POLICY
@@ -96,6 +98,8 @@ def enqueue(owner, result, *, resume_synced_design=False, resume_unsynced_descri
         if inserted.rowcount and result["intent"] == "design_cases":
             progress.record(db, identifier, "queued", initial["updated_at"])
         row = db.execute("SELECT * FROM requirement_commands WHERE id=?", (identifier,)).fetchone()
+        if initial.get('test_plan') and _receipt(row).get('test_plan') != initial['test_plan']:
+            raise ValueError('test_note_conflict')
         if _receipt(row)['status'] == 'command_paused':
             return dict(_receipt(row), pause_control=_pause_control(row))
         if result["intent"] == "design_cases" and any(json.loads(row["result"]).get(k) for k in (

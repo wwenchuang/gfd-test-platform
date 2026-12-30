@@ -2904,3 +2904,85 @@ test('manual daily check is explicit, joins running work and renders the final r
   assert.equal(await action.isEnabled(),true);
   assert.equal(posts,1);
 });
+
+test('选择安装版本只在明确确认后提交所选的发包编号', async t => {
+  const {page} = await open(t);
+  const command = '帮我测一下 NPS+问卷调研（APP、Pad）';
+  const sent = [];
+  await page.route('**/api/platform/requirement-design/command', async route => {
+    sent.push(route.request().postDataJSON());
+    await route.fulfill({json:sent.length===1 ?
+      {ok:true,status:'confirm_smoke_replay',auto_version:'2.1.0',title:'NPS',smoke_confirmation:'t',
+       ready_targets:1,auto_targets:[{label:'iPhone',model:'iPhone 13',build:'2.1.0 (84)',state:'待核验',can_install:true,
+       choices:['274','275'].map(n=>({mid:'om_'+n,number:n,version:'2.1.0',code:'84',created:1,url:'https://www.pgyer.com/aaa'}))}]} :
+      {ok:true,status:'auto_smoke_blocked',title:'NPS'}});
+  });
+  await page.getByRole('textbox',{name:'输入需求测试指令'}).fill(command);
+  await page.getByRole('button',{name:'提交指令'}).click();
+  const choice = page.getByRole('combobox',{name:'iPhone选择安装版本'});
+  await choice.waitFor();
+  const action = page.getByRole('button',{name:'确认安装并只读冒烟'});
+  assert.equal(await action.isDisabled(),true);
+  const replay = page.getByRole('button',{name:'确认补跑冒烟'});
+  await choice.selectOption('om_275');
+  assert.equal(await replay.isDisabled(),true);
+  await choice.selectOption('');
+  assert.equal(await replay.isDisabled(),false);
+  assert.equal(await action.isDisabled(),true);
+  await choice.selectOption('om_274');
+  assert.deepEqual(sent,[{command}]);
+  await Promise.all([page.waitForRequest('**/api/platform/requirement-design/command'),action.click()]);
+  assert.deepEqual(sent,[{command},{command,confirm_smoke:'t',install_notice:'om_274'}]);
+});
+
+test('测试说明独立进入其他需求的计划，修改后不能复用确认', async t => {
+  const {page} = await open(t);
+  const command='帮我测一下 配送免运费';
+  const requests=[];
+  await page.route('**/api/platform/requirement-design/command', async route => {
+    const body=route.request().postDataJSON();
+    requests.push(body);
+    await route.fulfill({json:{ok:true,status:'confirm_smoke_replay',title:'配送免运费',ready_targets:1,
+      auto_targets:[],smoke_confirmation:'a',test_plan:{story:'12',text:'本轮免运费',
+      items:[{kind:'临时规则',quote:'免运费',check:'核对运费为零'}]}}});
+  });
+  const input=page.getByRole('textbox',{name:'输入需求测试指令'});
+  await input.fill(command);
+  await page.getByRole('button',{name:'＋ 测试说明'}).click();
+  const note=page.getByRole('textbox',{name:'本次测试说明'});
+  await note.fill('本轮免运费');
+  await page.getByRole('button',{name:'提交指令'}).click();
+  await page.getByText('核对运费为零',{exact:true}).waitFor();
+  assert.deepEqual(requests,[{command,test_note:'本轮免运费'}]);
+  const replay=page.getByRole('button',{name:'确认补跑冒烟'});
+  assert.equal(await replay.count(),1);
+  await note.fill('订单优惠');
+  assert.equal(await replay.count(),0);
+  await note.fill('密码 example');
+  await page.getByRole('button',{name:'提交指令'}).click();
+  assert.equal(requests.length,1);
+});
+
+test('先查找再选择同名需求时，说明只发给选定的版本', async t => {
+  const {page}=await open(t);
+  const bodies=[];
+  await page.route('**/api/platform/requirement-design/command', async route=>{
+    const body=route.request().postDataJSON();
+    bodies.push(body);
+    await route.fulfill({json:body.lookup_design ? {ok:true,status:'design_matches',matches:
+      ['123','456'].map((story,i)=>({story,link:'https://project.feishu.cn/test/story/detail/'+story,
+        title:'配送',active:true,version:String(i+50)}))} : {ok:true,status:'version_design_already_completed'}});
+  });
+  await page.getByRole('textbox',{name:'输入需求测试指令'}).fill('配送');
+  await page.getByRole('button',{name:'＋ 测试说明'}).click();
+  await page.getByRole('textbox',{name:'本次测试说明'}).fill('测试账号 13800001234，本轮免运费');
+  await page.getByRole('button',{name:'查找需求并生成用例'}).click();
+  await page.getByRole('button',{name:'选择此需求'}).nth(1).click();
+  const dialog=page.getByRole('dialog');
+  assert.match(await dialog.innerText(),/本轮免运费/);
+  assert.doesNotMatch(await dialog.innerText(),/13800001234/);
+  await Promise.all([page.waitForRequest('**/api/platform/requirement-design/command'),
+    dialog.getByRole('button',{name:'生成并同步用例'}).click()]);
+  assert.deepEqual(bodies,[{command:'配送',lookup_design:true},
+    {command:'https://project.feishu.cn/test/story/detail/456',version_case_design:'51',test_note:'测试账号 138****1234,本轮免运费'}]);
+});

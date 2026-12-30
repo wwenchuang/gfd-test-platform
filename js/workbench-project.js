@@ -1486,6 +1486,64 @@ window.WorkbenchProject = (() => {
     output.setAttribute('role', 'status');
     output.className = 'workbench-command-status';
     form.append(examples);
+    const noteToggle = line(examples, '＋ 测试说明', 'button');
+    noteToggle.type = 'button';
+    noteToggle.setAttribute('aria-expanded','false');
+    const brief = line(form,'','section');
+    brief.hidden = true;
+    brief.style.cssText = 'grid-column:1/-1;background:#f6fafb;border:1px solid #cfdfdf;border-radius:12px;padding:14px;min-width:0';
+    const briefHead = line(brief, '', 'div');
+    briefHead.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:8px';
+    line(briefHead, '本次测试说明', 'strong');
+    const clearNote = line(briefHead, '清空', 'button');
+    clearNote.type = 'button';
+    const note = line(brief, '', 'textarea');
+    note.setAttribute('aria-label','本次测试说明');
+    note.rows = 3;
+    note.maxLength = 600;
+    note.autocomplete = 'off';
+    note.placeholder = '可填写测试账号、临时规则和希望核对的结果。例如「本次取消次数限制，每次打开首页都应显示弹窗」。';
+    note.style.cssText = 'display:block;box-sizing:border-box;width:100%;margin:10px 0 6px;padding:10px 12px;line-height:1.6;border:1px solid #c2d5df;background:white;color:#18304d;border-radius:8px;font:inherit;resize:vertical';
+    const counter = line(brief, '', 'small');
+    counter.style.cssText = 'color:#526980;font-size:13px';
+    function noteLabel() {
+      const count = note.value.trim().length;
+      noteToggle.textContent = brief.hidden ? (count ? '测试说明 · 已填写' : '＋ 测试说明') : '收起说明';
+      noteToggle.setAttribute('aria-expanded',String(!brief.hidden));
+      counter.textContent = 'AI 将说明整理到当前需求的测试计划。手机号会脱敏，请勿填写密码或验证码。 ' + count + ' / 600';
+    }
+    noteToggle.onclick = () => {
+      brief.hidden = !brief.hidden;
+      noteLabel();
+      if (!brief.hidden) note.focus();
+    };
+    function clearBrief() {
+      note.value = '';
+      brief.hidden = true;
+      noteLabel();
+    }
+    function privateNote(value) {
+      return /密码|口令|密钥|秘钥|令牌|验证码\s*[:=]?\s*\d|password|passcode|cookie|bearer\s|token\s*[:=]/i.test(value.normalize('NFKC'));
+    }
+    function maskedNote(value) {
+      return value.normalize('NFKC').replace(/(^|[^\d])(?:\+?86[ -]?)?(1[3-9]\d)[ -]?\d{4}[ -]?(\d{4})(?!\d)/g,'$1$2****$3');
+    }
+    const noteErrors = new Map([
+      ['test_note_invalid','测试说明最多 600 字，请调整后再试。'],
+      ['test_note_scope','说明适用于需求测试、接口测试、用例设计或指定包回归。'],
+      ['test_note_private','请保留一个测试账号，并移除密码、验证码、链接和其他敏感信息。'],
+      ['test_note_unverified','AI 未能核实测试说明，任务尚未下发。请分行填写前提和预期后再试。'],
+      ['test_note_conflict','原任务已有其他条件，已保留原计划，未重复下发。'],
+    ]);
+    note.addEventListener('input', () => {
+      noteLabel();
+      if (links.childElementCount || button.disabled || selectedDesign) {
+        changeTask();
+        output.textContent = '说明已变化，请重新预览或提交当前指令。';
+      }
+    });
+    clearNote.onclick = () => { note.value = ''; note.dispatchEvent(new Event('input')); note.focus(); };
+    noteLabel();
     const queueButton = line(examples, '等待和暂停任务', 'button');
     queueButton.type = 'button';
     queueButton.setAttribute('aria-expanded', 'false');
@@ -1564,6 +1622,7 @@ window.WorkbenchProject = (() => {
       specified_build_download_unverified: '无法核对指定包的蒲公英通知与下载回执',
       command_paused: '已暂停 · 保留原任务和进度',
       auto_smoke_preview: '已自动匹配冒烟范围 · 仅预览',
+      test_account_unverified:'当前执行路径无法核验指定账号，已保留计划，未启动测试',
       confirm_smoke_replay: '飞书冒烟已完成 · 未查到对应的平台冒烟批次',
       auto_smoke_blocked: '冒烟预检受阻 · 未下发真机',
       auto_smoke_unverified: '未能核实冒烟记录或执行条件，请稍后重新查询',
@@ -2435,6 +2494,28 @@ window.WorkbenchProject = (() => {
       coverageRenderKey = coverageKey(result);
       const {notice, restricted, designError, sections, canApi, correction} = updateHeadline(result);
       links.replaceChildren();
+      if (!restricted && result.test_plan?.items?.length) {
+        const scope = result.test_plan;
+        const card = line(links, '', 'section');
+        card.style.cssText = 'grid-column:1/-1;display:grid;min-width:0;gap:8px;padding:16px;border:1px solid #cfdfdf;border-radius:12px;background:#f7fbfa;overflow-wrap:anywhere';
+        line(card, '本次测试计划 · 需求 #' + scope.story, 'strong');
+        const raw = line(card, scope.text);
+        raw.style.cssText = 'white-space:pre-wrap;color:#3e5570;font-size:13px';
+        for (const step of scope.items) {
+          const row = line(card, '', 'div');
+          row.style.cssText = 'display:grid;grid-template-columns:5em minmax(0,1fr);gap:10px;align-items:baseline';
+          const tag = line(row, step.kind, 'strong');
+          tag.style.cssText = 'font-size:13px;color:' + (step.kind === '待确认' ? '#915202' : '#116960');
+          const check = line(row, '', 'div');
+          line(check, step.check, 'span');
+          if (step.quote && step.quote !== step.check) {
+            const quote = line(check, step.quote, 'small');
+            quote.style.cssText = 'display:block;color:#526980;margin-top:2px;white-space:pre-wrap';
+          }
+        }
+        if (scope.account_mask) line(card,'指定账号 ' + scope.account_mask + ' · 仅核对可见号码，不自动登录或切换账号。','small');
+        line(card,'本次说明仅用于当前任务。已执行范围及结果以批次记录为准。','small');
+      }
       if (!restricted && !notice && !result.preview && result.id && result.pause_control) {
         const pause = result.pause_control.action === 'pause';
         const action = line(links, pause ? '暂停任务' : '继续任务', 'button');
@@ -2472,6 +2553,11 @@ window.WorkbenchProject = (() => {
           a.target = '_blank';
           a.rel = 'noopener noreferrer';
         }
+        if (Number.isInteger(result.ready_targets)) {
+          line(box, '可下发 ' + result.ready_targets + ' / ' + result.auto_targets.length + ' 端 · 只读检查不提交数据。已装版本的结果不代表指定发包通过。');
+        }
+        let replayAction;
+        const versionFields = [];
         const history = new Set(result.smoke_history || []);
         for (const row of result.auto_targets || []) {
           const item = line(box, '', 'div');
@@ -2479,14 +2565,66 @@ window.WorkbenchProject = (() => {
           line(item, row.label, 'strong');
           line(item, [row.model,row.build].filter(Boolean).join(' · '), 'span');
           if (!row.batches?.length) line(item, row.state, 'span');
+          if (row.match) line(item, row.match, 'span');
+          if (row.scripts?.length) {
+            const detail = line(item, '', 'details');
+            detail.style.cssText = 'flex-basis:100%;font-size:13px;line-height:1.7';
+            const ready = row.scripts.filter(s=>s.ready).length;
+            line(detail, '可执行 ' + ready + ' / ' + row.scripts.length + ' 条 · 查看检查条件和未执行原因', 'summary');
+            for (const s of row.scripts) line(detail, s.id + (s.ready ? ' · 只读 · ' : ' · 暂缓 · ') + s.reason);
+          }
+          if (!row.batches?.length && row.choices?.length && ['confirm_smoke_replay','auto_smoke_preview','auto_smoke_blocked','auto_smoke_submitted'].includes(result.status)) {
+            const wrap = line(item, '', 'div');
+            wrap.style.cssText = 'display:flex;align-items:center;gap:8px;flex-wrap:wrap;flex-basis:100%;font-size:13px';
+            const select = line(wrap, '', 'select');
+            select.style.cssText = 'max-width:100%;padding:6px;border-radius:6px;border:1px solid #b2cccb;background:white';
+            select.setAttribute('aria-label', row.label + '选择安装版本');
+            line(select, '选择安装版本', 'option').value = '';
+            for (const o of row.choices) {
+              const clock = new Date(o.created).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'});
+              const caption = 'V'+o.version+' ('+o.code+') · Build '+o.number+' · '+clock;
+              line(select, caption, 'option').value = o.mid;
+            }
+            const page = line(wrap, '打开所选安装页', 'a');
+            page.target = '_blank';
+            page.rel = 'noopener noreferrer';
+            page.hidden = true;
+            const install = row.can_install && !result.preview && result.status === 'confirm_smoke_replay' ? line(wrap, '确认安装并只读冒烟', 'button') : null;
+            const note = line(wrap, '', 'span');
+            const original = input.value, generationId = generation;
+            if (install) {
+              install.type = 'button';
+              install.disabled = true;
+              install.onclick = () => {
+                if (!current() || generationId !== generation || input.value !== original || install.disabled || !select.value) return;
+                install.disabled = select.disabled = true;
+                void send(false, result.smoke_confirmation, select.value);
+              };
+            }
+            versionFields.push(select);
+            select.onchange = () => {
+              for (const field of versionFields) field.disabled = field !== select && !!select.value;
+              if (replayAction) replayAction.disabled = !!select.value;
+              const choice = row.choices.find(o=>o.mid === select.value);
+              const valid = choice && /^https:\/\/(?:www\.)?pgyer\.com\/(?:app\/build\/)?[A-Za-z0-9_-]+$/.test(choice.url);
+              page.hidden = !valid;
+              if (valid) page.href = choice.url;
+              else page.removeAttribute('href');
+              if (install) install.disabled = !valid;
+              note.textContent = !valid ? '' : install
+                ? '仅覆盖安装到 '+row.model+'，核实版本和 QA 后运行首条。不会自动降回旧版。'
+                : '请在对应设备上核对 Build '+choice.number+' 并安装，完成后重新预览，平台会复查设备上的版本。';
+            };
+          }
           for (const id of row.batches || []) {
             if (!/^uib_[a-f0-9]{32}$/.test(id)) continue;
             history.delete(id);
             const status = result.smoke_results?.[id];
-            const labels = {queued:'排队中',running:'执行中',blocked:'等待执行条件',settling:'正在核对执行结果',
+            const labels = {queued:'排队中',running:'执行中',blocked:'等待执行条件',preflight_blocked:'预检受阻 · 业务未执行',settling:'正在核对执行结果',
               cancelling:'正在停止',passed:'通过',failed:'未通过',cancelled:'已取消',interrupted:'已中断',
               timeout:'超时',skipped:'未执行',unknown:'结果暂时无法核对'};
             line(item, labels[status] || '已下发，等待结果', 'strong');
+            if (result.smoke_notes?.[id]) line(item, result.smoke_notes[id], 'span');
             line(item, '查看本次冒烟批次 ' + id.slice(-8), 'a').href = '?ui_batch=' + id;
           }
         }
@@ -2495,10 +2633,12 @@ window.WorkbenchProject = (() => {
         for (const id of history) {
           if (/^uib_[a-f0-9]{32}$/.test(id)) line(older, '查看冒烟批次 ' + id.slice(-8), 'a').href = '?ui_batch=' + id;
         }
-        if (!result.preview && result.status === 'confirm_smoke_replay' && (!history.size || result.replay_after) && result.smoke_confirmation) {
+        if (!result.preview && result.ready_targets !== 0 && result.status === 'confirm_smoke_replay' && (!history.size || result.replay_after) && result.smoke_confirmation) {
           if (history.size) line(box, '新批次将作为本次结果，原报告保留在历史记录中。');
           line(box, '只补跑当前需求的测试环境冒烟。执行前重新核对设备、构建与脚本，不重复完成飞书节点。');
+          if (versionFields.length) line(box, '直接补跑使用已装包。需要安装时先选择一端和发包，清空选择可恢复直接补跑。');
           const action = line(box, '确认补跑冒烟', 'button');
+          replayAction = action;
           action.type = 'button';
           action.style.justifySelf = 'start';
           const original = input.value;
@@ -2982,6 +3122,7 @@ window.WorkbenchProject = (() => {
     }
     workbench.addEventListener('workbench:select-story', event => {
       if (!current()) return;
+      clearBrief();
       const selection = event.detail;
       if (!selection) {
         changeTask();
@@ -3076,6 +3217,11 @@ window.WorkbenchProject = (() => {
     }
     async function findDesign() {
       if (!current() || button.disabled) return;
+      const memo = note.value.trim();
+      if (privateNote(memo)) {
+        output.textContent = '请从测试说明移除密码、验证码或其他凭据。';
+        return;
+      }
       const query = window.WorkbenchCompanion.designQuery(input.value);
       if (!query) {
         output.textContent = '请输入飞书需求名称、编号或详情链接。';
@@ -3084,7 +3230,7 @@ window.WorkbenchProject = (() => {
       }
       const active = ++generation;
       const original = input.value;
-      const fresh = () => current() && active === generation && input.value === original;
+      const fresh = () => current() && active === generation && input.value === original && note.value.trim() === memo;
       resetReading();
       links.replaceChildren();
       output.textContent = '正在查找可读需求，包含历史版本，不会生成用例…';
@@ -3148,6 +3294,7 @@ window.WorkbenchProject = (() => {
             modal.onclose = () => modal.remove();
             line(modal, candidate.title, 'h3');
             line(modal, '#' + candidate.story + ' · ' + label);
+            if (memo) line(modal, '仅加入这条需求的测试计划 · ' + maskedNote(memo));
             line(modal,'读取需求文档及设计稿。没有文档时使用飞书描述。只有标题时，可确认按标题生成草稿，再单独确认同步。');
             line(modal,'按飞书业务线和规划版本匹配用例目录。首次匹配会等你确认再同步，已有任务可查看进度。不发起测试。');
             if (!candidate.active) line(modal,'设计节点暂未开启，生成后会等待节点开启。');
@@ -3166,8 +3313,9 @@ window.WorkbenchProject = (() => {
               choices.inert = true;
               output.textContent = '正在核对所选需求和原有任务…';
               try {
-                const response = await apiRequest('/platform/requirement-design/command', {method:'POST', body:{
+                const response = await apiRequest('/platform/requirement-design/command', {method:'POST', timeoutMs:memo ? 90000 : 60000, body:{
                   command:candidate.link, version_case_design:candidate.version,
+                  ...(memo ? {test_note:maskedNote(memo)} : {}),
                   ...(candidate.version_choices ? {version_choices:candidate.version_choices} : {})
                 }});
                 if (!fresh()) return;
@@ -3180,7 +3328,7 @@ window.WorkbenchProject = (() => {
                 }
                 render(response);
               } catch (error) {
-                if (fresh()) output.textContent = error.message || '暂时无法确认是否提交，请在需求页核对原任务。';
+                if (fresh()) output.textContent = noteErrors.get(error.message) || error.message || '暂时无法确认是否提交，请在需求页核对原任务。';
               } finally {
                 choices.inert = false;
                 button.disabled = preview.disabled = find.disabled = false;
@@ -3201,15 +3349,21 @@ window.WorkbenchProject = (() => {
     }
     find.onclick = findDesign;
     workbench.addEventListener('workbench:lookup-design', event => {
+      clearBrief();
       changeTask();
       input.value = event.detail;
       void findDesign();
       form.scrollIntoView?.({block:'nearest'});
     });
-    async function send(previewOnly, smokeTicket) {
+    async function send(previewOnly, smokeTicket, installNotice) {
       if (!current() || button.disabled || !form.reportValidity()) return;
       const command = input.value.trim();
-      if (!previewOnly && command && !/^(?:https?:|#qa-story=)/i.test(command) &&
+      const memo = note.value.trim();
+      if (privateNote(memo)) {
+        output.textContent = '请从测试说明移除密码、验证码或其他凭据。';
+        return;
+      }
+      if (!previewOnly && !memo && command && !/^(?:https?:|#qa-story=)/i.test(command) &&
           !/(?:生成|执行|检查|查询|帮我|测试一下|跑一下|重跑|预览|提测|用例|进度|进展|报告|提单|复测|回归|冒烟|测试需求|请|查一下|测到|哪了|下一步|怎么|什么|[？?]|Build |^测|^跑|^查|^看)/i.test(command)) return findDesign();
       if (!previewOnly && /(?:生成|编写|设计)(?:这条需求的)?(?:测试)?用例/.test(command) &&
           !/(?:接口|冒烟|回归|执行|报告|评审|同时|全流程)/.test(command)) return findDesign();
@@ -3231,8 +3385,10 @@ window.WorkbenchProject = (() => {
       links.replaceChildren();
       try {
         const result = await apiRequest('/platform/requirement-design/command', {
-          method: 'POST', timeoutMs: 60000, body: {command: input.value, ...(previewOnly ? {preview: true} : {}),
-            ...(smokeTicket ? {confirm_smoke: smokeTicket} : {})},
+          method: 'POST', timeoutMs: memo ? 90000 : 60000, body: {command: input.value, ...(previewOnly ? {preview: true} : {}),
+            ...(memo ? {test_note:maskedNote(memo)} : {}),
+            ...(smokeTicket ? {confirm_smoke: smokeTicket} : {}),
+            ...(installNotice ? {install_notice: installNotice} : {})},
         });
         if (!current()) return;
         if (active !== generation || input.value.trim() !== command) return;
@@ -3254,6 +3410,7 @@ window.WorkbenchProject = (() => {
       } catch (error) {
         if (!current() || active !== generation) return;
         const detail = new Map([
+          ...noteErrors,
           ['model_timeout', '指令解析超时，未创建任务。请稍后再试。'],
           ['unclear_requirement', '未能识别需求，请保留完整的飞书需求标题。'],
           ['unclear_intent', '未能识别操作，请先选择指令框下方的动作。'],
@@ -3270,6 +3427,7 @@ window.WorkbenchProject = (() => {
       }
     }
     input.addEventListener('input', () => {
+      if (note.value && (links.childElementCount || find.disabled || button.disabled || selectedDesign || input.value === '')) clearBrief();
       if (selectedDesign || links.childElementCount || find.disabled || button.disabled ||
           new URLSearchParams(location.search).has('requirement_command')) {
         changeTask();

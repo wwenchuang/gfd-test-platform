@@ -229,7 +229,7 @@ def read_wiki_clauses(link):
     return _clauses(_plain_content(get, document))
 
 
-def _fit_png(clean, data):
+def _fit_png(clean, data, *, limit=MAX_IMAGE_BYTES, part=None):
     from PIL import Image, PngImagePlugin
 
     width, height = clean.size
@@ -238,7 +238,9 @@ def _fit_png(clean, data):
     min_scale = max(0.25, min(0.5, 512 / min(clean.size)))
     fingerprint = PngImagePlugin.PngInfo()
     fingerprint.add_text('source_sha256', hashlib.sha256(data).hexdigest())
-    adapted = scale < 1 or len(data) > MAX_IMAGE_BYTES
+    if part:
+        fingerprint.add_text('source_part', part)
+    adapted = part is not None or scale < 1 or len(data) > limit
     for _ in range(5):
         if scale < min_scale:
             break
@@ -250,7 +252,7 @@ def _fit_png(clean, data):
         output = io.BytesIO()
         frame.save(output, format='PNG', pnginfo=fingerprint if adapted else None)
         length = output.tell()
-        if length <= MAX_IMAGE_BYTES:
+        if length <= limit:
             return output.getvalue()
         if not adapted:
             adapted = True
@@ -258,21 +260,40 @@ def _fit_png(clean, data):
                 continue
         if scale == min_scale:
             break
-        scale = max(min_scale, scale * (MAX_IMAGE_BYTES / length) ** 0.5 * 0.98)
+        scale = max(min_scale, scale * (limit / length) ** 0.5 * 0.98)
     raise ValueError('prd_document_size_limit')
 
 
-def _clean_png(data):
+def _panorama(image, data):
+    """Tile only unusually wide/long, single-frame document diagrams, with shared edges."""
+    long, short = max(image.size), min(image.size)
+    if long > 20_480 or short < 1024 or long < 2 * short or long * short > 32_000_000:
+        raise OverflowError()
+    count = (long + 3967) // 3968
+    parts = []
+    for i in range(count):
+        start = max(0, i * long // count - 64)
+        end = min(long, (i + 1) * long // count + 64)
+        region = (start, 0, end, short) if image.width == long else (0, start, short, end)
+        frame = image.crop(region).convert('RGBA')
+        frame.info.clear()
+        parts.append(_fit_png(frame, data, limit=MAX_IMAGE_BYTES // 2, part=f'{i+1}/{count}'))
+    return tuple(parts)
+
+
+def _clean_png(data, *, split_large=False):
     from PIL import Image
 
     if not 0 < len(data) <= MAX_ORIGINAL_BYTES:
         raise ValueError('prd_document_size_limit')
     try:
         with Image.open(io.BytesIO(data)) as image:
-            if max(image.size) > MAX_ORIGINAL_EDGE or image.width * image.height > MAX_ORIGINAL_PIXELS:
-                raise OverflowError()
             if image.format not in {'PNG', 'JPEG', 'WEBP', 'GIF'} or getattr(image, 'n_frames', 1) != 1:
                 raise ValueError()
+            if max(image.size) > MAX_ORIGINAL_EDGE or image.width * image.height > MAX_ORIGINAL_PIXELS:
+                if split_large:
+                    return _panorama(image, data)
+                raise OverflowError()
             alpha = 'A' in image.getbands() or 'transparency' in image.info
             clean = image.convert('RGBA' if alpha else 'RGB')
             clean.info.clear()
@@ -281,6 +302,9 @@ def _clean_png(data):
     except (ValueError, OSError):
         raise ValueError('prd_document_image_format') from None
     return _fit_png(clean, data)
+
+
+_split_panorama = ContextVar('split_prd_panorama', default=False)
 
 
 def _personal_image(token):
@@ -298,7 +322,7 @@ def _personal_image(token):
             with os.fdopen(os.open(destination, flags), 'rb') as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError('prd_document_image_format')
-                return _clean_png(stream.read(MAX_ORIGINAL_BYTES + 1))
+                return _clean_png(stream.read(MAX_ORIGINAL_BYTES + 1), split_large=_split_panorama.get())
         except OSError:
             raise ValueError('prd_document_image_unavailable') from None
 
@@ -313,7 +337,7 @@ def _app_image(token, *, access_token):
             raise ValueError('prd_document_access_denied')
         if response.status != 200:
             raise ValueError('prd_document_image_unavailable')
-        return _clean_png(response.read(MAX_ORIGINAL_BYTES + 1))
+        return _clean_png(response.read(MAX_ORIGINAL_BYTES + 1), split_large=_split_panorama.get())
     except (OSError, http.client.HTTPException):
         raise ValueError('prd_document_image_unavailable') from None
     finally:
@@ -407,7 +431,8 @@ def _sheet(get, block):
 
 _OFFICE_ID = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
 _SHEET_NS = {'s': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
-_MAX_EXPORT_BYTES = 12 * 1024 * 1024
+_MAX_EXPORT_BYTES = 12 * 1024 * 1024  # an individual XML or embedded workbook
+_MAX_PARENT_BYTES = 96 * 1024 * 1024  # image-heavy parent, no media entries extracted
 _SHEET_AUTH_ERRORS = {'prd_document_embedded_sheet_access_denied',
                       'prd_document_embedded_sheet_user_authorization_required'}
 
@@ -475,7 +500,7 @@ def _excel_rows(content):
 
 def _exported_worksheet_rows(document):
     try:
-        with ZipFile(io.BytesIO(document)) as word:
+        with ZipFile(io.BytesIO(document) if isinstance(document, bytes) else document) as word:
             refs = _archive_relationships(word, 'word/_rels/document.xml.rels')
             body = _archive_xml(word, 'word/document.xml')
             result = []
@@ -500,18 +525,18 @@ def _personal_export_spreadsheets(document):
         args = ['drive', '+export', '--token', document, '--doc-type', 'docx', '--file-extension', 'docx',
                 '--file-name', 'material.docx', '--output-dir', '.', '--as', 'user']
         try:
-            _cli(args, directory=directory, timeout=70)
+            _cli(args, directory=directory, timeout=70, file_limit=_MAX_PARENT_BYTES + 1)
             path = Path(directory) / 'material.docx'
             flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
             with os.fdopen(os.open(path, flags), 'rb') as stream:
                 if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                     raise ValueError('prd_document_embedded_sheet_export_invalid')
-                data = stream.read(_MAX_EXPORT_BYTES + 1)
+                if os.fstat(stream.fileno()).st_size > _MAX_PARENT_BYTES:
+                    raise ValueError('prd_document_embedded_sheet_export_size_limit')
+                # Seek directly to document relationships and workbooks, never load parent media.
+                return _exported_worksheet_rows(stream)
         except OSError:
             raise ValueError('prd_document_embedded_sheet_export_unavailable') from None
-        if len(data) > _MAX_EXPORT_BYTES:
-            raise ValueError('prd_document_embedded_sheet_export_size_limit')
-    return _exported_worksheet_rows(data)
 
 
 def read_wiki_material(link, *, large_prd=False):
@@ -529,7 +554,7 @@ def read_wiki_material(link, *, large_prd=False):
     exported_sheets = None
     expected_sheet_count = sum(block.get('block_type') == 30 for block in blocks.values())
     image_limit = MAX_PRD_IMAGES if large_prd is True else MAX_EMBEDDED
-    image_bytes = 0
+    image_bytes = image_number = 0
     image_count = sum(block.get('block_type') == 27 for block in blocks.values())
     if expected_sheet_count > MAX_EMBEDDED or image_count > image_limit:
         raise ValueError('prd_document_size_limit')
@@ -560,7 +585,7 @@ def read_wiki_material(link, *, large_prd=False):
             yield blocks[identifier]
 
     def walk(block, depth=0, location=""):
-        nonlocal heading, sheet_index, image_bytes
+        nonlocal heading, sheet_index, image_bytes, image_number
         if depth > 32:
             raise ValueError('prd_document_size_limit')
         kind = block.get('block_type')
@@ -573,15 +598,25 @@ def read_wiki_material(link, *, large_prd=False):
             if not isinstance(token, str) or not TOKEN.fullmatch(token):
                 raise ValueError('prd_document_embedded_image_invalid')
             try:
-                png = media(token)
-                if not isinstance(png, bytes) or not 0 < len(png) <= MAX_IMAGE_BYTES:
+                scope = _split_panorama.set(large_prd is True)
+                try:
+                    output = media(token)
+                finally:
+                    _split_panorama.reset(scope)
+                pieces = output if isinstance(output, tuple) and large_prd is True else (output,)
+                if not pieces or any(not isinstance(p, bytes) or not 0 < len(p) <= MAX_IMAGE_BYTES for p in pieces):
                     raise ValueError('prd_document_size_limit')
             except ValueError as error:
                 raise ValueError('prd_document_embedded_image_' + str(error).removeprefix('prd_document_')) from None
-            image_bytes += len(png)
-            if image_bytes > MAX_PRD_IMAGE_BYTES:
+            image_bytes += sum(map(len, pieces))
+            image_number += 1
+            if image_bytes > MAX_PRD_IMAGE_BYTES or len(images) + len(pieces) > image_limit:
                 raise ValueError('prd_document_size_limit')
-            images.append(DocumentImage(f'PRD 内嵌图片 {len(images) + 1} · {heading or "正文"}{location}', png))
+            for part, png in enumerate(pieces, 1):
+                caption = f'PRD 内嵌图片 {image_number}'
+                if len(pieces) > 1:
+                    caption += f'（分图 {part}/{len(pieces)}）'
+                images.append(DocumentImage(f'{caption} · {heading or "正文"}{location}', png))
         elif kind == 30:
             rows = _table_clauses(sheet_rows(block, sheet_index), f'内嵌电子表格 · {heading or "正文"}')
             sheet_index += 1

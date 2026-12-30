@@ -251,7 +251,7 @@ def lookup_design(owner, configs, query):
                 matches=matches, partial=partial, reason='')
 
 
-def start(owner, configs, link, version, *, full_lifecycle=False, version_choices=None):
+def start(owner, configs, link, version, *, full_lifecycle=False, version_choices=None, test_note=None):
     from .my_test_versions import _id
     from .requirement_command_jobs import _review_node, _story, enqueue
 
@@ -298,11 +298,17 @@ def start(owner, configs, link, version, *, full_lifecycle=False, version_choice
         return dict(status='case_review_node_unverified')
     if node.get('actual_finish_time'):
         return dict(status='version_design_already_completed')
-    return enqueue(owner, dict(status='prepare_cases', intent='design_cases', title=item['name'],
-                               project=cfg['project_key'], app_id=cfg['app_id'], requirement_id=story,
-                               selection=dict(planning_version_id=version, version_case_design=True)),
-                   full_lifecycle=full_lifecycle, **({'design_pin':[story,version,str(node['id']),version_choices]}
-                                                     if version_choices is not None else {}))
+    result = dict(status='prepare_cases', intent='design_cases', title=item['name'],
+                  project=cfg['project_key'], app_id=cfg['app_id'], requirement_id=story,
+                  selection=dict(planning_version_id=version, version_case_design=True))
+    if test_note is not None:
+        from . import requirement_test_notes
+        if full_lifecycle:
+            raise ValueError('test_note_scope')
+        result['test_plan'] = requirement_test_notes.build(owner, result, test_note)
+    return enqueue(owner, result, full_lifecycle=full_lifecycle,
+                   **({'design_pin':[story,version,str(node['id']),version_choices]}
+                      if version_choices is not None else {}))
 
 
 def _business_target(item, cfg, story, version, route, headers):

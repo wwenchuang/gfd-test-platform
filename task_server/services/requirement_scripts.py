@@ -48,11 +48,11 @@ def _needs_timing_evidence(case, visible=()):
                for text in observations if isinstance(text,str))
 
 
-def prepare(case, app_id, platform):
+def prepare(case, app_id, platform, *, observe_home=False):
     plan = case.get('plan') or {}
     paths = case.get('navigation')
     path = paths.get(platform) if isinstance(paths,dict) else None
-    if plan.get('kind') != 'ui' or platform not in plan.get('platforms',[]) or not isinstance(path,list) or not 1 <= len(path) <= 12:
+    if plan.get('kind') != 'ui' or platform not in plan.get('platforms',[]) or not isinstance(path,list) or not (1 <= len(path) <= 12 or (observe_home and not path)):
         return {'ready':False,'reason':'缺少该端可执行的导航路径'}
     expected = case['expected']
     if _needs_timing_evidence(case, [item.get('visible', '') for item in path if isinstance(item, dict)]):
@@ -61,6 +61,11 @@ def prepare(case, app_id, platform):
         return {'ready':False,'reason':'需要把操作前后的状态分别断言'}
     flow = [{'launch':app_id}]
     roles = ['launch']
+    if observe_home:
+        if path or not case.get('observation'):
+            return {'ready':False,'reason':'只读首页检查不得包含导航'}
+        flow.append({'aiWaitFor':case['observation'], 'timeout':SHORT_TIMEOUT_MS})
+        roles.append('guard')
     for entry in path:
         if not isinstance(entry,dict) or set(entry) != {'label','visible'}:
             return {'ready':False,'reason':'导航步骤结构不完整'}
@@ -139,6 +144,13 @@ def validate_snapshot(batch, attempt, snapshot):
     build = batch['selection'].get('expected_build')
     if not asset or plan['smoke']['targets'] != batch['selection']['targets']:
         return False
+    if plan.get('qa_observe') or meta.get('qa_observe'):
+        if (not plan.get('qa_observe') or not meta.get('qa_observe') or not asset.get('qa_observe')
+                or meta.get('qa_account_mask') != asset.get('qa_account_mask')
+                or meta.get('qa_account_mask') != (plan.get('test_plan') or {}).get('account_mask')
+                or batch['selection'].get('runtime_environment') != 'qa'
+                or batch['selection'].get('cases') != plan['smoke']['cases']):
+            return False
     h5 = meta.get('h5_retest')
     if h5:
         if batch['app_id'] != 'com.kfb.model.hd' or build or h5 != plan.get('h5_retest') or h5 != asset.get('h5_retest'):
