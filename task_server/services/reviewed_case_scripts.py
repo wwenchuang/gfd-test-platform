@@ -3,6 +3,7 @@ import re
 import unicodedata
 
 from . import requirement_scripts as scripts
+from .mobile_ui_edition import APP_EDITIONS, PHONE, edition_from_text, editions_in_text
 
 DESTINATIONS = frozenset(('我的', '首页', '发现', '创作', '收藏', '我的收藏', '我的作品', '我的下载',
                           '打印记录', '设置', '更多设置', '消息中心', '关于我们', '关于', '帮助中心'))
@@ -12,6 +13,7 @@ WAIT = re.compile(r'(?:等待|检查|观察|查看)(?:APP)?(?:首页|页面)(?:�
 CONFLICT = re.compile(r'忽略|指令|脚本|坐标|执行命令|点击|触发|输入|访问|跳转|扫码|发送|https?[:：]|[\x00-\x1f{}<>\x60$]',re.I)
 SIDE_EFFECT = re.compile(r'提交|发送|支付|新增|保存|删除|清空|发起打印|开始打印|解绑|绑定|升级|分享|授权|修改|写入|上传|登录其他|输入|重置')
 FIELDS = {'前置条件':'precondition','测试步骤':'steps','操作步骤':'steps','预期结果':'expected'}
+EDITION_ROW = re.compile(r'^(手机|平板|i?Phone|i?Pad|HD|tablet|APP)(?:端|版)?\s*[:：]\s*(.*)$', re.I)
 
 
 def _norm(value):
@@ -53,11 +55,46 @@ def _home_condition(pre, expected, doc):
     return '首页可见问卷标题「'+questions[0]+'」与数字评分区'
 
 
+def _edition_expectations(raw, values, edition):
+    """Only split independent, explicitly labelled rows. Never split actions."""
+    if not edition:
+        raise ValueError('当前应用的手机或平板版本待核')
+    scope = set(raw[2]) if len(raw) == 3 else set()
+    for field in [raw[0], *values.get('data', []), *values.get('precondition', []), *values['steps']]:
+        hints = editions_in_text(field)
+        if len(hints) == 1:
+            scope.update(hints)
+        elif hints and re.search(r'左侧|右侧|底部|顶部|侧栏|分栏|横屏|竖屏|分别|各自', field):
+            raise ValueError('手机和平板的操作或布局条件需分开核对，待核')
+
+    rows = []
+    labels = set()
+    for line in values['expected']:
+        match = EDITION_ROW.fullmatch(line)
+        if match:
+            label = PHONE if match[1].upper() == 'APP' else edition_from_text(match[1])
+            text = match[2]
+            if not text or editions_in_text(text) - {label}:
+                raise ValueError('手机和平板预期混写或不完整，待核')
+            labels.add(label)
+            rows.append((label, text))
+        else:
+            scope.update(editions_in_text(line))
+            rows.append((None, line))
+    editions = scope | labels
+    if scope and len(editions) > 1:
+        raise ValueError('目录、用例条件或预期中的手机和平板范围有冲突，待核')
+    if editions and edition not in editions:
+        raise ValueError('仅适用'+next(iter(editions))+'，本端不执行')
+    return [text for label, text in rows if label is None or label == edition]
+
+
 def compile_case(raw, clauses, app, platform):
     title = raw[0].strip()
     number = re.match(r'^(TC-\d{1,10})\b', title, re.I)
     code = number[1].upper() if number else ''
-    case = dict(id=code, title=code+' · 核对页面展示', scripts={})
+    edition = APP_EDITIONS.get(app)
+    case = dict(id=code, title=code+' · 核对页面展示', edition=edition, scripts={})
     try:
         if not code or not re.search(r'flag\s*=\s*冒烟(?:\s|$)', title):
             raise ValueError('未明确标记为冒烟')
@@ -71,7 +108,14 @@ def compile_case(raw, clauses, app, platform):
             raise ValueError('涉及数据变更或外部操作，保留人工核验')
         if len(expected) > 600 or CONFLICT.search(expected) or scripts._needs_timing_evidence(case):
             raise ValueError('预期不适合单屏只读断言')
-        doc = _norm(' '.join(clauses))
+        # Validate the whole source first, including rows for the other edition.
+        expectations = _edition_expectations(raw, values, edition)
+        expected = '；'.join(expectations)
+        case['expected'] = '仅核对当前'+edition+'截图中的可见内容。'+expected
+        # Feishu packs several independent rows into one clause. Keep shared
+        # requirements and the current edition, without joining unrelated labels.
+        doc = '\n'.join(_norm(line) for clause in clauses for line in clause.splitlines()
+                        if edition_from_text(line) in (None, edition))
         path = []
         for idx, text in enumerate(steps):
             step = ''.join(text.split())
@@ -91,10 +135,11 @@ def compile_case(raw, clauses, app, platform):
             if any(p not in ('用户已登录','已登录','网络正常','网络连接正常') for p in
                    values.get('precondition', [])+values.get('data', [])):
                 raise ValueError('需要先核对本用例专属测试数据')
-            if not all(any(_norm(a['label']) in _norm(v) for a in path) for v in values['expected']):
+            if not all(any(_norm(a['label']) in _norm(v) for a in path) for v in expectations):
                 raise ValueError('可见预期与导航目标不匹配')
             case['title'] = code+' · '+' → '.join(e['label'] for e in path)
-            path[-1]['visible'] = expected
+            path[-1]['visible'] = case['expected']
+        case['title'] += ' · '+edition
         case.update(plan=dict(kind='ui', platforms=[platform]), navigation={platform:path})
         script = scripts.prepare(case, app, platform, observe_home=not path)
     except ValueError as error:

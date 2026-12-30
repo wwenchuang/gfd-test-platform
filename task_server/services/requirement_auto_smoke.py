@@ -6,6 +6,7 @@ from zipfile import BadZipFile
 from . import agiletc_requirement_sync as tc, feishu_build_plan as builds
 from . import feishu_project_client as project, requirement_qa_report, runner_service
 from . import requirement_version_scope as scope, reviewed_smoke_plan as reviewed_plan
+from . import mobile_ui_edition as ui_edition
 from .feishu_requirement_sync import _item
 from .my_test_versions import AGILETC, _link, _relations
 from .ui_execution_contract import require_ui_actor, resolve_ui_target
@@ -23,9 +24,8 @@ def editions(title, fields):
     platforms = scope._platforms(labels[0].get('field_value'))
     if not platforms or not platforms.issubset(scope.MOBILE):
         return []
-    tablet = re.search(r'(?<![a-z])i?pad(?![a-z])|平板', title, re.I)
-    mixed = re.search(r'手机|iphone|app\s*[、/＋+和与&]\s*(?:i?pad|平板)|(?:i?pad|平板)\s*[、/＋+和与&]\s*app', title, re.I)
-    apps = ([PHONE] if not tablet or mixed else []) + ([HD] if tablet else [])
+    editions_requested = ui_edition.editions_in_text(title) or {ui_edition.PHONE}
+    apps = [app for app in (PHONE, HD) if ui_edition.APP_EDITIONS[app] in editions_requested]
     return [(app, platform) for app in apps for platform in scope.MOBILE if platform in platforms]
 
 
@@ -53,12 +53,20 @@ def case_set(item):
         raise ValueError('case_story_mismatch')
     # External mind maps are evidence only. Never turn raw labels into Runner actions.
     outline = tc.persisted_outline(int(case))
-    stack = [outline]
+    # Keep only the normalized edition, never copy directory text into actions.
+    stack = [(outline, frozenset())]
     nodes = {}
     cases, smoke = set(), set()
     while stack:
-        title, children = stack.pop()
-        stack.extend(children)
+        (title, children), inherited = stack.pop()
+        branch = ui_edition.edition_from_text(title)
+        current = inherited | {branch} if branch else inherited
+        # "APP" alone is ambiguous. A sibling Pad folder makes the split explicit.
+        paired = any(ui_edition.edition_from_text(name) == ui_edition.TABLET
+                     and not re.match(r'^\s*TC-\d+', name, re.I) for name, _ in children)
+        for child in children:
+            phone = paired and child[0].strip().upper() in ('APP', 'APP端', 'APP版', '【APP】', '[APP]')
+            stack.append((child, current | {ui_edition.PHONE} if phone else current))
         code = re.match(r'^\s*(TC-\d+)\b', title, re.I)
         if code:
             key = code[1].upper()
@@ -67,7 +75,7 @@ def case_set(item):
             cases.add(key)
             if re.search(r'flag\s*=\s*冒烟(?:\s|$)', title):
                 smoke.add(key)
-                nodes[key] = (title, children)
+                nodes[key] = (title, children, tuple(sorted(inherited)))
     return dict(url=url, id=case, total=len(cases), smoke=sorted(smoke),
                 revision=reviewed_plan.digest(outline), _nodes={k:nodes[k] for k in sorted(nodes)})
 
@@ -88,6 +96,9 @@ def device_options(runners, app, platform, version, pinned=None):
             if platform == 'ios' and not model.startswith('iPad' if app == HD else 'iPhone'):
                 continue
             if platform == 'android':
+                hardware = ui_edition.device_edition(model)
+                if hardware and hardware != ui_edition.APP_EDITIONS[app]:
+                    continue
                 screen = re.fullmatch(r'(\d+)x(\d+)', str(d.get('resolution','')))
                 density = str(d.get('density',''))
                 if screen and density.isdigit() and int(density):

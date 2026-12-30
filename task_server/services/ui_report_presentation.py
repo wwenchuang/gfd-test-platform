@@ -2,6 +2,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 
+from .mobile_ui_edition import APP_EDITIONS, device_edition
 from .ui_business_outcome import SEARCH_SAMPLE_HINT, SEARCH_TASK, daily_diagnosis, entry_blocker, is_preflight_blocked
 
 ZONE = timezone(timedelta(hours=8))
@@ -9,6 +10,17 @@ RESULTS = {'passed': '通过', 'success': '通过', 'failed': '未通过', 'time
            'cancelled': '已取消', 'interrupted': '执行中断', 'blocked': '未执行',
            'queued': '未执行', 'pending': '未执行', 'skipped': '未执行',
            'running': '未完成', 'cancelling': '正在停止'}
+
+
+def _ui_edition(app, meta, device):
+    # Historical snapshots without a captured package retain the original labels.
+    packages = [item.get('package') for item in device.get('app_versions') or []]
+    packages.append(meta.get('app_package'))
+    editions = {APP_EDITIONS[p] for p in packages if isinstance(p, str) and p in APP_EDITIONS}
+    if not editions:
+        return None
+    editions.update(filter(None, (APP_EDITIONS.get(app), device_edition(device.get('model')))))
+    return next(iter(editions)) if len(editions) == 1 else '端别待核'
 
 
 def safe_text(value):
@@ -132,7 +144,8 @@ def build_presentation(snapshot):
             result = (label + '，' + hint) if hint else '预检阻塞，业务未执行'
         attempt_no = int(attempt.get('attempt_no') or 1)
         platform = {'ios': '苹果系统', 'android': '安卓系统'}.get(attempt.get('platform'), '系统未记录')
-        phone = str(device.get('label') or device.get('model') or '测试手机')
+        edition = _ui_edition(snapshot.get('app_id'), meta, device)
+        phone = str(device.get('label') or device.get('model') or '测试设备')
         phone = re.sub(r'(?i)apple\s*', '', phone)
         phone = re.sub(r'(?i)iphone\s*', '苹果 ', phone)
         phone = phone.replace('Pro Max', '专业大屏版').replace('Pro', '专业版').replace('Plus', '大屏版')
@@ -147,10 +160,14 @@ def build_presentation(snapshot):
             app_versions.append(version_text)
         apps = '、'.join(app_versions) or '未获取'
         app_platform = {'ios': '苹果端', 'android': '安卓端'}.get(attempt.get('platform'), '平台未记录')
+        if edition:
+            app_platform += ' · ' + edition
         tested_version = f'{app_platform} {apps}'
         if tested_version not in test_versions:
             test_versions.append(tested_version)
         environment = f'{phone}，{platform} {version}；应用版本 {apps}'
+        if edition:
+            environment += ' · ' + edition
         selection=snapshot.get('selection') or {}
         desired=selection.get('runtime_environment') or (selection.get('expected_build') or {}).get('environment')
         labels={'qa':'测试','h5_pre':'网页预发布','production':'正式'}
@@ -175,7 +192,7 @@ def build_presentation(snapshot):
         targets_by_platform.setdefault(platform, set()).add(key)
         coverage.append({'case_name': name, 'scenario': scenario, 'expected': expected, 'result': result,
                          'attempt_no': attempt_no, 'platform': attempt.get('platform'),
-                         'platform_label': platform, 'target_label': platform,
+                         'platform_label': platform, 'target_label': platform, 'ui_edition': edition,
                          'environment': environment})
     for attempt, row in zip(attempts, coverage):
         # Bind compact row labels to full frozen environments in the overview.
@@ -184,6 +201,8 @@ def build_presentation(snapshot):
             ordinal = target_order[target_key(attempt)]
             row['target_label'] += f'，设备 {ordinal}'
             environment = f'设备 {ordinal}：{environment}'
+        if row['ui_edition']:
+            row['target_label'] += ' · ' + row['ui_edition']
         if environment not in environments:
             environments.append(environment)
         if row['result'] != '通过':

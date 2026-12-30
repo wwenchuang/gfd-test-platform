@@ -379,7 +379,7 @@ window.WorkbenchProject = (() => {
     body.hidden=true;box.append(body);
     const base='/platform/requirement-design/visual';
     let sourceSequence=0,boardSequence=0,stepSequence=0,viewSequence=0, version='', loaded=false;
-    let busy=false, designEdition='';
+    let busy=false;
     const deviceNames=new Map();
     const live=()=>current() && box.isConnected;
     function field(name,tag){
@@ -429,31 +429,43 @@ window.WorkbenchProject = (() => {
       for(const [value,name] of entries)select.add(new Option(name,value));
     }
     const editionHint=line(body,'','p');editionHint.setAttribute('role','status');run.before(editionHint);
+    const editionOf=value=>value==='手机版'||value==='HD 平板版'?value:'';
+    const boardEdition=(item,file)=>editionOf(Object.hasOwn(item,'design_edition')?item.design_edition:file.design_edition);
+    const editionLabel=value=>value||'端别待确认';
     function ready(){
-      const appEdition=step.selectedOptions[0]?.dataset.edition;
-      const mismatch=designEdition && appEdition && designEdition!==appEdition;
-      editionHint.textContent=version ? '设计稿：'+(designEdition||'端别待确认')+
-        (step.value?' · 执行应用：'+(appEdition||'端别待确认'):'')+
-        (mismatch?'。请选择同一端的画板和执行记录。':'') : '';
-      run.disabled=busy || !!mismatch || !(source.value && version && board.value && job.value && step.value && env.value);
+      const design=editionOf(board.selectedOptions[0]?.dataset.edition);
+      const app=editionOf(step.selectedOptions[0]?.dataset.edition);
+      const labels=[board.value && '设计稿：'+editionLabel(design),step.value && '执行应用：'+editionLabel(app)];
+      let reason='';
+      if((board.value&&!design)||(step.value&&!app))reason='。请改选端别明确的画板和截图，暂不能对照。';
+      else if(design && app && design!==app)reason='。请选择同一端的画板和执行记录。';
+      editionHint.textContent=labels.filter(Boolean).join(' · ')+reason;
+      run.disabled=busy || !design || design!==app || !(source.value && version && board.value && job.value && step.value && env.value);
+    }
+    function changeSelection(){
+      ++viewSequence;result.replaceChildren();status.textContent='';ready();
     }
     function fail(err){if(live())status.textContent=err.message||'读取失败，请重试';}
-    async function show(id){
-      const seq=++viewSequence;
-      const r=await apiRequest(base+'/result?id='+encodeURIComponent(id));
-      if(!live()||seq!==viewSequence)return;
-      result.replaceChildren();line(result,r.title+' · '+r.environment+'环境','h3');
-      const appEdition=r.step.app_edition, edition=r.design_edition;
-      if(edition && appEdition && edition!==appEdition){
+    async function show(id,seq=++viewSequence){
+      result.replaceChildren();status.textContent='';
+      const r=await apiRequest(base+'/result?id='+encodeURIComponent(id)).catch(e=>{
+        if(seq===viewSequence)fail(e);
+      });
+      if(!r||!live()||seq!==viewSequence)return false;
+      line(result,r.title+' · '+r.environment+'环境','h3');
+      const appEdition=editionOf(r.step.app_edition), edition=boardEdition(r.board,r);
+      if(!edition || !appEdition){
+        line(result,'设计稿：'+editionLabel(edition)+' · 执行应用：'+editionLabel(appEdition)+' · 此报告仅供参考，不计入同端 UI 验收','strong');
+      }else if(edition!==appEdition){
         line(result,'跨端历史对照 · '+edition+'设计稿 / '+appEdition+'执行 · 此报告仅供参考，不计入同端 UI 验收','strong');
       }else{
-        line(result,'设计稿：'+(edition||'端别待确认')+' · 执行应用：'+(appEdition||'端别待确认'));
+        line(result,'设计稿：'+edition+' · 执行应用：'+appEdition);
       }
       line(result,r.file_name+' / '+r.board.name+' · Figma 版本 '+r.version);
       const href='https://www.figma.com/design/'+encodeURIComponent(r.file)+'/?node-id='+encodeURIComponent(r.board.id.replace(':','-'));
       const designLink=line(result,'打开 Figma 原画板','a');designLink.href=href;designLink.target='_blank';designLink.rel='noopener';
       const pair=document.createElement('div');pair.style.cssText='display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:16px';result.append(pair);
-      for(const [label,src] of [['Figma 原画板 · '+r.board.width+' × '+r.board.height,r.board_image],['真机步骤 · '+r.size.join(' × '),r.device_image]]){
+      for(const [label,src] of [['Figma 原画板 · '+editionLabel(edition)+' · '+r.board.width+' × '+r.board.height,r.board_image],['真机步骤 · '+editionLabel(appEdition)+' · '+r.size.join(' × '),r.device_image]]){
         const figure=document.createElement('figure');figure.style.margin='8px 0';pair.append(figure);
         line(figure,label,'figcaption');const img=document.createElement('img');img.alt=label;img.src=src;img.style.cssText='width:100%;height:360px;object-fit:contain';figure.append(img);
       }
@@ -466,7 +478,11 @@ window.WorkbenchProject = (() => {
         line(result,title,'strong');const list=document.createElement('ul');result.append(list);
         for(const item of r.findings[key])line(list,item,'li');
       }
-      attachApiInvestigation(result,r,base,live);
+      const sameEdition=edition && edition===appEdition;
+      // Older API-only reports expose the server's investigation flag without UI metadata.
+      const legacyApi=!Object.hasOwn(r,'design_edition')&&!Object.hasOwn(r.board,'design_edition')&&!Object.hasOwn(r.step,'app_edition');
+      attachApiInvestigation(result,(sameEdition||legacyApi)?r:{...r,api_investigation_supported:false},base,live);
+      return true;
     }
     function addHistory(id,label){
       const btn=line(history,label,'button');btn.onclick=()=>show(id).catch(fail);
@@ -477,8 +493,10 @@ window.WorkbenchProject = (() => {
       options(board,'先读取画板');options(job,'选择执行记录');options(step,'选择执行记录后可查看截图');status.textContent='';ready();
       materialNote.textContent=source.selectedOptions[0]?.dataset.info||initialNote;
       if(!source.value)return;
-      const r=await apiRequest(base+'/context?source='+encodeURIComponent(source.value));
-      if(!live()||seq!==sourceSequence)return;
+      const r=await apiRequest(base+'/context?source='+encodeURIComponent(source.value)).catch(e=>{
+        if(seq===sourceSequence)fail(e);
+      });
+      if(!r||!live()||seq!==sourceSequence)return;
       const prior=r.history?.[0];
       const ref=r.refs?.[0] || (prior && {file_key:prior.file,node_id:prior.board.id});
       const prefill=ref && initialBoardSequence===boardSequence;
@@ -488,37 +506,51 @@ window.WorkbenchProject = (() => {
       if(prefill)await readBoards();
     }
     async function readBoards(){
-      const seq=++boardSequence;version='';options(board,'正在读取…');ready();
+      const seq=++boardSequence,selected=board.value;version='';options(board,'正在读取…');changeSelection();
       try{
         const r=await apiRequest(base+'/boards',{method:'POST',body:{link:link.value.trim()}});
         if(!live()||seq!==boardSequence)return;
-        version=r.version;designEdition=r.design_edition||'';options(board,'选择画板',r.boards.map(b=>[b.id,b.name+' · '+b.width+' × '+b.height+' · '+b.id]));
-        if(r.boards.length===1)board.selectedIndex=1;
+        version=r.version;options(board,'选择画板');
+        for(const b of r.boards){
+          const edition=boardEdition(b,r);
+          const item=new Option(editionLabel(edition)+' · '+b.name+' · '+b.width+' × '+b.height+' · '+b.id,b.id);
+          item.dataset.edition=edition;board.add(item);
+        }
+        if(selected && r.boards.some(b=>b.id===selected))board.value=selected;
+        else if(r.boards.length===1)board.selectedIndex=1;
         status.textContent=r.file_name+' · '+r.boards.length+' 个画板';ready();
       }catch(e){if(seq===boardSequence){options(board,'读取失败');fail(e);}}
     }
     source.onchange=()=>changeSource().catch(fail);fetchBoards.onclick=readBoards;
-    link.oninput=()=>{++boardSequence;version='';options(board,'重新读取画板');ready();};
+    link.oninput=()=>{++boardSequence;version='';options(board,'重新读取画板');changeSelection();};
     job.onchange=async()=>{
-      const seq=++stepSequence;options(step,'选择截图步骤');ready();
+      const seq=++stepSequence;options(step,'选择截图步骤');changeSelection();
       if(!job.value)return;
       try{const r=await apiRequest(base+'/steps?job='+encodeURIComponent(job.value));
         if(live()&&seq===stepSequence){
-          options(step,'选择截图步骤',r.steps.map((s,i)=>[s.id,(i+1)+'. '+s.label]));
-          r.steps.forEach((s,i)=>{step.options[i+1].dataset.edition=s.app_edition||'';});
+          r.steps.forEach((s,i)=>{
+            const edition=editionOf(s.app_edition);
+            const item=new Option((i+1)+'. '+editionLabel(edition)+' · '+s.label,s.id);
+            item.dataset.edition=edition;step.add(item);
+          });
+          ready();
         }
       }catch(e){if(seq===stepSequence)fail(e);}
     };
-    board.onchange=step.onchange=env.onchange=ready;
+    board.onchange=step.onchange=env.onchange=changeSelection;
     run.onclick=async()=>{
+      ready();
       if(run.disabled)return;
-      const seq=sourceSequence;const payload={source:source.value,link:link.value.trim(),version,board:board.value,job:job.value,step:step.value,environment:env.value};
+      const seq=sourceSequence,view=++viewSequence;
+      const payload={source:source.value,link:link.value.trim(),version,board:board.value,job:job.value,step:step.value,environment:env.value};
+      result.replaceChildren();
       busy=true;ready();status.textContent='正在导出指定版本的画板并分析两张图…';
       try{
         const r=await apiRequest(base+'/compare',{method:'POST',body:payload});
         if(!live()||seq!==sourceSequence)return;
-        await show(r.id);addHistory(r.id,'查看本次已存对照');status.textContent='已保存，可重新打开查看。';
-      }catch(e){if(seq===sourceSequence)fail(e);}finally{busy=false;ready();}
+        addHistory(r.id,'查看本次已存对照 · '+payload.board+' · '+payload.environment);
+        if(view===viewSequence && await show(r.id,view))status.textContent='已保存，可重新打开查看。';
+      }catch(e){if(view===viewSequence)fail(e);}finally{busy=false;ready();}
     };
     open.onclick=async()=>{
       body.hidden=!body.hidden;
@@ -532,7 +564,7 @@ window.WorkbenchProject = (() => {
     const wanted=new URLSearchParams(location.search).get('visual_compare');
     if(/^[a-f0-9]{64}$/.test(wanted||'')){
       open.click();
-      show(wanted).then(()=>{if(live())result.scrollIntoView({block:'start'});}).catch(fail);
+      show(wanted).then(shown=>{if(shown&&live())result.scrollIntoView({block:'start'});}).catch(fail);
     }
     ready();
   }

@@ -288,3 +288,31 @@ def test_search_comparison_receipt_replaces_only_current_search_context():
     data['app_id'] = 'com.kfb.model'
     item['metadata']['task_name'] = name + ' 其他场景'
     assert 'UI自动化硬币' in presentation.render_markdown(presentation.build_presentation(data))
+
+
+def test_mobile_report_identifies_edition_from_each_frozen_package_without_exposing_it():
+    for app, package, system, edition in [
+        ('com.kfb.model', 'com.kfb.3d', 'ios', '手机版'),
+        ('com.kfb.model', 'com.kfb.model', 'android', '手机版'),
+        ('com.kfb.model.hd', 'com.kfb.3dhd', 'ios', 'HD 平板版'),
+        ('com.kfb.model.hd', 'com.kfb.model.hd', 'android', 'HD 平板版'),
+    ]:
+        data = snapshot()
+        data['app_id'] = app
+        attempt = data['attempts'][0]
+        attempt['platform'] = system
+        attempt['device_snapshot'] = {'app_versions': [{'package': package, 'version_name': '2.1.0'}]}
+        view = presentation.build_presentation(data)
+        row, = view['coverage']
+        assert row['ui_edition'] == edition and edition in row['target_label']
+        assert edition in view['test_versions'][0] and edition in view['environments'][0]
+        text = presentation.render_markdown(view)
+        assert package not in text and '测试手机' not in text
+
+
+def test_mobile_report_flags_wrong_app_and_device_pair_without_rewriting_execution():
+    data = snapshot('failed')
+    device = data['attempts'][0]['device_snapshot']
+    device.update(model='iPad A16', app_versions=[dict(package='com.kfb.3d')])
+    row, = presentation.build_presentation(data)['coverage']
+    assert '端别待核' in row['target_label'] and row['result'] == '未通过'

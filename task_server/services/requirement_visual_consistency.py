@@ -9,6 +9,78 @@ import hashlib
 import json
 import re
 
+from .mobile_ui_edition import APP_EDITIONS, design_edition, edition_from_text, editions_in_text
+
+
+UI_EDITION_GUIDANCE = (
+    '图片标签 ui_edition 标明适用端。手机版与 HD 平板版按端分别提取、生成、补漏和审核视觉依据，'
+    '用例标题写明对应端，仅引用同端图片。Android 和 iOS 都可能运行在手机或平板上，不能据此推断。'
+    '标为端待核的图片保留为待核参考，不能据此确定任一端的布局、控件位置或视觉覆盖。'
+    '即使画面相同也不能跨端套用。原文明确的共用业务流程仍可共用。'
+)
+
+
+def image_editions(source, entries):
+    """Only local picture provenance can assign an edition. The title merely indicates scope."""
+    if not entries or source.get('design_target') == 'desktop_client':
+        return {}
+    frames = source.get('figma_refs')
+    scoped = source.get('app') in APP_EDITIONS or bool(editions_in_text(source['title']))
+    editions = {}
+    for index, entry in enumerate(entries):
+        caption = entry.get('caption', '')
+        hints = editions_in_text(caption)
+        if entry.get('kind') != 'prd_image':
+            frame = frames[index] if isinstance(frames, list) and index < len(frames) else None
+            # Automatic Figma captions are identifiers, not prose. A stale
+            # frame order must not turn a phone image into tablet evidence.
+            generated = re.fullmatch(r'需求关联设计 (\S+) 节点 (\S+)', caption)
+            if generated:
+                hints.clear()
+                if not isinstance(frame, dict) or generated.groups() != (frame.get('file_key'), frame.get('node_id')):
+                    scoped = scoped or bool(design_edition(generated[1]))
+                    frame = None
+            if isinstance(frame, dict) and isinstance(frame.get('file_key'), str):
+                if library := design_edition(frame['file_key']):
+                    hints.add(library)
+        scoped = scoped or bool(hints)
+        editions[entry['id']] = next(iter(hints)) if len(hints) == 1 else '端待核'
+    return editions if scoped else {}
+
+
+def visual_links(content, rules, cases, matches, suspended):
+    """Keep only same-edition evidence for UI rules, including disputed links that could be restored."""
+    editions = {}
+    for label, pixels in zip(content[1::2], content[2::2]):
+        if pixels.get('type') == 'image_url':
+            row = json.loads(label['text'])
+            if row.get('ui_edition'):
+                editions[row['id']] = row['ui_edition']
+    if not editions:
+        return {}
+    targets = {}
+    for cid, case in cases.items():
+        parts = [case.get('title', ''), case.get('precondition', ''), *case.get('steps', ()),
+                 case.get('expected', '')]
+        targets[cid] = edition_from_text('。'.join(parts))
+    pending = {}
+    for rule in rules:
+        rid, ref = rule['id'], rule['source']
+        if ref not in editions or rule.get('kind') != 'ui' or rule.get('domain') != 'app':
+            continue
+        edition = editions[ref]
+        for links in (matches, suspended):
+            if rid in links:
+                links[rid] = [cid for cid in links[rid] if targets[cid] == edition
+                              and ref in cases[cid].get('source_refs', ())]
+        if not suspended.get(rid):
+            suspended.pop(rid, None)
+        if not matches.get(rid):
+            pending[rid] = ('图片适用端待核，请核对手机或平板来源。' if edition == '端待核'
+                            else f'{edition}视觉待核，请在用例标题注明该端并引用对应图片。')
+    return pending
+
+
 INVENTORY_GUIDANCE = (
     'visual_consistency 中同组位置的原图字节完全相同。只对本批实际附图的编号提取图上直接可见的共同事实，'
     '逐项看清数字、小数点、单位、顺序与按钮文字。各位置标题、表格行及所在正文分别核实，不把其中一个位置的'
@@ -75,15 +147,20 @@ def inventory_aliases(images, manifest):
     """Return duplicate V id -> first PRD image id, never a Figma frame."""
     aliases = {}
     for digest, candidates in _duplicates(manifest).items():
-        ids = []
+        groups = defaultdict(list)
         for ref in candidates:
             if ref not in images:
                 continue
             label = _label(images[ref])
             if label.get('id') == ref and label.get('origin', label.get('kind')) == 'prd_image':
-                ids.append(ref)
-        if len(ids) > 1 and _matching_pixels(images, ids, digest):
-            aliases.update(dict.fromkeys(ids[1:], ids[0]))
+                edition = label.get('ui_edition')
+                if not edition and (hints := editions_in_text(label.get('caption'))):
+                    edition = next(iter(hints)) if len(hints) == 1 else '端待核'
+                if edition != '端待核':
+                    groups[edition].append(ref)
+        for ids in groups.values():
+            if len(ids) > 1 and _matching_pixels(images, ids, digest):
+                aliases.update(dict.fromkeys(ids[1:], ids[0]))
     return aliases
 
 

@@ -19,6 +19,7 @@ from task_server.services.week1_probe import NoRedirect, validate_base_url
 from .requirement_table_context import review_table_context
 from .feishu_wiki_acceptance import MAX_PRD_IMAGES
 from .requirement_coverage import AUDIT_REVISION as EMBEDDED_PRD_SKILL_REVISION
+from . import requirement_visual_consistency as visual_scope
 
 PROMPT_VERSION = 'requirement-design.zh.v22'
 MAX_IMAGE_BYTES = 3 * 1024 * 1024
@@ -146,7 +147,7 @@ def _input(source, directory):
         if entry.get('kind') == 'prd_image':
             label['kind'] = 'prd_image'
         prototypes.append(dict(label, sha256=digest))
-        images.extend([{'type': 'text', 'text': _json(label)}, block])
+        images.append((label, block))
         manifest[vid] = {'kind': 'prototype', 'sha256': digest}
     if not manifest:
         raise ValueError('empty_source')
@@ -157,7 +158,13 @@ def _input(source, directory):
         if not isinstance(refs, list) or refs != [c['id'] for c in confirmed]:
             raise ValueError('invalid_prd_inventory_source')
         document['confirmed_criteria'] = confirmed
-    content = [{'type': 'text', 'text': _json(document)}, *images]
+    # Scope the model's visual evidence without altering the frozen source or its identity.
+    editions = visual_scope.image_editions(source, prototypes)
+    content = [{'type': 'text', 'text': _json(document)}]
+    for label, block in images:
+        if editions:
+            label['ui_edition'] = editions[label['id']]
+        content.extend([{'type': 'text', 'text': _json(label)}, block])
     snapshot = dict(document, prototypes=prototypes)
     return content, manifest, hashlib.sha256(_json(snapshot).encode()).hexdigest()
 
@@ -308,6 +315,8 @@ def _call(model, content, *, system_prompt=SYSTEM_PROMPT, capture=None):
         raise ValueError('invalid_prototypes')
     if not re.fullmatch(r'[A-Za-z0-9._-]{1,100}', model or ''):
         raise ValueError('invalid_model')
+    if any('"ui_edition"' in block.get('text', '') for block in content):
+        system_prompt += '\n' + visual_scope.UI_EDITION_GUIDANCE
     url = validate_base_url(dashscope_base_url()) + '/chat/completions'
     try:
         key = dashscope_api_key()
@@ -3778,8 +3787,12 @@ api_review_groups 按来源或版本列出候选接口场景在父用例中的�
             matches[key] = proof
             receipt.setdefault('confirmed_question_links', {})[key] = confirmed
     requirements = result['coverage']['requirements']
+    pending_visual = (visual_scope.visual_links(source_content, rules, cases, matches, suspended)
+                      if receipt['completed'] else {})
     for rule in rules:
         rid, ref, subject = rule['id'], rule['source'], rule['text']
+        if rid in pending_visual:
+            subject = subject.rstrip('。') + '。' + pending_visual[rid]
         pending = receipt.get('documented_review', {}).get('pending', {})
         if rid in pending:
             matches[rid] = []

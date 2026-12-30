@@ -7,6 +7,7 @@ import sqlite3
 
 from . import feishu_build_plan, feishu_wiki_acceptance as docs, mobile_build_groups
 from . import requirement_design, requirement_scripts, reviewed_case_scripts, workbench_design_materials as materials
+from .mobile_ui_edition import APP_EDITIONS
 
 
 def digest(value):
@@ -129,21 +130,25 @@ def prepare(nodes, event, app, platform):
     for code, raw in nodes.items():
         case = reviewed_case_scripts.compile_case(raw, event['acceptance_criteria'], app, platform)
         script = case['scripts'][platform]
-        info = dict(id=code, ready=False)
+        info = dict(id=code, ready=False, edition=case['edition'])
         if not script['ready']:
             info['reason'] = script['reason']
         elif len(cases) == 3:
             info['reason'] = '超过首批三条，保留待测'
         else:
             cases.append(case)
-            info.update(ready=True, reason=case.get('condition','只读核验页面展示'))
+            scope = ('仅核验问卷弹窗的标题、评分区、默认态及关闭入口，未核验后台计数和冷却周期'
+                     if case.get('observation') else '只读核验页面展示')
+            info.update(ready=True, reason=case['edition']+' · '+scope)
         evidence.append(info)
     return cases, evidence
 
 
 def submit(actor, event, version_id, suite, target, app, platform, build, cases, replay, install=None, *, preflight_only=False, test_plan=None):
     from . import ui_execution_service as execution
-    if not 1 <= len(cases) <= 3 or any(not c['scripts'][platform]['ready'] for c in cases):
+    edition = APP_EDITIONS.get(app)
+    if (not edition or not 1 <= len(cases) <= 3 or
+            any(c.get('edition') != edition or not c['scripts'].get(platform, {}).get('ready') for c in cases)):
         raise ValueError('invalid_smoke_plan')
     sid = digest([actor['user_id'], event['source'], event['requirement_id'], version_id,
                   event['revision'], suite['id'], suite['revision']])
