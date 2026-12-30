@@ -59,6 +59,33 @@ systemctl status midscene-web-acceptance.service
 3. 进入工作台「更多工具 → PC 网页测试」，导入执行器生成的 usage-7203799106-*.json。文件只含数值对、时间和版本信息，仍属于内部测试数据。不要上传其他文件。没有符合条件的业务样本时，相关场景展示为未核。
 4. 服务器按本人的应用权限、固定数值结构和构建摘要进行校验，独立复算趋势、分组、明细和总计。相同文件重复导入不会新增一份。最近五份显示在本机验收区。回执是可编辑的本机文件，不证明真实来源，禁止计入服务器执行通过率、发布签收、计费结论或飞书自动回写。更新目标构建时在审核页面、接口及计价口径后一起更新两侧摘要。
 
+## 仅在 QA 启用 NPS 入口检查
+
+以往只有配置通用站点后才可启动 PC 服务。NPS 后台需要登录，登录后还要跨域查询，不适用通用站点的免登录 GET 规则。管理员可用专用开关独立启用 NPS。服务只能访问固定的 QA 首页和入口脚本，在禁用脚本的隔离浏览器中核对应用标题及挂载点，并校验总览和反馈路由。脚本文件名中的构建标识仅供排查。登录后的列表和后台接口核对仍使用本机临时会话。
+
+1. 依照上面的依赖要求，先以服务账号检查项目目录、浏览器和网络。预检命令不领取任务，也不带登录信息。若已有通用配置，保留配置，文件损坏时先修复。
+2. 仅在 QA 主机服务空闲、已备份且没有尚未处理的队列时安装。检查现有服务及覆盖配置，保留主机已有设置。以下示例用于首次启用。
+
+~~~sh
+export MIDSCENE_WEB_NPS=1
+export MIDSCENE_WEB_ACCEPTANCE_CONFIG=/etc/midscene/web-acceptance.json
+export PLAYWRIGHT_BROWSERS_PATH=/opt/midscene-browsers
+.venv/bin/python -m task_server.services.web_acceptance_worker --check
+node deploy/web-acceptance/run-case.cjs --nps-entry
+~~~
+
+只有返回 `reachable` 才继续首次启用。配置缺省时仅允许跳过不存在的默认通用站点文件。
+
+~~~sh
+sudo install -m 0644 deploy/web-acceptance/midscene-web-acceptance.service /etc/systemd/system/
+sudo install -D -m 0644 deploy/web-acceptance/20-nps.conf /etc/systemd/system/midscene-web-acceptance.service.d/20-nps.conf
+sudo systemctl daemon-reload
+sudo systemctl enable --now midscene-web-acceptance.service
+~~~
+
+3. 查看「PC 网页测试」与「NPS 联测 · QA」。心跳超过 90 秒会显示离线。服务正常时每 15 分钟复核网页入口，受阻时约 1 分钟后重试。通用任务有单独的队列和心跳，NPS 入口可用不代表后台数据通过核验。
+4. 首次启用失败时先确认没有已领取的任务，停用新服务，恢复备份的单元、覆盖配置和程序，重新加载服务定义，按先前状态恢复。无需重启手机回归或接口定时服务。
+
 ## NPS 总览与反馈记录的本机验收
 
 适用需求 7227905793。在装有项目锁定版 Playwright 和 Chromium 的本机执行 `node deploy/web-acceptance/nps.cjs`。请在新开的独立窗口登录 QA 并进入 [NPS 总览](https://qa-system3d.wisebeginner3d.com/#/npsOverview)，使用默认日期与全部平台。总览需要有曝光和有效评分样本。若要核对关键词，可预先将测试反馈里的非敏感标记放入环境变量 `MIDSCENE_NPS_KEYWORD`。请勿填入凭证或个人信息。
@@ -85,7 +112,7 @@ node deploy/web-acceptance/nps.cjs
 ```
 
 - 每个终端类型复用本轮独立会话标识，先验证 3 笔，至少 2 笔通过才继续。未知提交结果、登录身份不符、重复触发编号等情况会停止。授权仅适用于固定 QA 域名，不切换业务环境。
-- 手机与平板合计 21 个入口组合，另有一次手机印章重复触发。按样本标记逐笔核对端别、功能、位置、评分档、标签和规则版本。按提交日核对反馈趋势。总览其余指标按曝光日，跨日不一致需进一步核实。日期边界检查只对本批次标记生效。
+- 手机与平板合计 21 个入口组合，另有一次手机印章重复触发。按样本标记逐笔核对端别、功能、位置、评分档、标签和规则版本。页面按批次逐页核对 22 条，检查问卷、端别、类型、分数、评分档和标签。重复、缺失和错位均会标出。按提交日核对反馈趋势。总览其余指标按曝光日，跨日不一致需进一步核实。日期边界检查只对本批次标记生效。
 - 常规采集不向后台写入数据。含新增反馈的页面刷新、导出、第三方问卷和真机操作另行验证，不计入这组只读检查。入口依赖人工登录，本机回执不修改工作台、飞书节点或已有执行结果。
 
 ### 在 NPS 原任务核对联测回执
@@ -97,10 +124,10 @@ node deploy/web-acceptance/nps.cjs
 新任务需在说明中指定 QA 白名单账号。核实业务测试授权后点击「预约接口与后台」，在具备仓库 Python 依赖、Playwright 和 Chromium 的本机执行下列命令。将 ID 换为工作台给出的 64 位任务编号。首次执行会产生 22 笔 QA 样本，须在独立窗口登录工作台并在本机终端确认。请勿传入密码或验证码作为命令行参数。
 
 ~~~sh
-node deploy/web-acceptance/nps-workbench.cjs "$ID"
+node deploy/web-acceptance/nps-workbench.cjs "$ID" --listen
 ~~~
 
-后台需要独立登录。可点「暂缓后台核对」，不阻塞移动端或接口。点「仅补测后台」后按下列命令操作，只会读取原批次。如本机没有原始样本文件，执行器从工作台读取同一批脱敏记录。浏览器登录窗口最多等待五分钟。后台预检未完成时显示待登录或受阻，不能作为整体通过依据。
+后台需要独立登录。可点「暂缓后台核对」，不阻塞移动端或接口。点「仅补测后台」后按下列命令操作，只会读取原批次。如本机没有原始样本文件，执行器从工作台读取同一批脱敏记录。工作台登录最多等待 30 分钟。监听只针对当前任务，最多等待预约 10 分钟。预约后会先检查 QA 接口网络，通过才领取写入任务。后台独立登录最多等待 10 分钟。后台预检未完成时显示待登录或受阻，不能作为整体通过依据。
 
 ~~~sh
 node deploy/web-acceptance/nps-workbench.cjs "$ID" --pc-only

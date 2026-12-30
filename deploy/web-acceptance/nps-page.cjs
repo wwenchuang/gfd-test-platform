@@ -105,7 +105,11 @@ const filters = [
   ['score_bad','全部评分','差评',r=>r.score>=1 && r.score<=5],
   ['score_closed','全部评分','关闭',r=>r.score===0 && r.closed],
 ];
-const surveyNames = filters.filter(([,label])=>label==='全部功能').map(([, ,name])=>name);
+const topics = Object.freeze({
+  stamp:'印章',graffiti:'涂鸦',recommend:'APP推荐',ai_model:'AI建模',cloisonne:'掐丝珐琅',
+  puzzle:'益智拼图',sign:'标牌',import:'导入打印',cad_work:'积木',pixel_model:'叠叠乐',sculptgl:'捏捏乐'
+});
+const surveyNames = Object.values(topics);
 function checkFilter(out,key,all,part,cards,base,pageSize) {
   const [,label,,matches]=filters.find(([k])=>k===key);
   const expected=all?.filter(matches);
@@ -121,17 +125,34 @@ function checkFilter(out,key,all,part,cards,base,pageSize) {
   else out.note(key+'_rows','skipped','no_rows');
 }
 
+// Never send arbitrary comments or identifiers back to the operator.
+function matchedRows(samples,rows) {
+  const seen = new Map();
+  for (const r of rows) seen.set(r.sample, seen.has(r.sample) ? null : r);
+  return samples.filter(s=>{
+    const row=seen.get(s.sample);
+    const level=s.score<6?'差评':s.score<9?'中评':'好评';
+    return row?.validRow && row.match && row.score===s.score && row.level===level &&
+      Object.hasOwn(topics,s.feature) && row.survey===topics[s.feature] && row.tag===s.tag &&
+      row.app===(s.client==='phone') && row.pad===(s.client==='tablet') &&
+      row.recommend===(s.feature==='recommend') && row.feature===(s.feature!=='recommend');
+  }).length;
+}
+
 // Only the derived, non-identifying fields leave the browser context.
-function tableSnapshot(root,{keyword,userId,surveyNames}) {
+function tableSnapshot(root,{keyword,userId,surveyNames,knownTags}) {
   const norm = value => (value||'').trim().replace(/\s+/g,'').toLowerCase();
   const visible = node => !!node?.getClientRects().length && getComputedStyle(node).visibility!=='hidden';
   const table = root.querySelector('.el-table__body-wrapper') || root;
   const rows = Array.from(table.querySelectorAll('tbody tr')).filter(visible).map(row=>{
     const cells = [...row.cells].map(cell=>norm(cell.innerText));
-    const [time,uid,platform,type,topic,score,,comment] = cells;
+    const [time,uid,platform,type,topic,score,tag,comment] = cells;
     const survey = surveyNames.find(name=>norm(name)===topic?.replace(/(?:功能)?nps$/,''));
     const rating = /^(10|[0-9])(?!\d)/.exec(score);
     return {
+      sample:/^qa-nps-[a-f0-9]{8}$/.test(norm(keyword)) && comment?.startsWith(norm(keyword)+'-') &&
+        /^qa-nps-[a-f0-9]{8}-[0-9]{2}$/.test(comment) ? keyword+'-'+comment.slice(-2) : undefined,
+      tag:knownTags.find(t=>norm(t)===tag),level:score?.match(/(好评|中评|差评)$/)?.[1],
       day:time?.slice(0,10),validRow: cells.length===9 && !!time && !!uid && /^(app|pad)$/.test(platform),
       app:platform==='app',pad:platform==='pad',recommend:type==='app推荐',feature:type==='功能nps',survey,
       score:rating ? Number(rating[1]) : null,closed:score?.includes('关闭')===true,
@@ -149,7 +170,7 @@ function tableSnapshot(root,{keyword,userId,surveyNames}) {
 function sameRoute(url,target) {
   return url === target || url.startsWith(target+'?');
 }
-async function collect(page,{dashboard,overviewUrl=overview,keyword='',userId=''}={}) {
+async function collect(page,{dashboard,samples=[],settled,overviewUrl=overview,keyword='',userId=''}={}) {
   const out = receipt();
   if (overviewUrl!==overview || !sameRoute(page.url(),overview)) {
     out.note('origin','blocked','unexpected_page');
@@ -166,6 +187,7 @@ async function collect(page,{dashboard,overviewUrl=overview,keyword='',userId=''
   };
   async function settle(url=feedback) {
     ensure(url);
+    if (settled) await settled();
     await main.locator('.el-loading-mask:visible').first().waitFor({state:'hidden',timeout:8000});
     await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r()))));
     ensure(url);
@@ -178,7 +200,8 @@ async function collect(page,{dashboard,overviewUrl=overview,keyword='',userId=''
     .or(main.getByPlaceholder('用户 ID 或反馈内容',{exact:true}));
   const table = async (needle=String(keyword||''),uid=String(userId||'')) => {
     await settle();
-    const data = await main.evaluate(tableSnapshot,{keyword:needle,userId:uid,surveyNames});
+    const data = await main.evaluate(tableSnapshot,{keyword:needle,userId:uid,surveyNames,
+      knownTags:needle ? samples.map(s=>s.tag) : []});
     requireState(Number.isSafeInteger(data.total) && data.total>=0);
     return data;
   };
@@ -345,7 +368,18 @@ async function collect(page,{dashboard,overviewUrl=overview,keyword='',userId=''
     else {
       const matches = r=>isUser?r.user:r.match;
       if (all) out.compare(key+'_total',[part.total],[all.filter(matches).length]);
-      if (part.rows.length) out.compare(key+'_matches',[part.rows.filter(matches).length],[part.rows.length]);
+      if (key==='keyword' && samples.length) {
+        const rows=[...part.rows], size=arrived.rows.length;
+        requireState(size>0 && (part.total<=size || part.current===1));
+        for (let i=2;i<=Math.ceil(Math.min(part.total,samples.length)/size);i++) {
+          await tap('下一页');
+          const more=await table(needle);
+          requireState(more.current===i && more.total===part.total);
+          rows.push(...more.rows);
+        }
+        out.compare('keyword_matches',[part.total===samples.length && rows.length===part.total ?
+          matchedRows(samples,rows) : 0],[samples.length]);
+      } else if (part.rows.length) out.compare(key+'_matches',[part.rows.filter(matches).length],[part.rows.length]);
       else out.note(key+'_matches','skipped','no_matching_sample');
     }
     if (base) {
@@ -368,4 +402,4 @@ async function collect(page,{dashboard,overviewUrl=overview,keyword='',userId=''
   }
   return out.finish();
 }
-module.exports={collect,overviewStats,feedbackStats,scoreStats,checkOverview,checkScores,checkFilter,receipt,checkDistribution,comparePeriods};
+module.exports={tableSnapshot,surveyNames,matchedRows,collect,overviewStats,feedbackStats,scoreStats,checkOverview,checkScores,checkFilter,receipt,checkDistribution,comparePeriods};

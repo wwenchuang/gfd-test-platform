@@ -22,6 +22,7 @@ VISUAL_UNIT = "midscene-visual-regression.service"
 VISUAL_TIMER = Path("/etc/systemd/system/midscene-visual-regression.timer")
 WEB_UNIT = "midscene-web-acceptance.service"
 WEB_CONFIG = Path("/etc/midscene/web-acceptance.json")
+NPS_CONFIG = Path("/etc/systemd/system/midscene-web-acceptance.service.d/20-nps.conf")
 ALLOWED_UNITS = (*UNITS, MOBILE_UNIT, VISUAL_UNIT, WEB_UNIT)
 # The visual timer runs ten minutes after the previous scan plus up to 45s of jitter.
 WINDOW = 300
@@ -75,10 +76,17 @@ def _enabled(marker, service):
     return status.returncode == 0 if status.returncode in (0, 3, 4) else None
 
 
+def _web_enabled():
+    configured = _enabled(WEB_CONFIG, WEB_UNIT)
+    if configured is not False:
+        return configured
+    return _enabled(NPS_CONFIG, WEB_UNIT)
+
+
 def _optional_sources():
     return {MOBILE_UNIT: _enabled(MOBILE_CONFIG, "midscene-mobile-acceptance.timer"),
             VISUAL_UNIT: _enabled(VISUAL_TIMER, "midscene-visual-regression.timer"),
-            WEB_UNIT: _enabled(WEB_CONFIG, WEB_UNIT)}
+            WEB_UNIT: _web_enabled()}
 
 
 def _visual_receipt(message):
@@ -120,6 +128,11 @@ def _web_queue():
                        count(CASE WHEN typeof(created)!='integer' OR created<=0 OR created>?
                                     OR (status='running' AND typeof(lease)!='integer') THEN 1 END)
                 FROM runs WHERE status IN ('queued','running')""", (now - 1800000, now, now)).fetchone()
+            # An NPS-only heartbeat never satisfies a generic job's lease.
+            if not WEB_CONFIG.is_file() and NPS_CONFIG.is_file() and not db.execute(
+                    "SELECT 1 FROM runs WHERE status IN ('queued','running') LIMIT 1").fetchone():
+                pulse = db.execute("SELECT pulse FROM nps_browser WHERE slot=1").fetchone()
+                stamp = pulse[0] if pulse else None
         if invalid:
             return {"status": "unknown"}
         fresh = type(stamp) is int and 0 <= now - stamp < LEASE_MS

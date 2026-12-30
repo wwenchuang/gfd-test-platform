@@ -18,9 +18,9 @@ const guard = (ok,reason) => { if (!ok) throw Error(reason); };
 function parse(args) {
   const [id,mode,source] = args;
   guard(/^[a-f0-9]{64}$/.test(id) && (args.length===1 ||
-    (args.length===2 && mode==='--pc-only') ||
+    (args.length===2 && ['--pc-only','--listen'].includes(mode)) ||
     (args.length===3 && mode==='--import' && source && !source.startsWith('--'))), 'usage');
-  return {id,pcOnly:mode==='--pc-only',source};
+  return {id,pcOnly:mode==='--pc-only',listen:mode==='--listen',source};
 }
 
 async function connect(browser,id) {
@@ -30,8 +30,10 @@ async function connect(browser,id) {
   const page = await context.newPage();
   console.log('请在临时窗口登录 QA 测试工作台。');
   await page.goto(origin+'/task-manager.html',{waitUntil:'domcontentloaded'});
-  await page.waitForFunction(site=>location.origin===site &&
-    typeof authHeaders==='function' && authHeaders().has('Authorization'),origin,{timeout:300000});
+  try {
+    await page.waitForFunction(site=>location.origin===site &&
+      typeof authHeaders==='function' && authHeaders().has('Authorization'),origin,{timeout:1800000});
+  } catch { throw Error('login_timeout'); }
   return async body=>{
     guard(new URL(page.url()).origin===origin,'workbench');
     const flow = await page.evaluate(async ({site,id,body})=>{
@@ -53,15 +55,15 @@ async function connect(browser,id) {
   };
 }
 
-async function runAPI(file,mask,label) {
+async function runAPI(file,mask,label,preflight=false) {
   const root = path.resolve(__dirname,'../..');
   const python = path.join(root,'.venv','bin','python');
   const child = spawn(fs.existsSync(python) ? python : 'python3',
-    [path.join(__dirname,'nps-qa.py'),'--qa-samples','--receipt',file],
+    [path.join(__dirname,'nps-qa.py'),...(preflight ? ['--check-network'] : ['--qa-samples','--receipt',file])],
     {cwd:root,stdio:'inherit',env:{...process.env,PYTHONPATH:root,MIDSCENE_NPS_RUN_LABEL:label,
       MIDSCENE_NPS_EXPECTED_MASK:mask||''}});
   const [status] = await once(child,'close');
-  guard(status===0,'api');
+  guard(status===0,preflight?'network':'api');
 }
 
 async function runPC(browser,file,batch,interactive,samples) {
@@ -70,11 +72,15 @@ async function runPC(browser,file,batch,interactive,samples) {
     const tab = await context.newPage();
     console.log('请在独立窗口登录 QA 运营后台并进入 NPS 总览。未登录可稍后单独复查。');
     await tab.goto(overview,{waitUntil:'domcontentloaded',timeout:12000});
-    const deadline = Date.now()+(interactive ? 300000 : 12000);
+    const deadline = Date.now()+(interactive ? 600000 : 12000);
     let atOverview = false;
     while (Date.now()<deadline && context.pages().length) {
       atOverview = false;
       for (const page of context.pages()) {
+        if (new URL(page.url()).origin===new URL(overview).origin && !page.url().startsWith(overview) &&
+            await page.getByText('退出账号',{exact:true}).first().isVisible()) {
+          await page.goto(overview,{waitUntil:'domcontentloaded',timeout:12000});
+        }
         if (page.url()!==overview && !page.url().startsWith(overview+'?')) continue;
         const main = page.locator('main:visible,[role="main"]:visible');
         if (!await main.getByRole('button',{name:'查看反馈记录',exact:true}).isVisible()) continue;
@@ -138,6 +144,16 @@ async function run(opts,{request,api,pc,base}) {
   const file = path.join(dir,'samples.jsonl');
   const apiClaim = path.join(dir,'api.claim');
   let flow = await request();
+  // Only observe the explicitly chosen command. Never queue a write on the user's behalf.
+  if (opts.listen && flow.api==='not_started' && flow.can_edit && !flow.can_import) {
+    console.log('等待当前任务在工作台预约联测，最长 10 分钟。');
+    const deadline=Date.now()+600000;
+    while (flow.api==='not_started' && Date.now()<deadline) {
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      flow=await request();
+      guard(flow.can_edit && !flow.can_import,'workbench');
+    }
+  }
   guard(flow.can_edit===true,'workbench');
   async function post(action,claim,evidence) {
     flow = await request({action,revision:flow.revision,...(claim && {claim}),...(evidence && {evidence})});
@@ -156,6 +172,7 @@ async function run(opts,{request,api,pc,base}) {
     guard(api!==runAPI || process.stdin.isTTY,'tty');
     const mask = flow.account_mask;
     guard(/^1[3-9]\d\*{4}\d{4}$/.test(mask),'account');
+    if (api===runAPI) await runAPI(file,mask,'',true);
     const claim = token();
     save(apiClaim,claim);
     await post('api_start',claim);
@@ -203,7 +220,7 @@ async function run(opts,{request,api,pc,base}) {
   await post('pc_start',claim);
   guard(flow.pc==='running' && flow.api_result?.batch===batch,'workbench');
   let result;
-  try { result = await pc(samples ? '' : file,batch,opts.pcOnly,samples); }
+  try { result = await pc(samples ? '' : file,batch,opts.pcOnly || opts.listen,samples); }
   catch { await post('pc_stop',claim); throw Error('pc'); }
   if (!result) await post('pc_login',claim);
   else {
@@ -229,8 +246,10 @@ async function main() {
 module.exports = {parse,run,connect};
 if (require.main===module) main().catch(error=>{
   const messages = {
+    network:'QA 网络预检未通过，预约保留。恢复连接后可继续原任务。',
+    login_timeout:'独立窗口登录等待已结束。预约保留，未提交任何样本。',
     tty:'新接口任务须在本机交互终端输入测试账号和验证码。',
-    usage:'用法 node deploy/web-acceptance/nps-workbench.cjs <任务编号> [--pc-only | --import <原始 JSONL>]',
+    usage:'用法 node deploy/web-acceptance/nps-workbench.cjs <任务编号> [--listen | --pc-only | --import <原始 JSONL>]',
     workbench:'请核对工作台登录、操作权限和任务最新状态。保留本机回执，重新连接时不会重复提交问卷。',
     checkpoint:'缺少完整断点或已有执行，请核对本机历史回执和工作台进度。不会重复写入。',
     batch:'本机样本与工作台批次不符，已停止。',no_samples:'接口尚无完整记录，请先在工作台确认任务。',

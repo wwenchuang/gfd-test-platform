@@ -100,6 +100,14 @@ def sites():
         return {}
     try:
         path = Path(location)
+        # Only the stock unit's optional, absent file is safe to omit on an
+        # NPS-only host. Explicit paths, broken links and invalid files fail.
+        if (os.getenv('MIDSCENE_WEB_NPS') == '1'
+                and location == '/etc/midscene/web-acceptance.json'):
+            try:
+                path.lstat()
+            except FileNotFoundError:
+                return {}
         _require(path.is_absolute() and path.is_file() and path.stat().st_size <= 1024 * 1024)
         config = json.loads(path.read_text(encoding='utf-8'))
         _require(set(config) == {'origins', 'sites'} and isinstance(config['origins'], list)
@@ -156,6 +164,8 @@ def _db():
             CREATE TABLE IF NOT EXISTS local_pc_usage (
                 owner TEXT NOT NULL, digest TEXT NOT NULL, created INTEGER NOT NULL,
                 record TEXT NOT NULL, UNIQUE(owner,digest));
+            CREATE TABLE IF NOT EXISTS nps_browser (
+                slot INTEGER PRIMARY KEY, pulse INTEGER, checked INTEGER, status TEXT, build TEXT);
             CREATE TABLE IF NOT EXISTS heartbeat (slot INTEGER PRIMARY KEY, stamp INTEGER NOT NULL);
         """)
         yield db
@@ -164,6 +174,47 @@ def _db():
 def _online(db):
     row = db.execute('SELECT stamp FROM heartbeat WHERE slot=1').fetchone()
     return bool(row and 0 <= now_ms() - row[0] < LEASE_MS)
+
+
+def _nps_status(db):
+    row = db.execute('SELECT * FROM nps_browser WHERE slot=1').fetchone()
+    if not row:
+        return {'online': False}
+    return dict(online=0 <= now_ms() - row['pulse'] < LEASE_MS, checked=row['checked'],
+                status=row['status'], build=row['build'])
+
+
+def nps_status():
+    # A requirement detail view must not initialize a queue or wait for a writer.
+    path = identity.default_db_path().with_name('web-acceptance.sqlite3')
+    if path.is_symlink() or not path.is_file():
+        return {'online': False}
+    with closing(sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, timeout=0.25)) as db:
+        db.row_factory = sqlite3.Row
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='nps_browser'").fetchone():
+            return {'online': False}
+        return _nps_status(db)
+
+
+def nps_pulse(probe):
+    """The QA entry check is independent of generic site jobs and login receipts."""
+    with _db() as db:
+        row = db.execute('SELECT * FROM nps_browser WHERE slot=1').fetchone()
+        now = now_ms()
+        if row and 0 <= now - row['pulse'] < LEASE_MS and 0 <= now - row['checked'] < (
+                900000 if row['status'] == 'reachable' else 60000):
+            db.execute('UPDATE nps_browser SET pulse=? WHERE slot=1', (now,))
+            return
+    # Chromium runs outside all transactions. Only fixed statuses leave the worker.
+    result = probe()
+    status, build = 'blocked', ''
+    if (isinstance(result, dict) and result.get('status') == 'reachable'
+            and isinstance(result.get('build'), str) and re.fullmatch('[a-f0-9]{8,64}', result['build'])):
+        status, build = 'reachable', result['build']
+    with _db() as db:
+        now = now_ms()
+        db.execute('INSERT OR REPLACE INTO nps_browser VALUES (1,?,?,?,?)',
+                   (now, now, status, build))
 
 
 def _allowed(profile, app):
@@ -208,7 +259,8 @@ def catalog(scope=None):
                 recent.append(_report(run, detail=False))
                 if len(recent) >= 30:
                     break
-        return dict(configured=bool(configured), worker_online=_online(db), local_usage=pc_usage.catalog(profile, scope, db),
+        return dict(configured=bool(configured), worker_online=_online(db), nps_browser=_nps_status(db),
+                    local_usage=pc_usage.catalog(profile, scope, db),
                     can_execute='ui.execute' in profile['permissions'], sites=visible, runs=recent)
 
 

@@ -329,3 +329,20 @@ def test_drop_stale_home_frame_on_update_transition(known):
         with pytest.raises(env.EnvironmentBlocked, match='丢弃'):
             guard.source()
         assert not phone.clicks
+
+
+def test_qa_android_campaign_guard_does_not_touch_unverified_or_survey(monkeypatch):
+    from mobile_environment_guard import qa_observe_guard
+    phone=Phone('android',modal('android'))
+    guard=qa_observe_guard(phone,lambda _:None,env.EnvironmentBlocked,env.bounds)
+    guard.restart()
+    with pytest.raises(env.EnvironmentBlocked, match='画面'):
+        guard.source()
+    assert not phone.clicks
+    survey=modal('android',['非常愿意','不愿意','关闭'])
+    phone.frames=[survey]
+    guard.restart()
+    assert guard.source() is survey
+    assert not phone.clicks
+    phone.package='other.app'
+    assert qa_observe_guard(phone,lambda _:None,env.EnvironmentBlocked,env.bounds) is phone

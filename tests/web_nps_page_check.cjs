@@ -84,3 +84,19 @@ for (const ok of [true,false]) {
   trend(test,ok?daily:[{...daily[0],feature:1}],logs);
   assert.equal(test.finish().counts.failed,ok?0:2);
 }
+
+// Even if the total is correct, a stale second page, duplicate or wrong score must fail.
+{
+  const {matchedRows}=require('../deploy/web-acceptance/nps-page.cjs');
+  const samples=Array.from({length:22},(_,i)=>({sample:'QA-NPS-1234abcd-'+String(i+1).padStart(2,'0'),
+    client:i<8?'phone':'tablet',score:i%10+1,tag:'样本标签',feature:i===1?'recommend':'stamp'}));
+  const rows=samples.map((s,i)=>({sample:s.sample,validRow:true,match:true,app:i<8,pad:i>=8,
+    score:s.score,recommend:i===1,feature:i!==1,survey:i===1?'APP推荐':'印章',
+    level:s.score<6?'差评':s.score<9?'中评':'好评',tag:'样本标签'}));
+  assert.equal(matchedRows(samples,rows.slice().reverse()),22);
+  assert.equal(matchedRows(samples,rows.slice(0,10)),10);
+  assert.equal(matchedRows(samples,rows.concat(rows[20])),21);
+  for (const change of [{level:'好评'},{tag:'其他'},{survey:'涂鸦'},{app:true,pad:false},{score:10},{feature:false,recommend:true},{match:false},{sample:undefined}]) {
+    assert.equal(matchedRows(samples,rows.map((r,i)=>i===21?{...r,...change}:r)),21);
+  }
+}

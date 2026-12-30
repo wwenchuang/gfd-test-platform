@@ -34,7 +34,7 @@ def pc_receipt():
                    pagination=[5, 50], feedback_rows=[50], feedback_scores=scores, feedback_percent_nps=percents,
                    trend_daily_submissions=[2, 2, 2], overview_valid_and_closures=[20, 10], recommend_nps=[-25],
                    reset_after_paging=[1, 50, 10], empty_result=[0, 0, 1], empty_summary_unchanged=scores + [-25],
-                   empty_reset=[50, 10], keyword_total=[22], keyword_matches=[10],
+                   empty_reset=[50, 10], keyword_total=[22], keyword_matches=[22],
                    keyword_summary_unchanged=scores + [-25], date_included=[22, 10], date_control=[0, 0],
                    keyword_reset=[50, 10], rule_count=[11, 11], page_cardinality_errors=[0],
                    summary_balance_errors=[0], detail_record_score=[1], api_overview_balance=[50, 50, 40],

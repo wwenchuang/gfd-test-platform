@@ -201,9 +201,49 @@ async function run(browser, spec) {
   }
 }
 
+// Authentication remains in the local operator's isolated browser. Only check
+// the QA application's published entry and route registration here. No app JS,
+// credential, cookies, screenshots or unapproved resources reach Chromium.
+async function npsEntry(browser) {
+  const origin='https://qa-system3d.wisebeginner3d.com';
+  const budget={count:0,bytes:0};
+  const context=await browser.newContext({javaScriptEnabled:false,acceptDownloads:false,serviceWorkers:'block'});
+  try {
+    const get=async path=>{
+      const response=await readResource(new URL(path,origin),budget);
+      if (response.status!==200 || (response.environment!==undefined &&
+          !/^(qa|test)$/i.test(response.environment))) throw Error('environment');
+      return response;
+    };
+    const shell=await get('/');
+    if (!/^text\/html\b/i.test(shell.type)) throw Error('entry');
+    await context.route('**/*',route=>route.abort());
+    const page=await context.newPage();
+    page.setDefaultTimeout(5000);
+    await page.setContent(shell.body.toString('utf8'),{waitUntil:'domcontentloaded'});
+    if (await page.title()!=='智小白3D家用业务' || await page.locator('#app').count()!==1)
+      throw Error('entry');
+    const pattern=/^\/?static\/js\/app\.([a-f0-9]{8,64})\.js$/;
+    const scripts=(await page.locator('script[src]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('src'))))
+      .filter(path=>pattern.test(path));
+    if (scripts.length!==1) throw Error('assets');
+    const script=await get(scripts[0]);
+    if (!/^(?:application|text)\/(?:x-)?javascript\b/i.test(script.type)) throw Error('assets');
+    const text=script.body.toString('utf8');
+    if (!text.includes('npsOverview') || !text.includes('npsFeedback')) throw Error('routes');
+    return {status:'reachable',build:pattern.exec(scripts[0])[1]};
+  } catch (error) {
+    return {status:'blocked',reason:['environment','network','policy','entry','assets','routes'].includes(error.message)
+      ? error.message : 'browser'};
+  } finally {
+    await context.close();
+  }
+}
+
 async function main() {
   const probe = process.argv[2] === '--check';
-  const spec = probe ? null : JSON.parse(fs.readFileSync(0,'utf8'));
+  const entry = process.argv[2] === '--nps-entry';
+  const spec = probe || entry ? null : JSON.parse(fs.readFileSync(0,'utf8'));
   const browser = await chromium.launch({
     headless:true, chromiumSandbox:process.platform === 'linux', timeout:10000,
     args:['--disable-background-networking', '--disable-quic', '--disable-component-update',
@@ -212,6 +252,7 @@ async function main() {
   });
   try {
     if (probe) return {ready:true};
+    if (entry) return await npsEntry(browser);
     return await run(browser, spec);
   } finally {
     await browser.close();

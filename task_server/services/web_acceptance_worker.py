@@ -31,13 +31,13 @@ def _blocked(reason):
     return dict(status='blocked', reason=reason, failed_step=None)
 
 
-def _invoke(data=None):
+def _invoke(data=None, *, nps=False):
     env = {name:os.environ[name] for name in (
         'PATH', 'NODE_PATH', 'HOME', 'PLAYWRIGHT_BROWSERS_PATH', 'LANG', 'SYSTEMROOT'
     ) if name in os.environ}
     with tempfile.TemporaryDirectory(prefix='web-accept-') as scratch:
         env['TMPDIR'] = scratch
-        command = ['node', str(RUNNER)] + (['--check'] if data is None else [])
+        command = ['node', str(RUNNER)] + (['--nps-entry'] if nps else ['--check'] if data is None else [])
         proc = subprocess.Popen(command, env=env, cwd=scratch, stdin=subprocess.PIPE,
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
         try:
@@ -140,19 +140,34 @@ def tick():
     return True
 
 
+def probe_nps():
+    try:
+        return _invoke(nps=True)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {'status': 'blocked'}
+
+
+def cycle(generic, nps):
+    if nps:
+        web.nps_pulse(probe_nps)
+    return generic and tick()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--check', action='store_true', help='校验配置并启动空白浏览器，不访问站点或领取任务')
     args = parser.parse_args()
-    if not web.sites():
+    generic = bool(web.sites())
+    nps = os.getenv('MIDSCENE_WEB_NPS') == '1'
+    if not generic and not nps:
         raise SystemExit('未配置 PC 测试站点。')
     if _invoke() != {'ready': True}:
         raise SystemExit('浏览器未就绪，请核对 Node、Playwright 和 Chromium 沙箱。')
     if args.check:
-        print('PC 站点配置和 Chromium 启动检查通过。未访问测试站点。')
+        print('Chromium 启动检查通过。通用站点', generic, 'NPS 入口', nps, '未访问测试站点。')
         return
     while True:
-        if not tick():
+        if not cycle(generic, nps):
             time.sleep(5)
 
 

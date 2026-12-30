@@ -114,15 +114,33 @@ def exercise(request, spec, session, token, row, seen):
     row['submitted'] = True
 
 
+def check_network():
+    # Use exactly the executor's policy. Do not submit an account on a blocked network.
+    from task_server.api_testing.executor import HostPolicy, HostPolicyError
+    try:
+        HostPolicy.from_environment().resolve(BASE)
+    except (HostPolicyError, OSError):
+        print('本机网络无法按平台策略解析 QA 接口。请检查 QA 网络，未发送登录或问卷请求。', file=sys.stderr)
+        return False
+    return True
+
+
 def main():
     p=argparse.ArgumentParser()
     p.add_argument('--qa-samples', action='store_true', help='Record samples with a dedicated QA allowlisted account')
-    p.add_argument('--receipt', type=Path, required=True)
+    p.add_argument('--receipt', type=Path)
+    p.add_argument('--check-network', action='store_true')
     args=p.parse_args()
-    if not args.qa_samples or not sys.stdin.isatty():
+    if args.check_network:
+        if args.qa_samples or args.receipt:
+            p.error('network check accepts no other options')
+        return 0 if check_network() else 2
+    if not args.qa_samples or not args.receipt or not sys.stdin.isatty():
         p.error('explicit QA approval and a terminal required')
     if os.path.lexists(args.receipt):
         print('Receipt already exists. Refusing to repeat the run.', file=sys.stderr)
+        return 2
+    if not check_network():
         return 2
     phone = getpass.getpass('QA test account: ')
     mask = os.environ.get('MIDSCENE_NPS_EXPECTED_MASK', '')

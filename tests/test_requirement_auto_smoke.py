@@ -348,3 +348,14 @@ def test_qa_replay_ignores_model_inferred_production_and_blocks_direct_conflict(
     prior = dict(selection=dict(test_environment='production'))
     result = smoke.check(CONFIG, STORY, prior, ACTOR, lambda *a:pytest.fail('blocked before lookup'))
     assert result['status'] == 'test_environment_mismatch'
+
+
+def test_require_exact_quoted_unit_for_repetitions(monkeypatch):
+    from task_server.services import requirement_test_notes as notes
+    first, second = '白名单可重复触发11份问卷', '取消7天和60天限制'
+    rows = [dict(kind='检查项', quote=first, check='连续触发11次'),
+            dict(kind='临时规则', quote=second, check='验证不受7天和60天约束')]
+    monkeypatch.setattr(notes, '_model', lambda *a: dict(items=rows))
+    result = notes._interpret.__wrapped__('qa','project','app','1','1','run_tests','问卷', first+'。'+second)
+    assert result[0][:2] == ('待确认', first) and '11次' not in result[0][2]
+    assert result[1] == ('临时规则', second, rows[1]['check'])

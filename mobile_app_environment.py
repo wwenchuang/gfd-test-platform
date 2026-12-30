@@ -12,7 +12,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from urllib.parse import urlparse
 
-from mobile_environment_guard import login_focused, preflight_device, qa_ios_guard
+from mobile_environment_guard import login_focused, preflight_device, qa_ios_guard, qa_observe_guard
 
 LABEL = {'production':'正式','qa':'测试','h5_pre':'网页预发布'}
 IOS_SETTINGS = {'qa':'测试环境','h5_pre':'预发版环境'}
@@ -513,6 +513,39 @@ def _tablet_navigation(root, platform):
     return mine
 
 
+def _android_phone_account(root):
+    package = _PHONE_APPS['android']
+    row = control(root, '修改手机号')
+    if (root.get('package') != package or row is None or row.get('package') != package
+            or row.get('resource-id') != package+':id/tv_title'
+            or control(root, '账户与安全') is None):
+        return None
+    _, top, right, bottom = bounds(row)
+    values = [n for n in root.iter() if n.get('package') == package
+              and n.get('resource-id') == package+':id/tv_right_text'
+              and n.get('visible') != 'false' and n.get('visible-to-user') != 'false'
+              and right <= bounds(n)[0] < bounds(n)[2] and top <= center(n)[1] <= bottom]
+    if len(values) == 1:
+        value = re.sub(r'[ -]', '', values[0].get('text', ''))
+        hit = re.fullmatch(r'(?:\+?86)?(1[3-9]\d)(?:\d{4}|\*{4})(\d{4})', value)
+        if hit:
+            return hit[1] + '****' + hit[2]
+    return None
+
+
+def _read_android_account(device, button):
+    # The phone's profile card can contain unrelated numbers. Read the
+    # account row without ever opening the phone-change or logout controls.
+    device.tap(*center(button))
+    for _ in range(2):
+        time.sleep(.4)
+        root = device.source()
+        if device.visible and _android_phone_account(root):
+            device.back(root)
+            return
+    raise EnvironmentBlocked('账户与安全页未显示唯一手机号，未更改账号')
+
+
 def _read_ios_account(device, button):
     # Account details are one level below Settings, not on the profile card.
     device.tap(*center(button))
@@ -581,6 +614,8 @@ def open_panel(device, *, observe=False):
             confirm_signed_in_after_restart(device)
             continue
         words={s for n in root.iter() if n.get('visible') != 'false' for s in names(n) if len(s)<45}
+        if (observe and {'1','5','10','非常愿意'} <= words and words & {'不愿意','非常不愿意'}):
+            raise EnvironmentBlocked('评分弹窗遮挡环境核验，未关闭或提交，待确认当前环境与账号')
         if any('开发者模式' in s or '请输入密码' in s for s in words):
             if observe:
                 trusted = (_android_phone_dialog(root) if qa_android_phone else
@@ -614,6 +649,14 @@ def open_panel(device, *, observe=False):
                 repeated_entry = True
             time.sleep(.85)
             continue
+        if qa_android_phone and isinstance(device, _ProfileCheck) and not device.visible:
+            security = control(root, '账户安全')
+            if (security is not None and root.get('package') == security.get('package') == device.package
+                    and security.get('resource-id') == device.package+':id/tv_title'
+                    and matches(root, '设置') and matches(root, '个人资料') and matches(root, '清理缓存空间')):
+                _read_android_account(device, security)
+                time.sleep(.45)
+                continue
         if (observe and isinstance(device, _ProfileCheck) and device.package == 'com.kfb.3d'
                 and not device.visible and not device.short):
             security = ios_button(root, '账户安全')
@@ -886,6 +929,11 @@ class _ProfileCheck:
 
     def source(self):
         root = self._device.source()
+        if self.platform == 'android' and self.package == _PHONE_APPS['android']:
+            account = _android_phone_account(root)
+            if account:
+                self.visible.add(account)
+            return root
         if self.package == _HD_APPS.get(self.platform) or self.package == 'com.kfb.3d':
             label, heading = (('修改手机号', '账户与安全') if self.package == 'com.kfb.3d'
                               else ('家长手机号', '设置'))
@@ -980,8 +1028,7 @@ def verify_in_scope(device, job, progress):
         # can only unlock the target app's own environment viewer.
         account = job.get('qa_account_mask')
         app = device
-        if device.platform == 'ios':
-            device = qa_ios_guard(device, progress, EnvironmentBlocked, bounds)
+        device = qa_observe_guard(device, progress, EnvironmentBlocked, bounds)
         if account:
             device = _ProfileCheck(device)
         progress('只读核对当前安装版的接口、网页环境和登录状态')

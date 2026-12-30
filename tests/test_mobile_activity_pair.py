@@ -188,3 +188,18 @@ def test_preflight_invalid_art_layout_never_clicks(platform):
     with pytest.raises(env.EnvironmentBlocked):
         preflight.source()
     assert not phone.taps
+
+
+def test_qa_android_observes_verified_campaign_but_never_closes_a_survey(monkeypatch):
+    monkeypatch.setattr(guard,'_artwork',lambda *args:'晒单耗材')
+    seen=ET.Element('business')
+    ET.SubElement(seen,'button',{'content-desc':'关闭'})
+    phone=Replay('android',[modal('android'),modal('android'),seen],[b'one',b'one'])
+    browser=guard.qa_observe_guard(phone,phone.log.append,env.EnvironmentBlocked,env.bounds)
+    assert browser.source() is seen
+    assert phone.taps==['close'] and phone.captures==2
+    # A regular launch does not inherit QA-only artwork.
+    other=Replay('android',[modal('android')],[b'one'])
+    with pytest.raises(env.EnvironmentBlocked):
+        other.run()
+    assert not other.taps

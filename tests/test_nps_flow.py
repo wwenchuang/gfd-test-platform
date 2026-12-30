@@ -173,3 +173,44 @@ def test_simultaneous_writer_claims(rig):
     with ThreadPoolExecutor(2) as pool:
         assert sum(pool.map(start,[PC,CLAIM]))==1
     assert call()['revision']==2
+
+
+def test_denies_production_even_if_original_command_looks_complete(rig):
+    call,*_ = rig
+    doc = source()
+    doc['selection']['test_environment']='production'
+    seed('d'*64,doc)
+    call('queue',key='d'*64,status=404)
+
+
+def test_current_details_are_readable_without_borrowing_a_previous_result(rig):
+    call,*_ = rig
+    record(call)
+    call('pc_start',3,claim=PC)
+    data=pc_receipt()
+    check=next(c for c in data['checks'] if c['key']=='keyword_matches')
+    check.update(actual=[22],expected=[22])
+    call('pc_finish',4,claim=PC,evidence=data)
+    current=call()
+    assert current['pc_detail']['rendered']==22 and current['pc']=='passed'
+    assert len(current['pc_detail']['checks'])==87
+    assert 'claim' not in json.dumps(current['pc_detail'])
+    previous=call('resume',5)
+    assert 'pc_detail' not in previous
+    call('pc_start',6,claim=PC)
+    again=call('pc_login',7,claim=PC)
+    assert 'pc_detail' not in again and again['pc']=='login_required'
+    assert again['api']=='recorded'
+
+
+def test_old_client_page_one_cannot_complete_an_active_run(rig):
+    call,*_ = rig
+    record(call)
+    call('pc_start',3,claim=PC)
+    data=pc_receipt()
+    check=next(c for c in data['checks'] if c['key']=='keyword_matches')
+    check.update(actual=[10],expected=[10])
+    result=call('pc_finish',4,claim=PC,evidence=data)
+    assert result['pc']=='blocked' and result['pc_result']['blocked']==1
+    assert result['pc_detail']['rendered'] is None
+    assert call('resume',5)['api']=='recorded'

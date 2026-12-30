@@ -165,7 +165,15 @@
       }
       add(panel,'h4','服务器浏览器任务');
     }
-    if(!data.configured) add(panel,'p','尚未配置网页场景。请管理员登记测试站点、构建号和经审核的操作步骤。','dl-warn');
+    if(data.nps_browser?.online) {
+      const service=add(panel,'article',null,'dl-card');
+      const ok=data.nps_browser.status==='reachable';
+      add(service,'strong','NPS 独立浏览器 · 在线');
+      add(service,'p',ok ? 'QA 页面入口与总览、反馈路由已核对' : 'QA 入口检查未通过',ok?'dl-good':'dl-warn');
+      add(service,'small','上次检查 '+new Date(data.nps_browser.checked).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+
+        '（北京） · 登录和业务核对结果请在工作台对应的 NPS 联测中查看。');
+    }
+    if(!data.configured) add(panel,'p','通用免登录场景尚未登记。需要站点、构建号及审核过的操作步骤。','dl-muted');
     else if(!data.worker_online) add(panel,'p','浏览器执行服务离线。请管理员检查服务，历史报告仍可查看。','dl-warn');
     else if(!allowed) add(panel,'p','当前账号可查看场景和历史报告，执行需开通测试权限。','dl-muted');
     if(!sites.length && data.configured) add(panel,'p','暂无匹配的授权场景，请核对应用、项目、需求和版本。','dl-empty');

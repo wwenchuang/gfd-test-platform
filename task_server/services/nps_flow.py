@@ -7,6 +7,7 @@ import time
 
 from . import nps_flow_evidence as evidence
 from . import requirement_design as design
+from . import requirement_environment, web_acceptance
 from .ui_execution_contract import AccessDenied
 
 STORY = '7227905793'
@@ -45,6 +46,8 @@ def _source(db, owner, key):
     if not row:
         raise design.Missing()
     doc = json.loads(row['result'])
+    if requirement_environment.qa_blocker(doc):
+        raise design.Missing()
     sel = doc.get('selection') or {}
     project, app = json.loads(row['config_key'])
     batches = [b for entry in doc.get('auto_targets', []) for b in entry.get('batches', [])]
@@ -159,6 +162,7 @@ def _change(state, body, now, legacy, mask):
     elif action == 'resume':
         _allowed(api == 'recorded' and pc not in ('running', 'queued'))
         state.update(pc='queued')
+        state.pop('pc_detail', None)
     elif action == 'api_start':
         _allowed(api == 'queued' and not legacy and mask)
         state.update(api='running', api_claim=_digest(claim), api_until=now+3600,
@@ -173,6 +177,7 @@ def _change(state, body, now, legacy, mask):
         _record_api(state, body['evidence'], 'QA-NPS-'+claim[:8])
     elif action == 'pc_start':
         _allowed(api == 'recorded' and pc in ('queued', 'pending', 'login_required', 'blocked', 'failed'))
+        state.pop('pc_detail', None)
         state.update(pc='running', pc_claim=_digest(claim), pc_until=now+900, pc_since=now)
     elif action in ('pc_stop', 'pc_login', 'pc_finish'):
         _allowed(api == 'recorded' and pc == 'running' and state.get('pc_claim') == _digest(claim))
@@ -182,6 +187,21 @@ def _change(state, body, now, legacy, mask):
             if report['status'] != 'blocked':
                 _allowed((state['pc_since'] - 60)*1000 <= raw['at'] <= raw['finished'] <= (now+60)*1000)
             state.update(pc=report['status'], pc_result=report, pc_digest=_digest(raw))
+            # Preserve the verified numeric comparisons, never page text, request
+            # headers, or the operator's session. Old counts may cover page one only.
+            checks = [{k: c[k] for k in ('key','status','actual','expected') if k in c}
+                      for c in raw['checks']]
+            keyword = next((c for c in checks if c['key'] == 'keyword_matches'), {})
+            full = keyword.get('expected') == [len(state['samples'])]
+            rendered = keyword['actual'][0] if full else None
+            if not full and report['status'] == 'passed':
+                # Pre-upgrade clients only checked page one. Retain their result as
+                # partial and offer a read-only retry, never hold the lease open.
+                state['pc'] = 'blocked'
+                report.update(status='blocked', passed=report['passed'] - 1, blocked=report['blocked'] + 1)
+                keyword['status'] = 'blocked'
+            state['pc_detail'] = dict(checks=checks, rendered=rendered,
+                                      mismatches=[s for s in raw.get('samplesChecked', []) if not s['matched']])
         else:
             state['pc'] = 'login_required' if action == 'pc_login' else 'blocked'
         state.pop('pc_claim', None)
@@ -223,6 +243,12 @@ def access(owner, username, key, body=None):
                 _store(db, owner, key, scope, state, body['action'], now)
     public = {k: state[k] for k in ('revision','api','pc','api_result','pc_result',
                                     'samples','history','updated') if k in state}
+    if state.get('pc_detail') and state['pc'] in ('passed', 'failed', 'blocked'):
+        public['pc_detail'] = state['pc_detail']
+    try:
+        public['nps_browser'] = web_acceptance.nps_status()
+    except (sqlite3.Error, OSError):
+        public['nps_browser'] = {'online': False}
     return dict(public, can_edit=edit and bool(mask or key == LEGACY or 'api_result' in state),
                 can_import=edit and key == LEGACY and state['api'] == 'not_started', account_mask=mask)
 

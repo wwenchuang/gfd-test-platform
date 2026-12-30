@@ -152,3 +152,25 @@ def test_incomplete_visual_sample_never_marks_healthy():
     assert not partial["last_recovered"]
     bad = visual({"MESSAGE": '{"status":"ok","scanned":false,"reviewed":0,"errors":0}'})
     assert "worker" not in bad
+
+
+def test_nps_online_does_not_mask_an_unserved_generic_queue(tmp_path,monkeypatch):
+    from task_server import identity
+    marker = tmp_path/'nps.conf'
+    marker.touch()
+    monkeypatch.setattr(monitor,'WEB_CONFIG',tmp_path/'generic')
+    monkeypatch.setattr(monitor,'NPS_CONFIG',marker)
+    monkeypatch.setattr(identity,'default_db_path',lambda:tmp_path/'identity.sqlite3')
+    monkeypatch.setattr(monitor.time,'time',lambda:NOW)
+    monkeypatch.setattr(monitor.subprocess,'run',Mock(return_value=Mock(returncode=0)))
+    assert monitor._web_enabled()
+    path=tmp_path/'web-acceptance.sqlite3'
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE runs (status TEXT, created INTEGER, lease INTEGER)")
+        db.execute("CREATE TABLE heartbeat (slot INTEGER, stamp INTEGER)")
+        db.execute("CREATE TABLE nps_browser (slot INTEGER, pulse INTEGER)")
+        db.execute("INSERT INTO nps_browser VALUES (1,?)",(NOW*1000,))
+    assert monitor._web_queue()['status']=='ok'
+    with sqlite3.connect(path) as db:
+        db.execute("INSERT INTO runs VALUES ('queued',?,NULL)",(NOW*1000,))
+    assert monitor._web_queue()['status']=='missing'

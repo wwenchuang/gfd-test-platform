@@ -302,3 +302,49 @@ def test_qa_business_start_leaves_questionnaire_alone():
     device.tap.assert_not_called()
     device.call.assert_not_called()
     device.restart.assert_called_once()
+
+
+def _native_phone(*items):
+    tree = page(*items)
+    for item in tree.iter():
+        item.set('package','com.kfb.model')
+        item.set('resource-id','com.kfb.model:id/tv_title')
+    return tree
+
+
+def test_android_only_reads_the_confirmed_phone_row():
+    phone = Mock(platform='android', package='com.kfb.model')
+    profile = _native_phone(('我的设备', 40), ('13700001234', 75))
+    settings = _native_phone(('设置',40), ('个人资料',120), ('账户安全',180), ('清理缓存空间',230))
+    security = _native_phone(('账户与安全',40), ('修改手机号',120), ('138****1234',120), ('注销账号',320))
+    security[2].set('resource-id','com.kfb.model:id/tv_right_text')
+    security[2].set('bounds','[100,121][292,139]')
+    panel = _native_phone(('应用接口环境',40), ('网页环境',120))
+    phone.source.side_effect = [profile,settings,security,panel]
+    guard=env._ProfileCheck(phone)
+    guard.source()
+    assert not guard.visible
+    assert env.open_panel(guard,observe=True) is panel
+    phone.tap.assert_called_once_with(*env.center(settings[2]))
+    phone.back.assert_called_once_with(security)
+    assert guard.visible == {'138****1234'}
+    for field,value in [('resource-id','unrelated'),('bounds','[100,240][292,258]'),
+                        ('text','138******34'),('visible','false'),('package','other')]:
+        item=security[2]
+        old=item.get(field,'')
+        item.set(field,value)
+        assert env._android_phone_account(security) is None
+        item.set(field,old)
+    security.append(ET.fromstring(ET.tostring(security[2])))
+    assert env._android_phone_account(security) is None
+
+
+@pytest.mark.parametrize('platform,app',[('android','com.kfb.model'),('ios','com.kfb.3dhd')])
+def test_questionnaire_blocks_navigation_without_tapping_behind_it(platform,app):
+    phone=Mock(platform=platform,package=app)
+    phone.source.return_value=page(('我的',640), ('设置',50), ('1',150), ('5',150), ('10',150),
+                                   ('非常不愿意',190), ('非常愿意',190), ('提交',300))
+    with pytest.raises(env.EnvironmentBlocked,match='评分弹窗'):
+        env.open_panel(phone,observe=True)
+    phone.tap.assert_not_called()
+    phone.back.assert_not_called()

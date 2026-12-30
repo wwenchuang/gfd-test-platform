@@ -15,6 +15,9 @@ class TestDeliveryAssets(unittest.TestCase):
             for _ in range(2):
                 subprocess.run(['bash', str(ROOT/'deploy/install-delivery-assets.sh'), str(target)], check=True)
                 for entry in ['web-acceptance/ai-usage.cjs','web-acceptance/run-case.cjs','web-acceptance/midscene-web-acceptance.service',
+                              'web-acceptance/nps-qa.py','web-acceptance/nps-workbench.cjs',
+                              'web-acceptance/nps.cjs','web-acceptance/nps-evidence.cjs','web-acceptance/nps-page.cjs',
+                              'web-acceptance/nps-dashboard.cjs','web-acceptance/20-nps.conf',
                               'web-acceptance/sites.example.json','visual-regression/midscene-visual-regression.service',
                               'visual-regression/midscene-visual-regression.timer']:
                     self.assertEqual((target/'deploy'/entry).read_bytes(),(ROOT/'deploy'/entry).read_bytes())

@@ -283,7 +283,13 @@ def test_qa_account_guard_requires_unique_profile_and_never_switches(monkeypatch
     dev=Mock(platform='android',package=smoke.PHONE)
     job=dict(qa_observe=True,runtime_environment='qa',target_package=smoke.PHONE,device_id='a',qa_account_mask='138****1234')
     def xml(phone):
-        return ET.fromstring(f'<root><n bounds="[0,0][20,20]" text="个人资料"/><n bounds="[0,1][20,20]" text="{phone}"/></root>')
+        return ET.fromstring(f'<root package="{smoke.PHONE}">'
+            '<n bounds="[0,0][20,20]" text="账户与安全"/>'
+            f'<n package="{smoke.PHONE}" resource-id="{smoke.PHONE}:id/tv_title" '
+            'bounds="[0,21][20,40]" text="修改手机号"/>'
+            f'<n package="{smoke.PHONE}" resource-id="{smoke.PHONE}:id/tv_right_text" '
+            f'bounds="[20,22][80,39]" text="{phone}"/>'
+            '<n bounds="[20,60][80,80]" text="13800001234"/></root>')
     monkeypatch.setattr(environment,'open_panel',lambda dev,observe:dev.source())
     monkeypatch.setattr(environment,'read_environment',lambda *a:('qa',{}))
     monkeypatch.setattr(environment,'_current_target',lambda *a:True)

@@ -10,6 +10,13 @@ class NpsAcceptanceTest(unittest.TestCase):
     def setUp(self):
         self.ns = runpy.run_path(str(SCRIPT))
 
+    def test_policy_block_before_claim(self):
+        from unittest.mock import patch
+        from task_server.api_testing.executor import HostPolicy, HostPolicyError
+        with patch.object(HostPolicy, 'resolve', side_effect=HostPolicyError('blocked')) as lookup:
+            self.assertFalse(self.ns['check_network']())
+            lookup.assert_called_once_with(self.ns['BASE'])
+
     def test_scope(self):
         scope = self.ns['SCOPE']
         self.assertEqual(len(set(x[1] for x in scope)), 14)
@@ -74,7 +81,7 @@ class NpsAcceptanceTest(unittest.TestCase):
         prompt = Mock(side_effect=['12345678900', '0000'])
         main = self.ns['main']
         args = ['nps-qa.py', '--receipt', str(receipt), '--qa-samples']
-        mocks = dict(transport=lambda events: request, login=lambda *args: 'test',
+        mocks = dict(check_network=lambda:True, transport=lambda events: request, login=lambda *args: 'test',
                      getpass=SimpleNamespace(getpass=prompt), time=SimpleNamespace(sleep=lambda _: None),
                      sys=SimpleNamespace(stderr=io.StringIO(), stdin=SimpleNamespace(isatty=lambda: True)))
         with patch.dict(main.__globals__, mocks), patch('sys.argv', args), \

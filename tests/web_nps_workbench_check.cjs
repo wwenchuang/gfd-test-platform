@@ -66,6 +66,11 @@ async function check() {
   for (const args of [[],['0'.repeat(63)],['../'+id],[id,'--import'],[id,'--pc-only','--import','receipt'],
     [id,'--host','https://other.invalid']]) assert.throws(()=>parse(args),/usage/);
 
+  const live = harness();
+  assert.equal((await live.invoke(['--listen'])).pc,'passed');
+  await live.invoke(['--listen']);
+  assert.equal(live.apis.length,1);
+  assert.deepEqual(live.pcs,[true]);
   const a = harness();
   assert.equal((await a.invoke()).pc,'login_required');
   await a.invoke();

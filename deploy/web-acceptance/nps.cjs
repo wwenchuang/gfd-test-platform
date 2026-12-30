@@ -128,7 +128,10 @@ const sockets=new WeakMap();
 async function run(page,{keyword='',userId='',sampleReceipt='',samples}={}) {
   const at=Date.now();
   if (samples!==undefined && sampleReceipt) throw Error('ambiguous_receipt');
-  const watch=monitor(samples===undefined ? samplesFromFile(sampleReceipt) : checkedSamples(samples,keyword));
+  const cases=samples===undefined ? samplesFromFile(sampleReceipt) : checkedSamples(samples,keyword);
+  if (sampleReceipt && cases.length && !keyword) keyword=cases[0].sample.slice(0,-3);
+  if (cases.length && cases[0].sample.slice(0,-3)!==keyword) throw Error('invalid_sample_projection');
+  const watch=monitor(cases);
   let denied=0,active=true,routeInstalled=false;
   const pending=new Set();
   let series={};
@@ -178,7 +181,17 @@ async function run(page,{keyword='',userId='',sampleReceipt='',samples}={}) {
     sockets.get(page).active=true;
     await page.route('**/*',handler);
     routeInstalled=true;
-    result=await collect(page,{keyword,userId,dashboard:()=>series});
+    // Responses and the loading mask can race a navigation. Drain only this page's
+    // guarded requests, then allow the collector to verify the rendered result.
+    const settled=async()=>{
+      for (let i=0;i<4;i++) {
+        await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>r())));
+        if (!pending.size) return;
+        await Promise.allSettled([...pending]);
+      }
+      if (pending.size) throw Error('pending');
+    };
+    result=await collect(page,{keyword,userId,samples:cases,settled,dashboard:()=>series});
     if (!inScope(page.url())) denied++;
     else if (page.url().startsWith(feedback)) {
       // Use SPA routing only. Full reload would need unrelated authentication reads.
@@ -207,9 +220,13 @@ async function main() {
     const tab=await context.newPage();
     console.log('请在新窗口登录 QA 并打开 NPS 总览。数据加载后会自动检查并关闭临时窗口。');
     await tab.goto(home,{waitUntil:'domcontentloaded'});
-    const deadline=Date.now()+600000;
+    const deadline=Date.now()+1800000;
     while (Date.now()<deadline) {
       for (const page of context.pages()) {
+        if (new URL(page.url()).origin===site && !page.url().startsWith(home) &&
+            await page.getByRole('button',{name:'退出账号',exact:true}).isVisible()) {
+          await page.goto(home,{waitUntil:'domcontentloaded',timeout:12000});
+        }
         if (!await ready(page)) continue;
         const result=await run(page,{keyword:process.env.MIDSCENE_NPS_KEYWORD||'',sampleReceipt:process.env.MIDSCENE_NPS_SAMPLES||''});
         const dest='nps-7227905793-'+Date.now()+'.json';

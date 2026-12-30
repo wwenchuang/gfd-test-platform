@@ -56,7 +56,27 @@ window.NpsFlow = (() => {
     return detail;
   }
 
-  function evidence(card, {history, samples}) {
+  function evidence(card, {history, samples, pc_detail:detailNow}) {
+    if (Array.isArray(detailNow?.checks)) {
+      const issues=detailNow.checks.filter(c=>c.status!=='passed');
+      const detail=disclosure(card,'本次后台核对 · '+detailNow.checks.length+' 项 · '+issues.length+' 项需关注');
+      const names={api_sample_matches:'接口样本与后台明细',keyword_matches:'页面反馈与提交样本',
+        overview_totals:'总览曝光、提交和正常评价',overview_feedback_totals:'总览与反馈列表',
+        keyword_total:'按批次查询总数',api_overview_cards:'总览卡片与接口',feedback_row_count:'分页记录总量',
+        api_overview_balance:'总览分项合计',rule_count:'问卷规则数量',request_guard:'只读访问范围',
+        feedback_navigation:'反馈列表入口',pc_run:'后台登录及数据',date_included:'日期边界'};
+      for (const sample of detailNow.mismatches || []) {
+        add(detail,'div',sample.sample+' · '+sample.mismatches.join('、'),'color:#953b16');
+      }
+      const grid=add(detail,'div','',groupStyle+';max-height:330px;overflow:auto;overscroll-behavior:contain');
+      grid.tabIndex=0;
+      for (const c of [...issues,...detailNow.checks.filter(c=>c.status==='passed')]) {
+        const status={passed:'通过',failed:'失败',blocked:'受阻',skipped:'未核'}[c.status];
+        const cell=add(grid,'div','','padding:6px;background:#f5f8fb;border-radius:6px');
+        add(cell,'strong',(names[c.key]||c.key)+' · '+status,c.status==='passed'?'color:#155955':'color:#953b16');
+        if (c.actual) add(cell,'div','实得 '+c.actual.join(' / ')+'　预期 '+c.expected.join(' / '));
+      }
+    }
     if (Array.isArray(history?.mobile) && history.mobile.length) {
       const submitted = history.mobile.filter(x=>x.action === 'submit').length;
       const closed = history.mobile.filter(x=>x.action === 'close').length;
@@ -139,16 +159,29 @@ window.NpsFlow = (() => {
         add(apiCell,'div','新写 22 笔 QA 记录需本人在本机终端授权，并使用白名单账号。');
       }
       const pcCell = stage(grid,'后台对账',pc,pcStages[pc]);
+      if (flow.nps_browser) {
+        const ready=flow.nps_browser.online;
+        const ok=ready && flow.nps_browser.status==='reachable';
+        const status=ok?'QA 网页入口可访问':ready?'网页入口受阻':'独立服务离线';
+        add(pcCell,'div',status,ok?'color:#036450':'color:#874700');
+      }
       if (report) {
         add(pcCell,'div',(pc === report.status ? '' : '上次 · ')+'匹配 '+count(report.matched)+' 笔');
+        if (Number.isInteger(flow.pc_detail?.rendered)) {
+          add(pcCell,'div','列表逐笔一致 '+count(flow.pc_detail.rendered)+' / '+count(records?.count));
+        }
         add(pcCell,'div','通过 '+count(report.passed)+' · 失败 '+count(report.failed)+' · 受阻 '+count(report.blocked));
+      }
+      if (pc==='blocked' && flow.pc_detail?.checks?.some(c=>
+          c.key==='keyword_matches' && c.status==='blocked' && c.expected?.[0]<records?.count)) {
+        add(pcCell,'div','旧客户端仅检查了部分列表，请用新版仅补测后台。接口样本已保留。');
       }
       if (pc === 'login_required') {
         add(pcCell,'div',flow.can_edit ? '选择「仅补测后台」，运行本机命令后在新窗口登录 QA 后台。' : '后台待登录，不影响其他测试。');
       } else if (pc === 'deferred') {
         add(pcCell,'div','稍后可单独补测，保留接口记录。');
       } else if (!report) add(pcCell,'div',records ? '使用原接口记录核对，无需重复提交问卷。' : '取得接口记录后核对后台数据。');
-      add(card,'div','接口和后台由本机辅助核验。后台暂不可用时，移动端和接口可继续。结果不改原冒烟结论，不计为整体通过。');
+      add(card,'div','服务器检查 QA 网页入口。本机执行器通过临时登录提交接口样本并逐笔对账。后台可稍后补测，结果不改变原冒烟结论。');
 
       evidence(card,flow);
       if (flow.can_edit !== true) {
@@ -170,7 +203,7 @@ window.NpsFlow = (() => {
       }
       if (importing || pcOnly || api === 'queued' || api === 'attention') {
         const command = 'node deploy/web-acceptance/nps-workbench.cjs '+id+
-          (importing ? " --import '请替换为回执路径'" : pcOnly ? ' --pc-only' : '');
+          (importing ? " --import '请替换为回执路径'" : pcOnly ? ' --pc-only' : api==='queued' ? ' --listen' : '');
         const detail = add(card,'details','');
         add(detail,'summary',importing ? '导入前将引号内文字替换为已有回执路径' : '请在本机项目目录运行命令，再刷新联测。展开查看命令');
         add(detail,'code',command,'display:block;padding:8px;white-space:pre-wrap;user-select:all;overflow-wrap:anywhere');

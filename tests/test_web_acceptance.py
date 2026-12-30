@@ -561,3 +561,53 @@ def test_wrong_runtime_environment_header_blocks_before_page_actions():
         result = worker.execute_case(selected, selected['cases'][1])
         assert result['status'] == 'blocked' and result['reason'] == 'environment'
         assert requests == [(port, '/', 'GET')]
+
+
+def test_independent_nps_worker_does_not_claim_generic_cases(env, monkeypatch):
+    monkeypatch.delenv('MIDSCENE_WEB_ACCEPTANCE_CONFIG')
+    monkeypatch.setattr(web,'claim',lambda:pytest.fail('must not claim a generic run'))
+    calls=[]
+    clock=[1000000000]
+    monkeypatch.setattr(web, 'now_ms', lambda:clock[0])
+    def probe():
+        calls.append(True)
+        return {'status':'reachable','build':'abc12345'}
+    monkeypatch.setattr(worker,'probe_nps',probe)
+    assert not worker.cycle(False,True)
+    assert not worker.cycle(False,True)
+    assert calls==[True]
+    status=web.catalog()
+    assert status['nps_browser']['online'] and status['nps_browser']['status']=='reachable'
+    assert not status['worker_online']
+    clock[0]+=web.LEASE_MS
+    assert not web.catalog()['nps_browser']['online']
+    clock[0]+=15*60_000
+    monkeypatch.setattr(worker, 'probe_nps', lambda:{'status':'unknown','build':'private-value'})
+    worker.cycle(False,True)
+    status=web.catalog()['nps_browser']
+    assert status['online'] and status['status']=='blocked' and 'private-value' not in str(status)
+
+
+def test_nps_status_does_not_initialize_storage(env,tmp_path):
+    path=tmp_path/'web-acceptance.sqlite3'
+    assert web.nps_status()=={'online':False}
+    assert not path.exists()
+
+
+def test_nps_only_never_ignores_a_config_error(env,tmp_path,monkeypatch):
+    monkeypatch.setenv('MIDSCENE_WEB_NPS','1')
+    assert web.sites()
+    (tmp_path/'sites.json').write_text('invalid')
+    with pytest.raises(web.ConfigurationError):
+        web.sites()
+    monkeypatch.setenv('MIDSCENE_WEB_ACCEPTANCE_CONFIG',str(tmp_path/'wrong.json'))
+    with pytest.raises(web.ConfigurationError):
+        web.sites()
+    monkeypatch.setenv('MIDSCENE_WEB_ACCEPTANCE_CONFIG','/etc/midscene/web-acceptance.json')
+    original=web.Path.lstat
+    def missing(path):
+        if str(path)=='/etc/midscene/web-acceptance.json':
+            raise FileNotFoundError()
+        return original(path)
+    monkeypatch.setattr(web.Path,'lstat',missing)
+    assert web.sites()=={}

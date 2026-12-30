@@ -8,7 +8,8 @@ if [[ $# != 1 || ${1:-} != /* || $1 == / || $1 == */../* || $1 == */.. ]]; then
 fi
 source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 target_dir="$1/deploy"
-assets=(web-acceptance/{run-case.cjs,ai-usage.cjs,midscene-web-acceptance.service,sites.example.json,README.md}
+assets=(web-acceptance/{run-case.cjs,ai-usage.cjs,midscene-web-acceptance.service,20-nps.conf,sites.example.json,README.md}
+        web-acceptance/{nps-qa.py,nps-workbench.cjs,nps.cjs,nps-evidence.cjs,nps-page.cjs,nps-dashboard.cjs}
         visual-regression/{midscene-visual-regression.service,midscene-visual-regression.timer,README.md})
 for item in "${assets[@]}"; do
   [[ -s "$source_dir/$item" ]] || { echo "缺少发布文件 $item" >&2; exit 1; }

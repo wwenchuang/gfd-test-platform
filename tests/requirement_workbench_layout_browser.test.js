@@ -3086,7 +3086,7 @@ test('NPS flow on a narrow workbench separates device, API and PC evidence and r
   await button('预约接口与后台').click();
   await button('复制本机命令').click();
   const command = 'node deploy/web-acceptance/nps-workbench.cjs ' + job.id;
-  assert.equal(await page.evaluate(()=>window.copied), command);
+  assert.equal(await page.evaluate(()=>window.copied), command+' --listen');
   assert.equal(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
   Object.assign(job.nps_flow,{revision:4,api:'recorded',pc:'login_required',
     api_result:{batch:'QA-NPS-1234abcd',count:22,phone:8,tablet:14,questions:11}});
@@ -3100,9 +3100,16 @@ test('NPS flow on a narrow workbench separates device, API and PC evidence and r
   assert.equal(await page.evaluate(()=>window.copied),command+' --pc-only');
   assert.deepEqual(sent,[{id:job.id,action:'queue',revision:0},
     {id:job.id,action:'defer',revision:4},{id:job.id,action:'resume',revision:5}]);
-  Object.assign(job.nps_flow,{revision:8,pc:'passed',pc_result:{status:'passed',passed:87,failed:0,blocked:0,matched:22}});
+  Object.assign(job.nps_flow,{revision:8,pc:'passed',pc_result:{status:'passed',passed:87,failed:0,blocked:0,matched:22},
+    pc_detail:{rendered:22,checks:[{key:'keyword_matches',actual:[22],expected:[22],status:'passed'}]},
+    nps_browser:{online:true,status:'reachable'}});
+
   await button('刷新联测').click();
   await card.getByText(/通过 87/).waitFor();
+  await card.getByText('QA 网页入口可访问',{exact:true}).waitFor();
+  await card.getByText('列表逐笔一致 22 / 22',{exact:true}).waitFor();
+  await card.getByText(/本次后台核对/).click();
+  await card.getByText(/页面反馈与提交样本/).waitFor();
   assert.match(await card.innerText(),/预检受阻/);
   assert.equal(await button('预约接口与后台').count(),0);
   assert.equal(await card.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);

@@ -47,6 +47,15 @@ def preflight_device(device, progress, blocked, bounds):
     return device
 
 
+def qa_observe_guard(device, progress, blocked, bounds):
+    """Never use a generic dismiss action on an unverified login or survey."""
+    if device.platform == 'android' and device.package == _ANDROID:
+        guard = _Preflight(device, progress, blocked, bounds)
+        guard._known_only = guard._qa_observe = True
+        return guard
+    return qa_ios_guard(device, progress, blocked, bounds)
+
+
 def qa_ios_guard(device, progress, blocked, bounds):
     """Only close verified campaign artwork in the current QA application."""
     if device.platform != 'ios' or device.package not in (_IOS, 'com.kfb.3dhd'):
@@ -246,7 +255,7 @@ class _Preflight:
             if self._qa_observe and self.package == 'com.kfb.3dhd':
                 return _artwork(data, view, viewport, tablet=True)
             campaign = _artwork(data, view, viewport)
-            if campaign == '晒单耗材' and not (self._qa_observe and self.platform == 'ios'):
+            if campaign == '晒单耗材' and not self._qa_observe:
                 return None
             return campaign
         except (TypeError, ValueError, OSError, struct.error, KeyError, ZeroDivisionError,
