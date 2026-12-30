@@ -8,6 +8,9 @@ import json
 import os
 from pathlib import Path
 import time
+import threading
+import tempfile
+import hashlib
 
 from . import feishu_wiki_acceptance as docs
 from . import my_test_versions as versions, requirement_command_jobs as jobs
@@ -39,7 +42,7 @@ def previous(db, owner, project, app, story):
         return 'historical'
 
 
-def assess(cfg, rules, headers, story, *, commit):
+def assess(cfg, rules, headers, story, *, commit, assigned=False):
     owner, project, app = cfg['user_id'], cfg['project_key'], cfg['app_id']
     path = jobs.designs._root() / 'requirement-design.sqlite3'
     prior = None
@@ -79,7 +82,7 @@ def assess(cfg, rules, headers, story, *, commit):
         if sum(f.get('field_key') == field for f in item['fields']) != 1:
             return 'prd'
         link = materials._document_link(cfg, item, policy)
-        digest = docs.document_digest(link) if os.getenv('MIDSCENE_DAILY_ASSIGNED_PRD') == '1' else None
+        digest = docs.document_digest(link) if assigned or os.getenv('MIDSCENE_DAILY_ASSIGNED_PRD') == '1' else None
         with docs.assigned_document(digest):
             doc = materials.document_material(cfg, item, policy)
         if not doc.clauses:
@@ -108,7 +111,7 @@ def assess(cfg, rules, headers, story, *, commit):
     return result['status']
 
 
-def scan(cfg, policies, headers, *, commit=False):
+def scan(cfg, policies, headers, *, commit=False, assigned=False, progress=None):
     key = cfg['project_key']
     post = partial(jobs.project.project_post, headers=headers)
     rows = versions._search(post, f'/open_api/{key}/work_item/story',
@@ -128,8 +131,10 @@ def scan(cfg, policies, headers, *, commit=False):
             if story in seen:
                 continue
             seen.add(story)
+            if progress:
+                progress(story)
             try:
-                reason = assess(cfg, policies.get(key, {}), headers, story, commit=commit)
+                reason = assess(cfg, policies.get(key, {}), headers, story, commit=commit, assigned=assigned)
             except Exception as exc:
                 # Keep the next story independent. Never include upstream payloads in the receipt.
                 print('design_check', type(exc).__name__, flush=True)
@@ -158,16 +163,17 @@ def notices(db, owner, projects):
             if app in projects.get(project, ())]
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument('--enqueue', action='store_true')
-    args = parser.parse_args()
+def _settings():
     configs = json.loads(Path(os.environ['MIDSCENE_FEISHU_REQUIREMENT_CONFIG']).read_text())
     configs = configs if isinstance(configs, list) else [configs]
     policies = json.loads(Path(os.environ['MIDSCENE_REQUIREMENT_COMMAND_POLICY']).read_text())
     scopes = [c for c in configs if c.get('mode') == 'development_design' and c['work_item_type_key'] == 'story']
     if not scopes or len({c['project_key'] for c in scopes}) != len(scopes) or len({c['user_id'] for c in configs}) != 1:
         raise ValueError('daily_scope_unverified')
+    return scopes, policies
+
+
+def _execute(scopes, policies, *, commit=False, manual=False, progress=None):
     failed = False
     for cfg in scopes:
         _config(cfg)
@@ -180,16 +186,116 @@ def main():
                 headers = jobs.project.project_headers()
                 if not headers.get('X-USER-KEY'):
                     raise PermissionError('missing_project_identity')
-                result = scan(cfg, policies, headers, commit=args.enqueue)
+                result = scan(cfg, policies, headers, commit=commit, assigned=manual, progress=progress)
             except Exception as exc:
                 print('design_scan', type(exc).__name__)
                 result = dict(items=[], incomplete=True)
-            if args.enqueue:
+            if commit:
                 store(cfg, result)
             counts = Counter(r['reason'] for r in result['items'])
-            print(json.dumps(dict(enqueue=args.enqueue, incomplete=result['incomplete'], counts=counts)))
+            print(json.dumps(dict(enqueue=commit, incomplete=result['incomplete'], counts=counts)))
             failed |= result['incomplete'] or bool(counts['unavailable'])
     return int(failed)
+
+
+def _path(owner):
+    return jobs.designs._root() / ('.daily-design-' + hashlib.sha256(owner.encode()).hexdigest())
+
+
+def _claim(path):
+    # Both the system timer and the HTTP worker take this lock. A process exit
+    # releases it even if the final receipt could not be saved.
+    import fcntl
+    stream = os.fdopen(os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600), 'r+b')
+    try:
+        fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        stream.close()
+        return None
+    return stream
+
+
+def _save(path, state):
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as stream:
+        json.dump(state, stream)
+    os.replace(stream.name, path.with_suffix('.json'))
+
+
+def _read(path):
+    try:
+        return json.loads(path.with_suffix('.json').read_text())
+    except FileNotFoundError:
+        return dict(status='idle')
+
+
+def _work(lock, path, scopes, policies, manual):
+    with lock:
+        state = dict(status='running', manual=manual, started=int(time.time()), checked_count=0)
+        def progress(story):
+            state.update(story=story, checked_count=state['checked_count']+1)
+            _save(path, state)
+        _save(path, state)
+        state_code = 'failed'
+        try:
+            failed = _execute(scopes, policies, commit=True, manual=manual, progress=progress)
+            state_code = 'partial' if failed else 'completed'
+            return failed
+        finally:
+            state.pop('story', None)
+            _save(path, dict(state, status=state_code, finished=int(time.time())))
+
+
+def manual_check(owner, username, *, start=False):
+    from .ui_execution_contract import AccessDenied
+    try:
+        scopes, policies = _settings()
+    except (KeyError, ValueError, OSError, TypeError):
+        raise ValueError('当前未配置每日用例检查') from None
+    if not jobs.designs.authorized(owner, username) or any(
+            cfg['user_id'] != owner or cfg['username'] != username for cfg in scopes):
+        raise AccessDenied('daily_design_scope')
+    path = _path(owner)
+    if start:
+        lock = _claim(path)
+        if lock is not None:
+            try:
+                _save(path, dict(status='running', manual=True, started=int(time.time()), checked_count=0))
+                threading.Thread(target=_work, args=(lock, path, scopes, policies, True),
+                                 name='manual-design-check', daemon=True).start()
+            except Exception:
+                lock.close()
+                raise
+        return dict(status='running', joined=lock is None)
+    state = _read(path)
+    if state['status'] == 'running':
+        lock = _claim(path)
+        if lock is None:
+            return state
+        with lock:
+            state = _read(path)
+            if state['status'] == 'running':
+                state = dict(status='interrupted')
+    projects = {cfg['project_key']: [cfg['app_id']] for cfg in scopes}
+    db_path = path.parent / 'requirement-design.sqlite3'
+    if db_path.exists():
+        with closing(sqlite3.connect(db_path.as_uri()+'?mode=ro', uri=True, timeout=5)) as db:
+            state['daily_design'] = notices(db, owner, projects)
+    return state
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--enqueue', action='store_true')
+    args = parser.parse_args()
+    scopes, policies = _settings()
+    if not args.enqueue:
+        return _execute(scopes, policies)
+    path = _path(scopes[0]['user_id'])
+    lock = _claim(path)
+    if lock is None:
+        print('design_check_already_running')
+        return 0
+    return _work(lock, path, scopes, policies, False)
 
 
 if __name__ == '__main__':

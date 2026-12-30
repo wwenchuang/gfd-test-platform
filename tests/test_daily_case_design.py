@@ -153,3 +153,63 @@ def test_waiting_tasks_local_even_without_feishu(story):
     jobs.set_paused('u',key,True,jobs.read('u',key,include_story=True)['pause_control']['revision'])
     assert jobs.waiting_commands('u')['tasks'][0]['status'] == 'command_paused'
     assert check(True) == ['existing']
+
+
+def test_manual_check_merges_timer_and_http_and_recovers_on_exit(story, monkeypatch):
+    import sys
+    import threading
+    from task_server.services.ui_execution_contract import AccessDenied
+    monkeypatch.setattr(daily, '_settings', lambda: ([CFG], POLICY))
+    monkeypatch.setattr(jobs.designs, 'authorized', lambda *args: True)
+    monkeypatch.setattr(sys, 'argv', ['daily_case_design', '--enqueue'])
+    with pytest.raises(AccessDenied):
+        daily.manual_check('another', 'test', start=True)
+    assert daily.manual_check('u', 'test')['status'] == 'idle'
+    started, proceed = threading.Event(), threading.Event()
+    calls = []
+
+    def run(scopes, policies, **kw):
+        calls.append(kw['manual'])
+        kw['progress']('42')
+        started.set()
+        assert proceed.wait(5)
+        daily.store(CFG, daily.scan(CFG, POLICY, HEADERS, commit=kw['commit']))
+        return 0
+
+    monkeypatch.setattr(daily, '_execute', run)
+    assert not daily.manual_check('u', 'test', start=True)['joined']
+    assert started.wait(3)
+    worker = next(t for t in threading.enumerate() if t.name == 'manual-design-check')
+    try:
+        status = daily.manual_check('u', 'test')
+        assert status['status'] == 'running' and status['story'] == '42'
+        assert daily.manual_check('u', 'test', start=True)['joined']
+        assert daily.main() == 0
+    finally:
+        proceed.set()
+        worker.join(4)
+    assert calls == [True]
+    status = daily.manual_check('u', 'test')
+    assert status['status'] == 'completed'
+    assert status['daily_design'][0]['items'][0]['reason'] == 'queued'
+    assert daily.main() == 0
+    assert calls == [True, False]
+    assert daily.manual_check('u', 'test')['daily_design'][0]['items'][0]['reason'] == 'existing'
+    daily._save(daily._path('u'), dict(status='running'))
+    assert daily.manual_check('u', 'test')['status'] == 'interrupted'
+
+
+def test_manual_trigger_forbids_supplied_scope(monkeypatch):
+    from task_server import requirement_design_http as http
+    calls, routes = [], {}
+    def register(path):
+        return lambda fn: routes.setdefault(path, fn)
+    http.register_routes(lambda path: lambda fn: fn, register)
+    monkeypatch.setattr(http, '_actor', lambda handler: ('u', 'test'))
+    monkeypatch.setattr(daily, 'manual_check', lambda *a, **kw: calls.append((a, kw)) or {'status':'running'})
+    output = []
+    for payload in ({'owner':'someone'}, {'url':'https://example.invalid'}, {'force':True}, {}):
+        handler = SimpleNamespace(_body=lambda: payload, _json=lambda obj, code: output.append(code))
+        routes[http.BASE+'/daily-check'](handler, {})
+    assert output == [400,400,400,202]
+    assert calls == [(('u','test'), {'start':True})]

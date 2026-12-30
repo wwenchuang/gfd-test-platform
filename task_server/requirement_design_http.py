@@ -99,6 +99,23 @@ def register_routes(route_get,route_post):
             return
         handler._json(dict(ok=True, **result), 200)
 
+    @route_get(BASE + '/daily-check')
+    def daily_check_status(handler, qs):
+        def read(owner, username):
+            from task_server.services.daily_case_design import manual_check
+            _params(qs, ())
+            return manual_check(owner, username)
+        _serve(handler, read)
+
+    @route_post(BASE + '/daily-check')
+    def daily_check_start(handler, qs):
+        def start(owner, username):
+            from task_server.services.daily_case_design import manual_check
+            _params(qs, ())
+            _params(handler._body(), ())
+            return manual_check(owner, username, start=True)
+        _serve(handler, start, code=202)
+
     @route_post(BASE + '/command')
     def requirement_command(handler, qs):
         def inspect(owner, username):

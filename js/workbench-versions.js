@@ -773,6 +773,60 @@ window.WorkbenchVersions = (() => {
     let versions = [];
     let jumpToTodo = false;
     const refresh = button(header, '刷新版本', () => load());
+    header.style.flexWrap = 'wrap';
+    const scanAction = button(header, '立即检查并生成', () => scanDaily(true));
+    const scanState = add(panel, 'div', '', 'workbench-version-notice');
+    scanState.setAttribute('role', 'status');
+    const scanHelp = '仅检查我负责的设计节点。材料齐全的新需求会自动生成，审核通过且覆盖达 95% 后同步用例和飞书，符合条件的评审一并处理。';
+    scanAction.title = scanHelp;
+    scanAction.hidden = scanState.hidden = true;
+    let scanPoll, scanVersion = 0, hasLocalReceipt = false;
+    function forgetDaily() {
+      ++scanVersion;
+      clearTimeout(scanPoll);
+      scanAction.hidden = scanState.hidden = true;
+      scanState.textContent = '';
+      hasLocalReceipt = false;
+      showDaily([]);
+    }
+    async function scanDaily(start = false) {
+      if (!current() || !hasPermission('platform.configure')) return;
+      clearTimeout(scanPoll);
+      const seq = ++scanVersion;
+      scanAction.disabled = true;
+      if (start) scanState.textContent = '正在提交检查…';
+      try {
+        const result = await apiRequest('/platform/requirement-design/daily-check',
+          start ? {method:'POST', body:{}} : {});
+        if (!current() || seq !== scanVersion) return;
+        if (!['idle','running','completed','partial','failed','interrupted'].includes(result.status) ||
+            result.ok === false) throw new Error();
+        scanAction.hidden = scanState.hidden = false;
+        if (result.status === 'running') {
+          scanState.textContent = (result.joined ? '已有检查在进行，已接入当前进度' : '正在检查我的需求') +
+            (result.story ? ' · 第 '+result.checked_count+' 条 · #'+result.story : '') +
+            ' · 可以离开页面，检查会在后台继续';
+          scanPoll = setTimeout(()=>scanDaily(), 4000);
+          return;
+        }
+        scanAction.disabled = false;
+        const outcome = {completed:'检查完成，生成进度请查看对应任务。', partial:'部分材料未能核对，请查看检查明细。',
+          failed:'检查失败，已创建的任务会保留，可重试。', interrupted:'上次检查中断，可以重新检查，已有任务会跳过。'};
+        scanState.textContent = (outcome[result.status] || '') + scanHelp;
+        if (Array.isArray(result.daily_design)) {
+          hasLocalReceipt = true;
+          showDaily(result.daily_design);
+        }
+      } catch (error) {
+        if (!current() || seq !== scanVersion) return;
+        if ([401,403].includes(error?.status)) return forgetDaily();
+        scanAction.disabled = false;
+        if (!scanAction.hidden) {
+          scanState.textContent = '暂时无法核对检查进度，请刷新查看。';
+          scanPoll = setTimeout(()=>scanDaily(), 12000);
+        }
+      }
+    }
     const notice = add(panel, 'p', '', 'workbench-version-notice');
     notice.setAttribute('role', 'status');
     const daily = add(panel, 'div', '', 'workbench-version-notice');
@@ -794,7 +848,7 @@ window.WorkbenchVersions = (() => {
         const todo = check.items.filter(item=>reasons[item.reason]);
         const queued = check.items.filter(item=>item.reason==='queued').length;
         const details = add(daily, 'details');
-        details.open = Boolean(todo.length || check.incomplete);
+        details.open = Boolean(todo.length || queued || check.incomplete);
         add(details, 'summary', '每日用例检查 · '+when+' · 新排队 '+queued+' · 已有记录 '+
           (check.items.length-queued-todo.length)+' · 待处理 '+todo.length);
         if (check.incomplete) add(details, 'p', '飞书读取不完整，部分需求尚未核对。');
@@ -1217,6 +1271,7 @@ window.WorkbenchVersions = (() => {
     async function load() {
       if (busy || !current()) return;
       busy = refresh.disabled = true;
+      void scanDaily();
       reviewReady = false;
       content.querySelector('.wb-release-review')?.remove();
       const priorReview = content.querySelector('.wb-review-toggle');
@@ -1236,7 +1291,7 @@ window.WorkbenchVersions = (() => {
         const readAt = checkedAt ? new Date(result.checked_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}) : '';
         reviewReady = result.status === 'ready' && result.ok !== false && Number.isSafeInteger(result.checked_at)
           && result.checked_at > 0 && Boolean(readAt);
-        showDaily(result.daily_design);
+        if (!hasLocalReceipt) showDaily(result.daily_design);
         versions = (result.status === 'not_connected' ? [] : result.versions || []).map(v=>({...v,readAt})).sort(compareVersions);
         const initialEntry = !loaded && !deepLink && !selectedKey && !jumpToTodo ? currentEntry() : null;
         if (initialEntry) {
@@ -1266,6 +1321,7 @@ window.WorkbenchVersions = (() => {
         if (!current()) return;
         if ([401, 403].includes(error?.status) || !hasPermission('ui.view')) {
           // A revoked view must not retain cards, hidden results or their old actions.
+          forgetDaily();
           versions = [];
           selectedKey = queueState = undefined;
           selectedStatus = 'all';

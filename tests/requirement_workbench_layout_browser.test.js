@@ -2878,3 +2878,29 @@ test('local waiting list opens a paused task even when version search has no res
   const task = page.getByRole('link',{name:/已暂停的需求 #789/});
   assert.equal(await task.getAttribute('href'),'?workbench_view=home&requirement_command='+id);
 });
+
+test('manual daily check is explicit, joins running work and renders the final receipt', async t => {
+  const {page}=await open(t,{search:'?workbench_view=requirements',versionResponses:[[],[],[]]});
+  let posts=0, finished=false;
+  await page.route('**/requirement-design/daily-check', async r=>{
+    if (r.request().method()==='POST') {
+      ++posts;
+      assert.deepEqual(r.request().postDataJSON(),{});
+      return r.fulfill({json:{ok:true,status:'running',joined:true}});
+    }
+    return r.fulfill({json:{ok:true,status:finished?'completed':'idle',daily_design:finished?
+      [{checked:1797225720, items:[{story:'123',title:'手动检查示例',reason:'queued'}]}]:[]}});
+  });
+  await page.getByRole('button',{name:'刷新版本',exact:true}).click();
+  const action=page.getByRole('button',{name:'立即检查并生成',exact:true});
+  await action.waitFor({timeout:4000});
+  assert.equal(posts,0);
+  await action.dblclick();
+  await page.getByText(/已有检查在进行/).waitFor({timeout:4000});
+  assert.equal(await action.isDisabled(),true);
+  finished=true;
+  await page.getByText(/检查完成，生成进度/).waitFor({timeout:7500});
+  assert.match(await page.locator('.workbench-versions').textContent(),/手动检查示例/);
+  assert.equal(await action.isEnabled(),true);
+  assert.equal(posts,1);
+});
